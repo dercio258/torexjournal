@@ -90,7 +90,7 @@ function resolveOverlayStyles(overlay: any, defaults: {
 }) {
     const s = overlay?.styles || {};
     const lineColor = s.line?.color || s.polygon?.borderColor || s.rect?.borderColor || s.circle?.borderColor || defaults.lineColor || '#2962ff';
-    const lineSize = typeof s.line?.size === 'number' ? s.line.size : (typeof s.polygon?.borderSize === 'number' ? s.polygon.borderSize : (defaults.lineSize ?? 2));
+    const lineSize = typeof s.line?.size === 'number' ? s.line.size : (typeof s.polygon?.borderSize === 'number' ? s.polygon.borderSize : (defaults.lineSize ?? 1));
     const lineStyle = s.line?.style || s.polygon?.borderStyle || LineType.Solid;
     const dashedValue = Array.isArray(s.line?.dashedValue) ? s.line.dashedValue : [4, 4];
     const fillColor = s.polygon?.color || s.rect?.color || s.circle?.color || defaults.fillColor || 'rgba(41, 98, 255, 0.16)';
@@ -129,7 +129,7 @@ export function ensureCustomOverlays() {
             needDefaultYAxisFigure: true,
             createPointFigures: ({ coordinates, overlay }) => {
                 if (coordinates.length > 1) {
-                    const st = resolveOverlayStyles(overlay, { lineColor: '#2962ff', lineSize: 2 });
+                    const st = resolveOverlayStyles(overlay, { lineColor: '#2962ff', lineSize: 1 });
                     const flag = coordinates[1].x > coordinates[0].x ? 0 : 1;
                     const kb = utils.getLinearSlopeIntercept(coordinates[0], coordinates[1]);
                     let offsetAngle: number;
@@ -158,6 +158,124 @@ export function ensureCustomOverlays() {
             },
         });
 
+        // 1b. Horizontal Segment (Finite Point A -> Point B, preserves Point A price while sizing width)
+        registerOverlay({
+            name: 'tvHorizontalSegment',
+            totalStep: 3,
+            needDefaultPointFigure: true,
+            needDefaultXAxisFigure: true,
+            needDefaultYAxisFigure: true,
+            createPointFigures: ({ coordinates, overlay }) => {
+                if (coordinates.length > 1) {
+                    const st = resolveOverlayStyles(overlay, { lineColor: '#2962ff', lineSize: 1 });
+                    return [
+                        {
+                            type: 'line',
+                            attrs: {
+                                coordinates: [
+                                    { x: coordinates[0].x, y: coordinates[0].y },
+                                    { x: coordinates[1].x, y: coordinates[0].y },
+                                ],
+                            },
+                            styles: {
+                                color: st.lineColor,
+                                size: st.lineSize,
+                                style: st.lineStyle,
+                                dashedValue: st.dashedValue,
+                            },
+                        },
+                    ];
+                }
+                return [];
+            },
+            performEventPressedMove: ({ points, performPoint }) => {
+                if (points[0]) points[0].value = performPoint.value;
+                if (points[1]) points[1].value = performPoint.value;
+            },
+            performEventMoveForDrawing: ({ currentStep, points }) => {
+                if (currentStep === 2 && points[0] && points[1]) {
+                    points[1].value = points[0].value;
+                }
+            },
+        });
+
+        // 1c. Vertical Segment (Finite Point A -> Point B, preserves Point A bar while sizing height)
+        registerOverlay({
+            name: 'tvVerticalSegment',
+            totalStep: 3,
+            needDefaultPointFigure: true,
+            needDefaultXAxisFigure: true,
+            needDefaultYAxisFigure: true,
+            createPointFigures: ({ coordinates, overlay }) => {
+                if (coordinates.length > 1) {
+                    const st = resolveOverlayStyles(overlay, { lineColor: '#2962ff', lineSize: 1 });
+                    return [
+                        {
+                            type: 'line',
+                            attrs: {
+                                coordinates: [
+                                    { x: coordinates[0].x, y: coordinates[0].y },
+                                    { x: coordinates[0].x, y: coordinates[1].y },
+                                ],
+                            },
+                            styles: {
+                                color: st.lineColor,
+                                size: st.lineSize,
+                                style: st.lineStyle,
+                                dashedValue: st.dashedValue,
+                            },
+                        },
+                    ];
+                }
+                return [];
+            },
+            performEventPressedMove: ({ points, performPoint }) => {
+                if (points[0]) {
+                    points[0].timestamp = performPoint.timestamp;
+                    points[0].dataIndex = performPoint.dataIndex;
+                }
+                if (points[1]) {
+                    points[1].timestamp = performPoint.timestamp;
+                    points[1].dataIndex = performPoint.dataIndex;
+                }
+            },
+            performEventMoveForDrawing: ({ currentStep, points }) => {
+                if (currentStep === 2 && points[0] && points[1]) {
+                    points[1].timestamp = points[0].timestamp;
+                    points[1].dataIndex = points[0].dataIndex;
+                }
+            },
+        });
+
+        // 1d. True Crossline (Single-click full horizontal + vertical intersection)
+        registerOverlay({
+            name: 'tvCrossline',
+            totalStep: 2,
+            needDefaultPointFigure: true,
+            needDefaultXAxisFigure: true,
+            needDefaultYAxisFigure: true,
+            createPointFigures: ({ coordinates, bounding, overlay }) => {
+                if (coordinates.length === 0) return [];
+                const st = resolveOverlayStyles(overlay, { lineColor: '#2962ff', lineSize: 1 });
+                const pt = coordinates[0];
+                return [
+                    {
+                        type: 'line',
+                        attrs: [
+                            { coordinates: [{ x: 0, y: pt.y }, { x: bounding.width, y: pt.y }] },
+                            { coordinates: [{ x: pt.x, y: 0 }, { x: pt.x, y: bounding.height }] },
+                        ],
+                        styles: {
+                            color: st.lineColor,
+                            size: st.lineSize,
+                            style: st.lineStyle,
+                            dashedValue: st.dashedValue,
+                        },
+                    },
+                ];
+            },
+        });
+
         // 2. Circle
         registerOverlay({
             name: 'circle',
@@ -169,7 +287,7 @@ export function ensureCustomOverlays() {
                 if (coordinates.length > 1) {
                     const st = resolveOverlayStyles(overlay, {
                         lineColor: '#2962ff',
-                        lineSize: 2,
+                        lineSize: 1,
                         fillColor: 'rgba(41, 98, 255, 0.16)',
                     });
                     const radius = getDistance(coordinates[0], coordinates[1]);
@@ -201,7 +319,7 @@ export function ensureCustomOverlays() {
                 if (coordinates.length > 1) {
                     const st = resolveOverlayStyles(overlay, {
                         lineColor: '#2962ff',
-                        lineSize: 2,
+                        lineSize: 1,
                         fillColor: 'rgba(41, 98, 255, 0.16)',
                     });
                     const figs: any[] = [
@@ -257,7 +375,7 @@ export function ensureCustomOverlays() {
             createPointFigures: ({ coordinates, overlay }) => {
                 const st = resolveOverlayStyles(overlay, {
                     lineColor: '#2962ff',
-                    lineSize: 2,
+                    lineSize: 1,
                     fillColor: 'rgba(41, 98, 255, 0.16)',
                 });
                 if (coordinates.length === 2) {
@@ -301,7 +419,7 @@ export function ensureCustomOverlays() {
             createPointFigures: ({ coordinates, overlay }) => {
                 const st = resolveOverlayStyles(overlay, {
                     lineColor: '#2962ff',
-                    lineSize: 2,
+                    lineSize: 1,
                     fillColor: 'rgba(41, 98, 255, 0.16)',
                 });
                 return [
@@ -659,7 +777,7 @@ export function ensureCustomOverlays() {
                 needDefaultXAxisFigure: true,
                 needDefaultYAxisFigure: true,
                 createPointFigures: ({ coordinates, overlay }) => {
-                    const st = resolveOverlayStyles(overlay, { lineColor: '#2962ff', lineSize: 2, textColor: '#2962ff', textSize: 12 });
+                    const st = resolveOverlayStyles(overlay, { lineColor: '#2962ff', lineSize: 1, textColor: '#2962ff', textSize: 12 });
                     const texts = coordinates.map((c, i) => ({
                         ...c,
                         text: wc.labels[i] || `(${i})`,
@@ -690,7 +808,7 @@ export function ensureCustomOverlays() {
             needDefaultXAxisFigure: true,
             needDefaultYAxisFigure: true,
             createPointFigures: ({ coordinates, overlay }) => {
-                const st = resolveOverlayStyles(overlay, { lineColor: '#2962ff', lineSize: 2, textColor: '#2962ff', textSize: 12 });
+                const st = resolveOverlayStyles(overlay, { lineColor: '#2962ff', lineSize: 1, textColor: '#2962ff', textSize: 12 });
                 let acLine: any[] = [];
                 let bdLine: any[] = [];
                 const tags = ['A', 'B', 'C', 'D'];
@@ -736,7 +854,7 @@ export function ensureCustomOverlays() {
             createPointFigures: ({ coordinates, overlay }) => {
                 const st = resolveOverlayStyles(overlay, {
                     lineColor: '#2962ff',
-                    lineSize: 2,
+                    lineSize: 1,
                     fillColor: 'rgba(41, 98, 255, 0.16)',
                     textColor: '#2962ff',
                     textSize: 12,
@@ -1678,6 +1796,8 @@ export function ensureCustomOverlays() {
                     color?: string;
                     decimals?: number;
                     price?: number;
+                    solid?: boolean;
+                    locked?: boolean;
                 };
                 const roleColor =
                     meta.color ||
@@ -1692,6 +1812,7 @@ export function ensureCustomOverlays() {
                 const labelText = [meta.label || meta.role || 'PREVIEW', priceText, meta.sublabel]
                     .filter(Boolean)
                     .join(' · ');
+                const prefixGlyph = meta.locked ? '' : '⇅ ';
 
                 return [
                     {
@@ -1703,9 +1824,9 @@ export function ensureCustomOverlays() {
                             ],
                         },
                         styles: {
-                            style: LineType.Dashed,
+                            style: meta.solid ? LineType.Solid : LineType.Dashed,
                             color: roleColor,
-                            size: 1.6,
+                            size: meta.solid ? 1.5 : 1.35,
                             dashedValue: [6, 4],
                         },
                     },
@@ -1714,7 +1835,7 @@ export function ensureCustomOverlays() {
                         attrs: {
                             x: Math.max(80, bounding.width - 14),
                             y,
-                            text: `⇅ ${labelText}`,
+                            text: `${prefixGlyph}${labelText}`,
                             align: 'right',
                             baseline: 'middle',
                         },

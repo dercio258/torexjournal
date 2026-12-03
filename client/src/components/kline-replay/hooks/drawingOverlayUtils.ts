@@ -19,7 +19,7 @@ export function hexToRgba(hex: string, opacityPct: number): string {
 export const DEFAULT_DRAWING_STYLE: DrawingStyleState = {
     lineColor: '#2962ff',
     lineOpacity: 100,
-    lineSize: 2,
+    lineSize: 1,
     lineStyle: 'solid',
     fillColor: '#2962ff',
     fillOpacity: 16,
@@ -31,13 +31,20 @@ export const DEFAULT_DRAWING_STYLE: DrawingStyleState = {
 export function buildOverlayStylesPayload(st: DrawingStyleState) {
     const lineRgba = hexToRgba(st.lineColor, st.lineOpacity);
     const fillRgba = hexToRgba(st.fillColor, st.fillOpacity);
-    const kLineType = st.lineStyle === 'solid' ? LineType.Solid : LineType.Dashed;
+    const kLineType =
+        st.lineStyle === 'solid'
+            ? (LineType?.Solid ?? ('solid' as LineType))
+            : (LineType?.Dashed ?? ('dashed' as LineType));
     const dashedValue = st.lineStyle === 'dotted' ? [2, 3] : st.lineStyle === 'dashed' ? [6, 4] : [2, 2];
 
     return {
         point: {
             color: st.lineColor,
             activeColor: st.lineColor,
+            radius: 4,
+            activeRadius: 5,
+            borderSize: 1.5,
+            activeBorderSize: 1.5,
         },
         line: {
             color: lineRgba,

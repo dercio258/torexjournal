@@ -37,6 +37,11 @@ export class PrefetchCandleItemDto {
     @Min(10)
     @Max(2500)
     chunkSize?: number;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(48)
+    broker?: string;
 }
 
 export class PrefetchCandlesDto {

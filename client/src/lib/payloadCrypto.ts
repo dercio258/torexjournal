@@ -157,6 +157,7 @@ export interface ServerKemPublicBundle {
     kid: string;
     pub: string;
     expiresAt: string;
+    serverTime?: number;
 }
 
 export interface EncryptedRequestEnvelope {
@@ -175,6 +176,7 @@ export interface EncryptedRequestEnvelope {
 export async function encryptRequestJsonEnvelope(
     payload: unknown,
     serverBundle: ServerKemPublicBundle,
+    clockOffsetMs: number = 0,
 ): Promise<{ envelope: EncryptedRequestEnvelope; timestamp: string; nonce: string } | null> {
     try {
         const subtle = globalThis.crypto?.subtle;
@@ -242,6 +244,7 @@ export async function encryptRequestJsonEnvelope(
         const nonceBytes = new Uint8Array(12);
         globalThis.crypto.getRandomValues(nonceBytes);
 
+        const safeOffsetMs = Number.isFinite(clockOffsetMs) ? clockOffsetMs : 0;
         return {
             envelope: {
                 _enc: 'ecdh-p256-aes256gcm-req-v1',
@@ -251,7 +254,7 @@ export async function encryptRequestJsonEnvelope(
                 tag: bytesToBase64Url(tagBytes),
                 ct: bytesToBase64Url(ctBytes),
             },
-            timestamp: String(Math.floor(Date.now() / 1000)),
+            timestamp: String(Math.floor((Date.now() + safeOffsetMs) / 1000)),
             nonce: bytesToBase64Url(nonceBytes),
         };
     } catch {

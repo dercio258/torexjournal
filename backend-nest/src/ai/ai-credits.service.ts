@@ -177,7 +177,7 @@ export class AiCreditsService implements OnModuleInit {
         let record = await this.creditsRepo.findOne({ where: { userId } });
 
         if (!record) {
-            record = this.creditsRepo.create({
+            const created = this.creditsRepo.create({
                 userId,
                 planTier: targetTier,
                 dailyLimit: targetLimit,
@@ -186,8 +186,18 @@ export class AiCreditsService implements OnModuleInit {
                 totalCreditsUsed: 0,
                 lastResetDate: todayKey,
             });
-            record = await this.creditsRepo.save(record);
-            return this.toDto(record, now);
+            try {
+                record = await this.creditsRepo.save(created);
+                return this.toDto(record, now);
+            } catch (err: any) {
+                const isUniqueRace =
+                    err?.code === '23505' ||
+                    /duplicate key|unique constraint/i.test(String(err?.message || ''));
+                if (!isUniqueRace) throw err;
+                const concurrent = await this.creditsRepo.findOne({ where: { userId } });
+                if (!concurrent) throw err;
+                record = concurrent;
+            }
         }
 
         let needsSave = false;
@@ -289,21 +299,29 @@ export class AiCreditsService implements OnModuleInit {
 
         const rows = await this.dataSource.query(
             `
+            WITH before AS (
+                SELECT credits_remaining AS prev_remaining
+                FROM ai_user_credits
+                WHERE user_id = $1
+                FOR UPDATE
+            )
             UPDATE ai_user_credits
             SET
                 credits_used_today = credits_used_today + LEAST(credits_remaining, $2),
                 total_credits_used = total_credits_used + LEAST(credits_remaining, $2),
                 credits_remaining = GREATEST(0, credits_remaining - $2),
                 updated_at = now()
-            WHERE user_id = $1
+            FROM before
+            WHERE ai_user_credits.user_id = $1
             RETURNING
-                user_id AS "userId",
-                plan_tier AS "planTier",
-                daily_limit AS "dailyLimit",
-                credits_remaining AS "creditsRemaining",
-                credits_used_today AS "creditsUsedToday",
-                total_credits_used AS "totalCreditsUsed",
-                last_reset_date AS "lastResetDate"
+                ai_user_credits.user_id AS "userId",
+                ai_user_credits.plan_tier AS "planTier",
+                ai_user_credits.daily_limit AS "dailyLimit",
+                ai_user_credits.credits_remaining AS "creditsRemaining",
+                ai_user_credits.credits_used_today AS "creditsUsedToday",
+                ai_user_credits.total_credits_used AS "totalCreditsUsed",
+                ai_user_credits.last_reset_date AS "lastResetDate",
+                LEAST(before.prev_remaining, $2) AS "deductedAmount"
             `,
             [userId, cleanRequest]
         );
@@ -315,10 +333,11 @@ export class AiCreditsService implements OnModuleInit {
         }
 
         const updatedStatus = this.toDto(updatedRow as AiUserCreditEntity);
-        const actualDeducted = Math.max(
-            0,
-            current.creditsRemaining - updatedStatus.creditsRemaining
-        );
+        const rawDeducted = (updatedRow as any).deductedAmount;
+        const actualDeducted =
+            rawDeducted !== undefined && rawDeducted !== null && Number.isFinite(Number(rawDeducted))
+                ? Math.max(0, Number(rawDeducted))
+                : Math.min(cleanRequest, Math.max(0, current.creditsRemaining - updatedStatus.creditsRemaining));
 
         return {
             creditsUsed: actualDeducted,
@@ -341,22 +360,30 @@ export class AiCreditsService implements OnModuleInit {
         const safeHold = Math.max(1, Math.round(holdAmount || 1));
         const rows = await this.dataSource.query(
             `
+            WITH before AS (
+                SELECT credits_remaining AS prev_remaining
+                FROM ai_user_credits
+                WHERE user_id = $1
+                FOR UPDATE
+            )
             UPDATE ai_user_credits
             SET
                 credits_used_today = credits_used_today + LEAST(credits_remaining, $2),
                 total_credits_used = total_credits_used + LEAST(credits_remaining, $2),
                 credits_remaining = credits_remaining - LEAST(credits_remaining, $2),
                 updated_at = now()
-            WHERE user_id = $1
-              AND credits_remaining > 0
+            FROM before
+            WHERE ai_user_credits.user_id = $1
+              AND ai_user_credits.credits_remaining > 0
             RETURNING
-                user_id AS "userId",
-                plan_tier AS "planTier",
-                daily_limit AS "dailyLimit",
-                credits_remaining AS "creditsRemaining",
-                credits_used_today AS "creditsUsedToday",
-                total_credits_used AS "totalCreditsUsed",
-                last_reset_date AS "lastResetDate"
+                ai_user_credits.user_id AS "userId",
+                ai_user_credits.plan_tier AS "planTier",
+                ai_user_credits.daily_limit AS "dailyLimit",
+                ai_user_credits.credits_remaining AS "creditsRemaining",
+                ai_user_credits.credits_used_today AS "creditsUsedToday",
+                ai_user_credits.total_credits_used AS "totalCreditsUsed",
+                ai_user_credits.last_reset_date AS "lastResetDate",
+                LEAST(before.prev_remaining, $2) AS "deductedAmount"
             `,
             [userId, safeHold]
         );
@@ -368,10 +395,11 @@ export class AiCreditsService implements OnModuleInit {
         }
 
         const updatedStatus = this.toDto(updatedRow as AiUserCreditEntity);
-        const reservedAmount = Math.max(
-            0,
-            current.creditsRemaining - updatedStatus.creditsRemaining
-        );
+        const rawDeducted = (updatedRow as any).deductedAmount;
+        const reservedAmount =
+            rawDeducted !== undefined && rawDeducted !== null && Number.isFinite(Number(rawDeducted))
+                ? Math.max(0, Number(rawDeducted))
+                : Math.min(safeHold, Math.max(0, current.creditsRemaining - updatedStatus.creditsRemaining));
 
         return {
             reserved: reservedAmount > 0,

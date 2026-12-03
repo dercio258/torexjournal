@@ -66,16 +66,17 @@ export interface DrawingToolOption {
 
 const TOOL_GROUPS: Record<string, DrawingToolOption[]> = {
     lines: [
-        { id: 'straightLine', label: 'Trendline (Linha de Tendência)', labelEn: 'Trendline', section: 'LINES', sectionEn: 'LINES', shortcut: '⌥ T', iconType: 'trendline' },
-        { id: 'rayLine', label: 'Ray (Raio Direcional)', labelEn: 'Ray', shortcut: '⌥ R', iconType: 'ray' },
-        { id: 'segment', label: 'Info line (Segmento / Distância)', labelEn: 'Info Line', iconType: 'infoline' },
-        { id: 'straightLine', label: 'Extended line (Linha Estendida)', labelEn: 'Extended Line', iconType: 'extended' },
-        { id: 'rayLine', label: 'Trend angle (Ângulo de Tendência)', labelEn: 'Trend Angle', iconType: 'angle' },
-        { id: 'horizontalStraightLine', label: 'Horizontal line (Linha Horizontal)', labelEn: 'Horizontal Line', shortcut: '⌥ H', iconType: 'hline' },
-        { id: 'horizontalRayLine', label: 'Horizontal ray (Raio Horizontal)', labelEn: 'Horizontal Ray', shortcut: '⌥ J', iconType: 'hray' },
-        { id: 'verticalStraightLine', label: 'Vertical line (Linha Vertical)', labelEn: 'Vertical Line', shortcut: '⌥ V', iconType: 'vline' },
-        { id: 'priceChannelLine', label: 'Crossline (Linha Cruzada)', labelEn: 'Crossline', shortcut: '⌥ C', iconType: 'crossline' },
-        { id: 'parallelStraightLine', label: 'Parallel channel (Canal Paralelo)', labelEn: 'Parallel Channel', section: 'CHANNELS', sectionEn: 'CHANNELS', iconType: 'channel' },
+        { id: 'segment', label: 'Trendline (Ponto A → B)', labelEn: 'Trendline (Point A → B)', section: 'LINHAS CURTAS (A → B)', sectionEn: 'FINITE LINES (A → B)', shortcut: '⌥ T', iconType: 'trendline' },
+        { id: 'tvHorizontalSegment', label: 'Linha Horizontal (Ponto A → B)', labelEn: 'Horizontal Line (Point A → B)', shortcut: '⌥ H', iconType: 'hline' },
+        { id: 'tvVerticalSegment', label: 'Linha Vertical (Ponto A → B)', labelEn: 'Vertical Line (Point A → B)', shortcut: '⌥ V', iconType: 'vline' },
+        { id: 'arrow', label: 'Seta Direcional (Ponto A → B)', labelEn: 'Arrow (Point A → B)', iconType: 'infoline' },
+        { id: 'rayLine', label: 'Ray (Raio Direcional)', labelEn: 'Ray', section: 'LINHAS ESTENDIDAS', sectionEn: 'EXTENDED LINES', shortcut: '⌥ R', iconType: 'ray' },
+        { id: 'horizontalRayLine', label: 'Horizontal Ray (Raio Horizontal)', labelEn: 'Horizontal Ray', shortcut: '⌥ J', iconType: 'hray' },
+        { id: 'straightLine', label: 'Extended Line (Linha Infinita)', labelEn: 'Extended Line', iconType: 'extended' },
+        { id: 'horizontalStraightLine', label: 'Horizontal Infinita (Tela Toda)', labelEn: 'Full Horizontal Line', iconType: 'hline' },
+        { id: 'verticalStraightLine', label: 'Vertical Infinita (Tela Toda)', labelEn: 'Full Vertical Line', iconType: 'vline' },
+        { id: 'tvCrossline', label: 'Crossline (Linha Cruzada)', labelEn: 'Crossline', shortcut: '⌥ C', iconType: 'crossline' },
+        { id: 'parallelStraightLine', label: 'Parallel Channel (Canal Paralelo)', labelEn: 'Parallel Channel', section: 'CANAIS', sectionEn: 'CHANNELS', iconType: 'channel' },
     ],
     fib: [
         { id: 'fibonacciLine', label: 'Fib retracement (Retração Fib)', labelEn: 'Fib Retracement', section: 'FIBONACCI', sectionEn: 'FIBONACCI', shortcut: '⌥ F', iconType: 'fib_retrace' },
@@ -95,7 +96,7 @@ const TOOL_GROUPS: Record<string, DrawingToolOption[]> = {
     ],
     position: [
         { id: 'tvLongPosition', label: 'Long Position (Compra R:R)', labelEn: 'Long Position (R:R)', section: 'PROJECTION R:R', sectionEn: 'R:R PROJECTION', shortcut: '⌥ L', iconType: 'long_pos' },
-        { id: 'tvShortPosition', label: 'Short Position (Venda R:R)', labelEn: 'Short Position (R:R)', shortcut: '⌥ S', iconType: 'short_pos' },
+        { id: 'tvShortPosition', label: 'Short Position (Venda R:R)', labelEn: 'Short Position (R:R)', shortcut: '⌥⇧ S', iconType: 'short_pos' },
     ],
     shapes: [
         { id: 'rect', label: 'Rectangle (Zona / Order Block)', labelEn: 'Rectangle (Zone / Order Block)', section: 'SHAPES & ZONES', sectionEn: 'SHAPES & ZONES', iconType: 'rect' },
@@ -375,7 +376,7 @@ export const LeftDrawingLayer: React.FC<LeftDrawingLayerProps> = memo(({
                 if (Array.isArray(parsed)) return parsed;
             }
         } catch (_) {}
-        return ['straightLine', 'horizontalStraightLine', 'fibonacciLine', 'tvLongPosition', 'rect'];
+        return ['segment', 'tvHorizontalSegment', 'fibonacciLine', 'tvLongPosition', 'rect'];
     });
     const [showFavBar, setShowFavBar] = useState<boolean>(false);
     const [customText, setCustomText] = useState<string>('BOS');

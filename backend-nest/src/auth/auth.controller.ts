@@ -362,11 +362,30 @@ export class AuthController {
 
     @UseGuards(JwtAuthGuard)
     @Put('2fa')
-    async update2fa(@Request() req, @Body() body: Update2faDto) {
-        return this.authService.setTwoFactor(req.user.id, body.enabled, {
-            code: body.code,
-            password: body.password,
-        });
+    async update2fa(
+        @Request() req,
+        @Body() body: Update2faDto,
+        @Res({ passthrough: true }) res: FastifyReply,
+    ) {
+        const ip = extractTrustedClientIp(req);
+        const userAgent = req.headers['user-agent'];
+        const result: any = await this.authService.setTwoFactor(
+            req.user.id,
+            body.enabled,
+            {
+                code: body.code,
+                password: body.password,
+            },
+            ip,
+            userAgent,
+        );
+        if (result?.token) {
+            setUserSessionCookies(res, req, {
+                accessToken: result.token,
+                refreshToken: result.refreshToken,
+            });
+        }
+        return result;
     }
 
     @UseGuards(JwtAuthGuard)
@@ -378,8 +397,26 @@ export class AuthController {
     @UseGuards(JwtAuthGuard)
     @Throttle({ default: { limit: 10, ttl: 60000 } })
     @Post('2fa/verify-setup')
-    async verify2faSetup(@Request() req, @Body() body: Verify2faSetupDto) {
-        return this.authService.verifyTwoFactorSetup(req.user.id, body.token);
+    async verify2faSetup(
+        @Request() req,
+        @Body() body: Verify2faSetupDto,
+        @Res({ passthrough: true }) res: FastifyReply,
+    ) {
+        const ip = extractTrustedClientIp(req);
+        const userAgent = req.headers['user-agent'];
+        const result: any = await this.authService.verifyTwoFactorSetup(
+            req.user.id,
+            body.token,
+            ip,
+            userAgent,
+        );
+        if (result?.token) {
+            setUserSessionCookies(res, req, {
+                accessToken: result.token,
+                refreshToken: result.refreshToken,
+            });
+        }
+        return result;
     }
 
     @UseGuards(JwtAuthGuard)

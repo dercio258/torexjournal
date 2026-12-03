@@ -141,41 +141,64 @@ function getScopedStorageKey(baseKey: string): string {
 }
 
 function readScopedStorageItem(baseKey: string): string | null {
+    const scope = getCurrentUserScope();
+    if (!scope || scope === 'anon' || !hasAuthToken()) {
+        return null;
+    }
     const scopedKey = getScopedStorageKey(baseKey);
     const existing = localStorage.getItem(scopedKey);
     if (existing !== null) {
         return existing;
     }
-    const scope = getCurrentUserScope();
-    if (scope && scope !== 'anon') {
-        const legacy = localStorage.getItem(baseKey);
-        if (legacy !== null) {
-            localStorage.setItem(scopedKey, legacy);
-            localStorage.removeItem(baseKey);
-            return legacy;
-        }
+    // Remove legacy unscoped keys rather than adopting them into another user's scope
+    if (localStorage.getItem(baseKey) !== null) {
+        localStorage.removeItem(baseKey);
     }
     return null;
 }
 
 function writeScopedStorageItem(baseKey: string, value: string): void {
+    const scope = getCurrentUserScope();
+    if (!scope || scope === 'anon' || !hasAuthToken()) return;
     localStorage.setItem(getScopedStorageKey(baseKey), value);
 }
 
+const TRANSIENT_LOCALSTORAGE_PREFIXES = [
+    STRATEGIES_STORAGE_KEY,
+    SESSIONS_STORAGE_KEY,
+    CLOUD_KNOWN_IDS_KEY,
+    'cossa_kline_replay_state_v1',
+    'torex_journal_fallback_v2',
+    'torex_shared_mt5_demo_feed_v1',
+    'torex_dashboard_date_range',
+    'torex_replay_timezone_v1',
+    'torex_trial_modal_seen',
+    'torex_device_vault_seed_v1',
+];
+
 export function clearBacktestTransientClientState(): void {
     try {
-        if (typeof localStorage === 'undefined') return;
-        localStorage.removeItem(STRATEGIES_STORAGE_KEY);
-        localStorage.removeItem(SESSIONS_STORAGE_KEY);
-        localStorage.removeItem(CLOUD_KNOWN_IDS_KEY);
-        localStorage.removeItem(`${STRATEGIES_STORAGE_KEY}:anon`);
-        localStorage.removeItem(`${SESSIONS_STORAGE_KEY}:anon`);
-        localStorage.removeItem(`${CLOUD_KNOWN_IDS_KEY}:anon`);
+        if (typeof localStorage !== 'undefined') {
+            const keysToRemove: string[] = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (!k) continue;
+                if (TRANSIENT_LOCALSTORAGE_PREFIXES.some((prefix) => k === prefix || k.startsWith(`${prefix}:`) || k.startsWith(`${prefix}_`))) {
+                    keysToRemove.push(k);
+                }
+            }
+            for (const k of keysToRemove) {
+                localStorage.removeItem(k);
+            }
+        }
+        if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.removeItem('torex_expiration_warned');
+        }
     } catch (_) {}
 }
 
-const SEED_STRATEGY_IDS = new Set(['f898c190-c127-43c8-9faf-ae317b063631']);
-const SEED_SESSION_IDS = new Set([
+const LEGACY_SEED_STRATEGY_IDS = new Set(['f898c190-c127-43c8-9faf-ae317b063631']);
+const LEGACY_SEED_SESSION_IDS = new Set([
     '79d78fe0-71ab-4441-9aec-73ee8c00c5bc',
     '92b41ce0-34cd-4912-8b1c-84ff9d11d7ea',
 ]);
@@ -372,43 +395,50 @@ export function generateUuid(): string {
     });
 }
 
-const DEFAULT_STRATEGIES: BacktestStrategy[] = [
-    {
-        id: 'f898c190-c127-43c8-9faf-ae317b063631',
-        name: 'Smart Money / Price Action Institucional',
-        tradingMethod: 'Smart Money Concepts (SMC / ICT)',
-        description: 'Liquidez de Sessão, FVG, Order Blocks e Quebra de Estrutura (BOS/CHoCH)',
-        sessionTag: 'London & NY',
-        status: 'ACTIVE',
-        startingCapital: 100000,
-        currency: 'USD',
-        riskMode: 'FIXED_RISK',
-        riskPerTrade: 1.0,
-        defaultTimeframe: '5m',
-        rrTarget: 2.5,
-        primarySymbol: 'XAUUSD',
-        symbols: ['XAUUSD', 'EURUSD', 'GBPUSD'],
-        rules: [
-            { id: 'r1', text: 'Aguardar varredura de liquidez (Sweep) de máxima/mínima da sessão anterior', required: true },
-            { id: 'r2', text: 'Confirmar deslocamento com FVG (Fair Value Gap) a favor da estrutura HTF', required: true },
-            { id: 'r3', text: 'Risco máximo fixo de 1R por entrada com alvo mínimo de 2R', required: true },
-        ],
-        createdAt: new Date(Date.now() - 86400000 * 3).toISOString(),
-        updatedAt: new Date().toISOString(),
-    },
-];
+function buildDefaultStrategies(): BacktestStrategy[] {
+    return [
+        {
+            id: generateUuid(),
+            name: 'Smart Money / Price Action Institucional',
+            tradingMethod: 'Smart Money Concepts (SMC / ICT)',
+            description: 'Liquidez de Sessão, FVG, Order Blocks e Quebra de Estrutura (BOS/CHoCH)',
+            sessionTag: 'London & NY',
+            status: 'ACTIVE',
+            startingCapital: 100000,
+            currency: 'USD',
+            riskMode: 'FIXED_RISK',
+            riskPerTrade: 1.0,
+            defaultTimeframe: '5m',
+            rrTarget: 2.5,
+            primarySymbol: 'XAUUSD',
+            symbols: ['XAUUSD', 'EURUSD', 'GBPUSD'],
+            rules: [
+                { id: 'r1', text: 'Aguardar varredura de liquidez (Sweep) de máxima/mínima da sessão anterior', required: true },
+                { id: 'r2', text: 'Confirmar deslocamento com FVG (Fair Value Gap) a favor da estrutura HTF', required: true },
+                { id: 'r3', text: 'Risco máximo fixo de 1R por entrada com alvo mínimo de 2R', required: true },
+            ],
+            createdAt: new Date(Date.now() - 86400000 * 3).toISOString(),
+            updatedAt: new Date().toISOString(),
+            ...({ _isDemoSeed: true } as any),
+        },
+    ];
+}
 
 export function loadBacktestStrategies(): BacktestStrategy[] {
+    if (!hasAuthToken() || getCurrentUserScope() === 'anon') {
+        return [];
+    }
     try {
         const raw = readScopedStorageItem(STRATEGIES_STORAGE_KEY);
         if (!raw) {
-            writeScopedStorageItem(STRATEGIES_STORAGE_KEY, JSON.stringify(DEFAULT_STRATEGIES));
-            return DEFAULT_STRATEGIES;
+            const defaults = buildDefaultStrategies();
+            writeScopedStorageItem(STRATEGIES_STORAGE_KEY, JSON.stringify(defaults));
+            return defaults;
         }
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
     } catch (_) {}
-    return DEFAULT_STRATEGIES;
+    return buildDefaultStrategies();
 }
 
 export function saveBacktestStrategies(strategies: BacktestStrategy[]): void {
@@ -478,7 +508,7 @@ export function updateBacktestStrategy(id: string, patch: Partial<BacktestStrate
 export function deleteBacktestStrategy(id: string): BacktestStrategy[] {
     const list = loadBacktestStrategies();
     const filtered = list.filter((s) => s.id !== id);
-    const next = filtered.length > 0 ? filtered : DEFAULT_STRATEGIES;
+    const next = filtered.length > 0 ? filtered : buildDefaultStrategies();
     saveBacktestStrategies(next);
     if (hasAuthToken()) {
         void removeStrategyFromBackend(id).catch(() => {});
@@ -487,16 +517,19 @@ export function deleteBacktestStrategy(id: string): BacktestStrategy[] {
 }
 
 export function loadBacktestSessions(): BacktestReplaySession[] {
+    if (!hasAuthToken() || getCurrentUserScope() === 'anon') {
+        return [];
+    }
     try {
         const raw = readScopedStorageItem(SESSIONS_STORAGE_KEY);
         if (!raw) {
             const strategies = loadBacktestStrategies();
-            const defaultStrat = strategies[0];
+            const defaultStrat = strategies[0] || buildDefaultStrategies()[0];
             const today = new Date();
             const twoWeeksAgo = new Date(Date.now() - 86400000 * 14);
             const seed: BacktestReplaySession[] = [
                 {
-                    id: '79d78fe0-71ab-4441-9aec-73ee8c00c5bc',
+                    id: generateUuid(),
                     name: 'Sessão 1 — XAUUSD',
                     strategyId: defaultStrat.id,
                     strategyName: defaultStrat.name,
@@ -537,9 +570,10 @@ export function loadBacktestSessions(): BacktestReplaySession[] {
                     commission: 0,
                     createdAt: new Date(Date.now() - 86400000 * 2).toISOString(),
                     updatedAt: new Date().toISOString(),
+                    ...({ _isDemoSeed: true } as any),
                 },
                 {
-                    id: '92b41ce0-34cd-4912-8b1c-84ff9d11d7ea',
+                    id: generateUuid(),
                     name: 'Sessão 2 — EURUSD',
                     strategyId: defaultStrat.id,
                     strategyName: defaultStrat.name,
@@ -580,6 +614,7 @@ export function loadBacktestSessions(): BacktestReplaySession[] {
                     commission: 0,
                     createdAt: new Date(Date.now() - 86400000).toISOString(),
                     updatedAt: new Date().toISOString(),
+                    ...({ _isDemoSeed: true } as any),
                 },
             ];
             writeScopedStorageItem(SESSIONS_STORAGE_KEY, JSON.stringify(seed));
@@ -921,8 +956,13 @@ export function importStrategiesFromJson(rawJsonText: string): {
     };
 }
 
+function isUntouchedSeedStrategy(s: BacktestStrategy): boolean {
+    return LEGACY_SEED_STRATEGY_IDS.has(s.id) || Boolean((s as any)?._isDemoSeed);
+}
+
 function isUntouchedSeedSession(s: BacktestReplaySession): boolean {
-    if (!SEED_SESSION_IDS.has(s.id)) return false;
+    const isSeedOrigin = LEGACY_SEED_SESSION_IDS.has(s.id) || Boolean((s as any)?._isDemoSeed);
+    if (!isSeedOrigin) return false;
     return (
         (s.revision ?? 0) === 0 &&
         (!Array.isArray(s.orders) || s.orders.length === 0) &&
@@ -1071,6 +1111,14 @@ export async function syncBacktestWorkspaceFromBackend(
     discoveredAccountSetups: { setup: string; count: number; pnl: number }[];
     importedCount: number;
 }> {
+    if (!hasAuthToken() || getCurrentUserScope() === 'anon') {
+        return {
+            strategies: [],
+            sessions: [],
+            discoveredAccountSetups: [],
+            importedCount: 0,
+        };
+    }
     const isGlobalSync = !accountId || accountId === 'all';
     const historyParams = isGlobalSync ? { accountId: 'all', slim: '1' } : { accountId, slim: '1' };
     const perfParams = isGlobalSync ? undefined : { accountId };
@@ -1125,16 +1173,16 @@ export async function syncBacktestWorkspaceFromBackend(
                 reconciledStrategies.push(localStrat);
                 continue;
             }
-            if (knownCloud.strategies.has(localStrat.id) && !SEED_STRATEGY_IDS.has(localStrat.id)) {
+            if (knownCloud.strategies.has(localStrat.id) && !isUntouchedSeedStrategy(localStrat)) {
                 knownCloud.strategies.delete(localStrat.id);
                 continue;
             }
             reconciledStrategies.push(localStrat);
-            if (!SEED_STRATEGY_IDS.has(localStrat.id)) {
+            if (!isUntouchedSeedStrategy(localStrat)) {
                 strategiesToPush.push(localStrat);
             }
         }
-        mergedStrategies = reconciledStrategies.length > 0 ? reconciledStrategies : [...DEFAULT_STRATEGIES];
+        mergedStrategies = reconciledStrategies.length > 0 ? reconciledStrategies : buildDefaultStrategies();
     }
 
     // 2. Reconcile Replay Sessions (`GET /dashboard/backtest/history`)
@@ -1186,7 +1234,7 @@ export async function syncBacktestWorkspaceFromBackend(
             knownCloud.sessions.add(canonicalId);
             if (clientSessionId) knownCloud.sessions.add(clientSessionId);
 
-            const strat = matchedStrategy || mergedStrategies[0] || DEFAULT_STRATEGIES[0];
+            const strat = matchedStrategy || mergedStrategies[0] || buildDefaultStrategies()[0];
             const remoteSession = hydrateRemoteReplaySession(rec, strat);
 
             const existingIdx = mergedSessions.findIndex(
@@ -1335,7 +1383,7 @@ export async function fetchFullBacktestSessionById(
                     (stratName && s.name.toLowerCase() === stratName)
             ) ||
             strategies[0] ||
-            DEFAULT_STRATEGIES[0];
+            buildDefaultStrategies()[0];
         const hydrated = hydrateRemoteReplaySession(
             {
                 ...raw,

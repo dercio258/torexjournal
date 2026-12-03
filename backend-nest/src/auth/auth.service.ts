@@ -1950,7 +1950,7 @@ export class AuthService {
         };
     }
 
-    async verifyTwoFactorSetup(userId: string, token: string) {
+    async verifyTwoFactorSetup(userId: string, token: string, ip?: string, userAgent?: string) {
         const user = await this.usersService.findOneById(userId);
         if (!user || !user.twoFactorSecret) {
             throw new BadRequestException('Setup de 2FA não iniciado');
@@ -1977,7 +1977,15 @@ export class AuthService {
 
         await this.auditLogService.log(userId, '2FA_SETUP_SUCCESS', { type: 'TOTP' });
 
-        return { success: true };
+        const authRes = await this.generateAuthResponse(user, ip, userAgent, true, {
+            skipLoginAlert: true,
+        });
+
+        return {
+            success: true,
+            token: authRes.token,
+            refreshToken: authRes.refreshToken,
+        };
     }
 
     async verify2fa(twoFactorToken: string, otp: string, ip?: string, userAgent?: string) {
@@ -2182,6 +2190,8 @@ export class AuthService {
         userId: string,
         enabled: boolean,
         verification?: { code?: string; password?: string },
+        ip?: string,
+        userAgent?: string,
     ) {
         const user = await this.usersService.findOneById(userId);
         if (!user) throw new NotFoundException('Usuário não encontrado');
@@ -2190,7 +2200,7 @@ export class AuthService {
             const disableAttemptsKey = `2fa_disable_attempts:${userId}`;
             const rateCheck = await this.redisSecurity.incrementWithWindow(
                 disableAttemptsKey,
-                900,
+                15 * 60 * 1000,
             );
             if (rateCheck.count > 5) {
                 throw new HttpException(
@@ -2205,7 +2215,7 @@ export class AuthService {
             let codeValid = false;
             if (cleanCode) {
                 if (user.twoFactorSecret) {
-                    const decryptedSecret = this.decryptTwoFactorSecret(user.twoFactorSecret);
+                    const decryptedSecret = this.decryptTwoFactorSecret(user.twoFactorSecret, userId);
                     codeValid = verifySync({
                         token: cleanCode,
                         secret: decryptedSecret,
@@ -2245,6 +2255,18 @@ export class AuthService {
         user.twoFactorEnabled = enabled;
         await this.usersService.update(user);
         await this.usersService.invalidateAuthGuardCache(userId);
+
+        if (enabled) {
+            const authRes = await this.generateAuthResponse(user, ip, userAgent, true, {
+                skipLoginAlert: true,
+            });
+            return {
+                success: true,
+                enabled: user.twoFactorEnabled,
+                token: authRes.token,
+                refreshToken: authRes.refreshToken,
+            };
+        }
 
         return { success: true, enabled: user.twoFactorEnabled };
     }

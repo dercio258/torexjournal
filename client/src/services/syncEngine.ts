@@ -24,6 +24,7 @@ import {
     registerSyncTriggerHandler,
     useOfflineSyncStore,
 } from '../store/useOfflineSyncStore';
+import { sanitizeClientErrorMessage } from '../lib/authErrors';
 
 const MAX_PERSISTED_QUERY_AGE_MS = 7 * 24 * 60 * 60_000;
 const SKIP_QUERY_PERSIST_PREFIXES = new Set(['health', 'admin', 'ai-job']);
@@ -34,24 +35,37 @@ let registeredQueryClient: QueryClient | null = null;
 let flushPromise: Promise<void> | null = null;
 let retryTimer: number | null = null;
 let bannerTimer: number | null = null;
+const pendingQueryPersistTimers = new Map<string, number>();
 
-async function runWithNavigatorSyncLock(task: () => Promise<void>): Promise<void> {
+export function cancelPendingQueryPersistTimers(): void {
+    for (const timer of pendingQueryPersistTimers.values()) {
+        if (typeof window !== 'undefined') {
+            window.clearTimeout(timer);
+        }
+    }
+    pendingQueryPersistTimers.clear();
+}
+
+async function runWithNavigatorSyncLock(task: () => Promise<void>): Promise<boolean> {
     if (
         typeof navigator !== 'undefined' &&
         navigator.locks &&
         typeof navigator.locks.request === 'function'
     ) {
+        let executed = false;
         await navigator.locks.request(
             'torex_offline_sync_lock',
             { ifAvailable: true },
             async (lock) => {
                 if (!lock) return;
+                executed = true;
                 await task();
             },
         );
-        return;
+        return executed;
     }
     await task();
+    return true;
 }
 
 export function isNetworkError(error: any): boolean {
@@ -128,11 +142,16 @@ function scheduleRetry(attempts: number) {
 }
 
 function extractReadableError(err: any): string {
+    const status = err?.response?.status;
     const rawMsg = err?.response?.data?.message;
-    if (Array.isArray(rawMsg)) return rawMsg.join('; ');
-    if (typeof rawMsg === 'string' && rawMsg.trim()) return rawMsg;
-    if (typeof err?.response?.data?.error === 'string') return err.response.data.error;
-    return String(err?.message || 'Falha ao sincronizar');
+    const joined = Array.isArray(rawMsg) ? rawMsg.join('; ') : rawMsg;
+    const candidate =
+        typeof joined === 'string' && joined.trim()
+            ? joined
+            : typeof err?.response?.data?.error === 'string'
+              ? err.response.data.error
+              : err?.message;
+    return sanitizeClientErrorMessage(candidate, status, 'Falha ao sincronizar');
 }
 
 export async function flushAllOfflineQueues(): Promise<void> {
@@ -460,9 +479,17 @@ export async function flushAllOfflineQueues(): Promise<void> {
             }
 
             void pruneStaleHttpCache(userScope);
-            flushPromise = null;
         }
-    });
+    })
+        .then((executed) => {
+            if (!executed) {
+                scheduleRetry(1);
+                void useOfflineSyncStore.getState().refreshCounts();
+            }
+        })
+        .finally(() => {
+            flushPromise = null;
+        });
 
     return flushPromise;
 }
@@ -511,7 +538,6 @@ export function initOfflineSyncEngine(queryClient: QueryClient): void {
     void useOfflineSyncStore.getState().refreshCounts();
 
     // Persist successful React Query snapshots into IndexedDB (debounced per queryKey)
-    const pendingTimers = new Map<string, number>();
     queryClient.getQueryCache().subscribe((event) => {
         if (!event || (event.type !== 'updated' && event.type !== 'added')) return;
         const query = event.query;
@@ -530,23 +556,34 @@ export function initOfflineSyncEngine(queryClient: QueryClient): void {
         }
 
         if (typeof window === 'undefined') return;
-        const existingTimer = pendingTimers.get(serializedKey);
+        const capturedScope = getCurrentUserScope();
+        const capturedToken = typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null;
+        if (!capturedToken || !capturedScope || capturedScope === 'anon') return;
+
+        const existingTimer = pendingQueryPersistTimers.get(serializedKey);
         if (existingTimer) {
             window.clearTimeout(existingTimer);
         }
         const timer = window.setTimeout(() => {
-            pendingTimers.delete(serializedKey);
-            const userScope = getCurrentUserScope();
-            if (userScope && userScope !== 'anon') {
+            pendingQueryPersistTimers.delete(serializedKey);
+            const activeToken = typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null;
+            const activeScope = getCurrentUserScope();
+            if (
+                activeToken &&
+                activeToken === capturedToken &&
+                activeScope &&
+                activeScope !== 'anon' &&
+                activeScope === capturedScope
+            ) {
                 void savePersistedQuery(
-                    userScope,
+                    capturedScope,
                     keyArr,
                     query.state.data,
                     query.state.dataUpdatedAt || Date.now()
                 );
             }
         }, 500);
-        pendingTimers.set(serializedKey, timer);
+        pendingQueryPersistTimers.set(serializedKey, timer);
     });
 
     if (typeof window !== 'undefined') {

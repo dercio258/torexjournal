@@ -9,9 +9,11 @@ import {
     mergeSessionUtmsIntoSearch,
 } from '../lib/attribution';
 import { initTracking, trackPageView } from '../lib/tracking';
+import { normalizeDuplicateLocalePath, stripLocalePrefix } from '../lib/localePath';
 
 export type AppLocale = 'pt' | 'en';
 export type UrlLocalePrefix = '' | '/en' | '/pt';
+export { stripLocalePrefix };
 
 interface LocaleState {
     locale: AppLocale;
@@ -32,13 +34,6 @@ function isBrowserDefaultEnglish(): boolean {
     if (typeof navigator === 'undefined') return false;
     const primary = navigator.language || navigator.languages?.[0] || '';
     return /^en\b/i.test(primary.trim());
-}
-
-export function stripLocalePrefix(pathname: string): string {
-    if (pathname === '/en' || pathname === '/pt') return '/';
-    if (pathname.startsWith('/en/')) return pathname.slice(3) || '/';
-    if (pathname.startsWith('/pt/')) return pathname.slice(3) || '/';
-    return pathname || '/';
 }
 
 /**
@@ -101,6 +96,13 @@ function resolveAndNormalizeUrlSync(): LocaleState {
             window.history.replaceState(null, '', `${normalizedPath}${search}${hash}`);
             pathname = normalizedPath;
         }
+    }
+
+    // 2b. Collapse duplicate/mixed locale prefixes (e.g. /en/en/checkout -> /en/checkout)
+    const deduped = normalizeDuplicateLocalePath(pathname);
+    if (deduped.wasDuplicate) {
+        window.history.replaceState(null, '', `${deduped.normalizedPathname}${search}${hash}`);
+        pathname = deduped.normalizedPathname;
     }
 
     // 3. Explicit /en or /en/*

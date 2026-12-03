@@ -113,6 +113,36 @@ export class WebhookController {
         return `webhook_dedup:${hash}`;
     }
 
+    private async executeWithDedup(
+        dedupKey: string | null,
+        handler: () => Promise<void>,
+        duplicateLog?: string,
+    ): Promise<{ success: true; duplicate?: boolean }> {
+        if (dedupKey && this.redisSecurity) {
+            const firstSeen = await this.redisSecurity.setIfAbsent(
+                dedupKey,
+                '1',
+                WEBHOOK_DEDUP_TTL_MS,
+            );
+            if (!firstSeen) {
+                this.logger.log(
+                    duplicateLog || `Duplicate payment webhook ignored safely (${dedupKey.slice(0, 28)}...)`,
+                );
+                return { success: true, duplicate: true };
+            }
+        }
+
+        try {
+            await handler();
+            return { success: true };
+        } catch (err) {
+            if (dedupKey && this.redisSecurity) {
+                await this.redisSecurity.deleteKey(dedupKey).catch(() => {});
+            }
+            throw err;
+        }
+    }
+
     @Post()
     @Throttle({ default: { limit: 120, ttl: 60000 } })
     async handleWebhook(
@@ -134,23 +164,11 @@ export class WebhookController {
         // 2. Enforce anti-replay timestamp window (+/- 5 min) if gateway provides timestamp header
         this.verifyReplayTimestamp(webhookTs || altTs);
 
-        // 3. Atomic Event-ID idempotency lock via Redis (prevents double-credit on replay/retry)
-        if (this.redisSecurity) {
-            const dedupKey = this.computeEventDedupKey(req, body);
-            const firstSeen = await this.redisSecurity.setIfAbsent(
-                dedupKey,
-                '1',
-                WEBHOOK_DEDUP_TTL_MS,
-            );
-            if (!firstSeen) {
-                this.logger.log(`Duplicate payment webhook ignored safely (${dedupKey.slice(0, 28)}...)`);
-                return { success: true, duplicate: true };
-            }
-        }
-
-        await this.subscriptionService.processPaymentWebhook(body);
-
-        return { success: true };
+        // 3. Atomic Event-ID idempotency lock via Redis (releases on transient failure so retries succeed)
+        const dedupKey = this.redisSecurity ? this.computeEventDedupKey(req, body) : null;
+        return this.executeWithDedup(dedupKey, () =>
+            this.subscriptionService.processPaymentWebhook(body),
+        );
     }
 
     @Post('nowpayments')
@@ -194,24 +212,19 @@ export class WebhookController {
 
         const paymentId = String(body.payment_id || '').trim();
         const paymentStatus = String(body.payment_status || '').trim().toLowerCase();
-        if (this.redisSecurity && paymentId && paymentStatus) {
-            const dedupMaterial = `np:${paymentId}:${paymentStatus}:${String(body.actually_paid ?? '')}`;
-            const dedupHash = crypto.createHash('sha256').update(dedupMaterial).digest('hex');
-            const firstSeen = await this.redisSecurity.setIfAbsent(
-                `nowpayments_ipn_dedup:${dedupHash}`,
-                '1',
-                WEBHOOK_DEDUP_TTL_MS,
-            );
-            if (!firstSeen) {
-                this.logger.log(
-                    `Duplicate NOWPayments IPN ignored safely (payment_id=${paymentId}, status=${paymentStatus})`,
-                );
-                return { success: true, duplicate: true };
-            }
-        }
+        const dedupKey =
+            this.redisSecurity && paymentId && paymentStatus
+                ? `nowpayments_ipn_dedup:${crypto
+                      .createHash('sha256')
+                      .update(`np:${paymentId}:${paymentStatus}:${String(body.actually_paid ?? '')}`)
+                      .digest('hex')}`
+                : null;
 
-        await this.subscriptionService.processNowPaymentsWebhook(body);
-        return { success: true };
+        return this.executeWithDedup(
+            dedupKey,
+            () => this.subscriptionService.processNowPaymentsWebhook(body),
+            `Duplicate NOWPayments IPN ignored safely (payment_id=${paymentId}, status=${paymentStatus})`,
+        );
     }
 
     @Post('hubbly')
@@ -260,25 +273,19 @@ export class WebhookController {
             body?.data?.externalId || body?.externalId || body?.data?.reference || body?.reference || '',
         ).trim();
         const status = String(body?.data?.status || body?.status || body?.event || '').trim().toLowerCase();
+        const dedupKey =
+            this.redisSecurity && externalId && status
+                ? `hubbly_webhook_dedup:${crypto
+                      .createHash('sha256')
+                      .update(`hubbly:${externalId}:${status}`)
+                      .digest('hex')}`
+                : null;
 
-        if (this.redisSecurity && externalId && status) {
-            const dedupHash = crypto
-                .createHash('sha256')
-                .update(`hubbly:${externalId}:${status}`)
-                .digest('hex');
-            const firstSeen = await this.redisSecurity.setIfAbsent(
-                `hubbly_webhook_dedup:${dedupHash}`,
-                '1',
-                WEBHOOK_DEDUP_TTL_MS,
-            );
-            if (!firstSeen) {
-                this.logger.log(`Duplicate Hubbly PIX webhook ignored safely (${externalId}:${status})`);
-                return { success: true, duplicate: true };
-            }
-        }
-
-        await this.subscriptionService.processHubblyWebhook(body);
-        return { success: true };
+        return this.executeWithDedup(
+            dedupKey,
+            () => this.subscriptionService.processHubblyWebhook(body),
+            `Duplicate Hubbly PIX webhook ignored safely (${externalId}:${status})`,
+        );
     }
 
     @Post('debito-pay')
@@ -324,30 +331,27 @@ export class WebhookController {
 
         this.verifyReplayTimestamp(webhookTs || altTs || body?.timestamp);
 
-        if (this.redisSecurity) {
-            const paymentId = String(body?.data?.payment_id || body?.payment_id || '').trim();
-            const eventName = String(
-                body?.data?.status || body?.event || body?.status || '',
-            )
-                .trim()
-                .toLowerCase();
-            const dedupMaterial =
-                paymentId && eventName
-                    ? `debito:${paymentId}:${eventName}`
-                    : this.computeEventDedupKey(req, body);
-            const dedupHash = crypto.createHash('sha256').update(dedupMaterial).digest('hex');
-            const firstSeen = await this.redisSecurity.setIfAbsent(
-                `debito_webhook_dedup:${dedupHash}`,
-                '1',
-                WEBHOOK_DEDUP_TTL_MS,
-            );
-            if (!firstSeen) {
-                this.logger.log(`Duplicate Debito Pay webhook ignored safely (${paymentId}:${eventName})`);
-                return { success: true, duplicate: true };
-            }
-        }
+        const paymentId = String(body?.data?.payment_id || body?.payment_id || '').trim();
+        const eventName = String(
+            body?.data?.status || body?.event || body?.status || '',
+        )
+            .trim()
+            .toLowerCase();
+        const dedupKey = this.redisSecurity
+            ? `debito_webhook_dedup:${crypto
+                  .createHash('sha256')
+                  .update(
+                      paymentId && eventName
+                          ? `debito:${paymentId}:${eventName}`
+                          : this.computeEventDedupKey(req, body),
+                  )
+                  .digest('hex')}`
+            : null;
 
-        await this.subscriptionService.processPaymentWebhook(body);
-        return { success: true };
+        return this.executeWithDedup(
+            dedupKey,
+            () => this.subscriptionService.processPaymentWebhook(body),
+            `Duplicate Debito Pay webhook ignored safely (${paymentId}:${eventName})`,
+        );
     }
 }

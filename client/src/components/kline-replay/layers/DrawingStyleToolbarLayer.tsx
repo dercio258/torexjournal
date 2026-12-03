@@ -86,25 +86,25 @@ const STYLE_TEMPLATES: Array<{ name: string; nameEn: string; badge: string; patc
         name: 'Azul Institucional (Padrão)',
         nameEn: 'Institutional Blue (Default)',
         badge: '#2962ff',
-        patch: { lineColor: '#2962ff', lineOpacity: 100, lineSize: 2, lineStyle: 'solid', fillColor: '#2962ff', fillOpacity: 16 },
+        patch: { lineColor: '#2962ff', lineOpacity: 100, lineSize: 1, lineStyle: 'solid', fillColor: '#2962ff', fillOpacity: 16 },
     },
     {
         name: 'Liquidez / Ouro Institucional',
         nameEn: 'Liquidity / Institutional Gold',
         badge: '#eab308',
-        patch: { lineColor: '#eab308', lineOpacity: 100, lineSize: 2, lineStyle: 'dashed', fillColor: '#eab308', fillOpacity: 18 },
+        patch: { lineColor: '#eab308', lineOpacity: 100, lineSize: 1, lineStyle: 'dashed', fillColor: '#eab308', fillOpacity: 18 },
     },
     {
         name: 'Demanda / Suporte Esmeralda',
         nameEn: 'Demand / Emerald Support',
         badge: '#10b981',
-        patch: { lineColor: '#10b981', lineOpacity: 100, lineSize: 2, lineStyle: 'solid', fillColor: '#10b981', fillOpacity: 20 },
+        patch: { lineColor: '#10b981', lineOpacity: 100, lineSize: 1, lineStyle: 'solid', fillColor: '#10b981', fillOpacity: 20 },
     },
     {
         name: 'Oferta / Resistência Rubi',
         nameEn: 'Supply / Ruby Resistance',
         badge: '#ef4444',
-        patch: { lineColor: '#ef4444', lineOpacity: 100, lineSize: 2, lineStyle: 'solid', fillColor: '#ef4444', fillOpacity: 20 },
+        patch: { lineColor: '#ef4444', lineOpacity: 100, lineSize: 1, lineStyle: 'solid', fillColor: '#ef4444', fillOpacity: 20 },
     },
     {
         name: 'FVG / Imbalance Violeta',
@@ -123,7 +123,7 @@ const STYLE_TEMPLATES: Array<{ name: string; nameEn: string; badge: string; patc
 const QUICK_SMC_TAGS = ['BOS', 'CHoCH', 'FVG', 'OB', '$$$ Liquidez', 'EQH', 'EQL', 'Zona Chave', 'Alvo TP'];
 const QUICK_SMC_TAGS_EN = ['BOS', 'CHoCH', 'FVG', 'OB', '$$$ Liquidity', 'EQH', 'EQL', 'Key Zone', 'TP Target'];
 const QUICK_EMOJIS = ['🎯', '🚀', '🔥', '💎', '💰', '🐋', '⚡', '👀', '✅', '❌', '⚠️', '🛑'];
-const LINE_SIZES = [1, 2, 3, 4, 5, 6];
+const LINE_SIZES = [0.75, 1, 1.5, 2, 3, 4];
 const FONT_SIZES = [10, 11, 12, 14, 16, 20, 24, 28, 36];
 
 /** Reusable 8x10 Color Grid + Opacity Slider matching the screenshot */
@@ -562,7 +562,7 @@ export const DrawingStyleToolbarLayer: React.FC<DrawingStyleToolbarLayerProps> =
                                             : 'hover:bg-surface-2 text-fg'
                                     }`}
                                 >
-                                    <span className="w-16 bg-current rounded-full" style={{ height: `${sz}px` }} />
+                                    <span className="w-16 bg-current rounded-full" style={{ height: `${Math.max(1, Math.min(5, sz))}px` }} />
                                     <span>{sz}px</span>
                                 </button>
                             ))}

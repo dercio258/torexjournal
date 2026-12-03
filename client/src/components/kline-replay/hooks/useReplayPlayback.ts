@@ -69,16 +69,18 @@ export function useReplayPlayback({
 
     const handleStepForward = useCallback(() => {
         if (!datafeedRef.current || !chartRef.current || isChartLoadingRef?.current) return;
-        if (!replayActive) {
+        if (!datafeedRef.current.isReplayActive()) {
+            captureCurrentOverlayGeometries();
             setReplayActive(true);
             const sliced = datafeedRef.current.setReplayMode(true, 0.72, false);
             chartRef.current.applyNewData(sliced);
+            reanchorMountedOverlays(chartRef.current);
             datafeedRef.current.stepReplayForward();
             return;
         }
         const nextBar = datafeedRef.current.stepReplayForward();
         if (!nextBar) setAutoPlaying(false);
-    }, [datafeedRef, chartRef, isChartLoadingRef, replayActive]);
+    }, [datafeedRef, chartRef, isChartLoadingRef, captureCurrentOverlayGeometries, reanchorMountedOverlays]);
 
     const handleStepBackward = useCallback(() => {
         const df = datafeedRef.current;
@@ -86,13 +88,12 @@ export function useReplayPlayback({
         if (!df || !chart) return;
         const full = df.getFullHistory();
         const state = df.getReplayState();
-        if (full.length > 5) {
+        if (full.length > 2) {
             captureCurrentOverlayGeometries();
-            const prevIdx = Math.max(Math.min(3, full.length - 2), state.replayIndex - 1);
-            const ratio = prevIdx / full.length;
+            const prevIdx = Math.max(1, state.replayIndex - 1);
             setReplayActive(true);
             setAutoPlaying(false);
-            const sliced = df.setReplayMode(true, ratio, false);
+            const sliced = df.setReplayIndex(prevIdx);
             chart.applyNewData(sliced);
             reanchorMountedOverlays(chart);
             const last = sliced[sliced.length - 1];

@@ -6,9 +6,12 @@ import {
     ExchangeCredentialsDto,
     RegisterWorkerDto,
     SyncWorkerAccountMetricsDto,
+    SyncWorkerCalendarDto,
+    SyncWorkerCandlesDto,
     SyncWorkerOrdersDto,
     SyncWorkerPositionsDto,
     SyncWorkerTradesDto,
+    WorkerEventDto,
     WorkerHeartbeatDto,
 } from './dto/mt5-worker.dto';
 
@@ -93,19 +96,19 @@ export class Mt5WorkerController {
 
     @Post('events')
     @HttpCode(200)
-    async handleEvent(@Body() body: any) {
+    async handleEvent(@Body() body: WorkerEventDto) {
         return this.workerService.recordWorkerEvent(body);
     }
 
     @Post('sync/candles')
     @HttpCode(200)
-    async syncCandles(@Body() body: any) {
+    async syncCandles(@Body() body: SyncWorkerCandlesDto) {
         return this.workerService.syncCandlesBatch(body);
     }
 
     @Post('sync/calendar')
     @HttpCode(200)
-    async syncCalendar(@Body() body: any) {
+    async syncCalendar(@Body() body: SyncWorkerCalendarDto) {
         return this.workerService.syncEconomicCalendar(body);
     }
 }

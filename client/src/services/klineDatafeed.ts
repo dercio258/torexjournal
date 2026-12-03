@@ -416,7 +416,7 @@ export function buildVisibleReplaySlice(
 }
 
 const MODE_LABEL: Record<DataSourceMode, string> = {
-    TRADINGVIEW: 'TradingView',
+    TRADINGVIEW: 'MT5 Market Feed',
     BINANCE_LIVE: 'Binance',
     MT5_BACKEND: 'MT5 / Market Feed',
     DEMO: 'Demo (dados simulados)',
@@ -438,6 +438,7 @@ type BatchProgressListener = (progress: BatchLoadProgress) => void;
 
 export class CustomKLineDatafeed implements Datafeed {
     private mode: DataSourceMode = 'TRADINGVIEW';
+    private brokerScope?: string;
     private ws: WebSocket | null = null;
     private activeCallback: DatafeedSubscribeCallback | null = null;
     /** Bars per request (set from the user's plan, minimum 500 for batching). */
@@ -503,6 +504,15 @@ export class CustomKLineDatafeed implements Datafeed {
 
     public getBatchProgress(): BatchLoadProgress {
         return this.batchProgress;
+    }
+
+    public setBrokerScope(broker?: string) {
+        const clean = String(broker || '').trim();
+        this.brokerScope = clean || undefined;
+    }
+
+    public getBrokerScope(): string | undefined {
+        return this.brokerScope;
     }
 
     /**
@@ -634,9 +644,17 @@ export class CustomKLineDatafeed implements Datafeed {
         });
     }
 
+    private buildHistoryCachePrefix(symbol: SymbolInfo): string {
+        return `${this.mode}:${this.brokerScope || 'canonical'}:${symbol.exchange}:${symbol.ticker}:`;
+    }
+
+    private buildHistoryCacheKey(symbol: SymbolInfo, tf: string): string {
+        return `${this.buildHistoryCachePrefix(symbol)}${tf}:${this.maxBars}`;
+    }
+
     private collectFinerSeriesCandidates(symbol: SymbolInfo, targetStepMs: number): FinerSeriesCandidate[] {
         const candidates: FinerSeriesCandidate[] = [];
-        const prefix = `${this.mode}:${symbol.exchange}:${symbol.ticker}:`;
+        const prefix = this.buildHistoryCachePrefix(symbol);
         this.historyCache.forEach((entry, key) => {
             if (!key.startsWith(prefix) || !entry?.candles?.length) return;
             const parts = key.slice(prefix.length).split(':');
@@ -759,6 +777,38 @@ export class CustomKLineDatafeed implements Datafeed {
     }
 
     /**
+     * Cuts or jumps replay directly to an exact index in `this.fullHistory`
+     * without percentage-ratio rounding or 5%-99% clamping.
+     */
+    public setReplayIndex(targetIndex: number): KLineData[] {
+        if (this.fullHistory.length === 0) {
+            return [];
+        }
+        this.stopLiveStream();
+
+        const minIdx = this.fullHistory.length > 1 ? 1 : 0;
+        const rawIdx = Number.isFinite(targetIndex) ? Math.floor(targetIndex) : minIdx;
+        const clampedIdx = Math.max(minIdx, Math.min(this.fullHistory.length - 1, rawIdx));
+        const currentStepMs = this.currentPeriod ? periodToMs(this.currentPeriod) : 15 * 60_000;
+
+        this.replayActive = true;
+        this.replayIndex = clampedIdx;
+        this.visibleHistory = this.fullHistory.slice(0, clampedIdx + 1);
+        this.currentVisibleHasPartialLastBar = false;
+
+        const lastVisible = this.visibleHistory[this.visibleHistory.length - 1];
+        if (lastVisible) {
+            this.canonicalReplayTimestamp = lastVisible.timestamp;
+            this.canonicalReplayStepMs = currentStepMs;
+            this.replayCutoffTimestamp = lastVisible.timestamp;
+            this.currentChartCutoffTimestamp = lastVisible.timestamp;
+            this.emit(lastVisible, true);
+        }
+
+        return this.visibleHistory;
+    }
+
+    /**
      * Advances 1 candle forward in Replay Mode and pushes it to KLineChart via subscribe callback.
      * If the current HTF candle was an in-progress LTF synthesis, finalizes that bar first
      * before advancing to the subsequent bar.
@@ -861,6 +911,7 @@ export class CustomKLineDatafeed implements Datafeed {
                 chunkIndex: this.batchProgress.loadedBatches,
                 cursorTo,
                 fromTs: Math.min(this.sessionFromTs || cursorTo, cursorTo) - chunkSize * stepMs * 2,
+                broker: this.brokerScope,
             });
 
             if (batch.candles.length > 0) {
@@ -869,7 +920,7 @@ export class CustomKLineDatafeed implements Datafeed {
             } else {
                 const pair = binancePairOf(symbol.ticker);
                 if (pair) {
-                    const url = `https://api.binance.com/api/v3/klines?symbol=${pair}&interval=${periodToBinanceInterval(period)}&endTime=${cursorTo}&limit=${chunkSize}`;
+                    const url = `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${periodToBinanceInterval(period)}&endTime=${cursorTo}&limit=${chunkSize}`;
                     const resp = await fetch(url);
                     if (resp.ok) {
                         const raw = await resp.json();
@@ -914,7 +965,7 @@ export class CustomKLineDatafeed implements Datafeed {
             const pair = binancePairOf(symbol.ticker);
             if (pair) {
                 try {
-                    const url = `https://api.binance.com/api/v3/klines?symbol=${pair}&interval=${periodToBinanceInterval(period)}&endTime=${cursorTo}&limit=${chunkSize}`;
+                    const url = `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${periodToBinanceInterval(period)}&endTime=${cursorTo}&limit=${chunkSize}`;
                     const resp = await fetch(url);
                     if (resp.ok) {
                         const raw = await resp.json();
@@ -1045,6 +1096,7 @@ export class CustomKLineDatafeed implements Datafeed {
                             chunkSize: DEFAULT_BATCH_SIZE,
                             cursorTo: windowEnd,
                             fromTs: windowStart,
+                            broker: this.brokerScope,
                         });
                         if (batch.candles.length > 0) {
                             working = mergeContiguousCandles(working, batch.candles, stepMs);
@@ -1055,7 +1107,7 @@ export class CustomKLineDatafeed implements Datafeed {
                 // 2. IndexedDB fallback (only contiguous ranges covering targetTimestamp)
                 if (!doesHistoryCoverReplayTarget(working, targetTimestamp, stepMs)) {
                     try {
-                        const idb = await getMergedCandlesFromIDB(symbol.ticker, tf);
+                        const idb = await getMergedCandlesFromIDB(symbol.ticker, tf, this.brokerScope);
                         if (idb.candles.length > 0 && doesHistoryCoverReplayTarget(idb.candles, targetTimestamp, stepMs)) {
                             working = mergeContiguousCandles(working, idb.candles, stepMs);
                         }
@@ -1066,7 +1118,7 @@ export class CustomKLineDatafeed implements Datafeed {
                 const pair = binancePairOf(symbol.ticker);
                 if (pair && !doesHistoryCoverReplayTarget(working, targetTimestamp, stepMs)) {
                     try {
-                        const url = `https://api.binance.com/api/v3/klines?symbol=${pair}&interval=${periodToBinanceInterval(period)}&endTime=${windowEnd}&limit=${DEFAULT_BATCH_SIZE}`;
+                        const url = `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${periodToBinanceInterval(period)}&endTime=${windowEnd}&limit=${DEFAULT_BATCH_SIZE}`;
                         const resp = await fetch(url);
                         if (resp.ok) {
                             const raw = await resp.json();
@@ -1153,7 +1205,7 @@ export class CustomKLineDatafeed implements Datafeed {
     }
 
     private syncMemoryCache(symbol: SymbolInfo, period: Period, candles: KLineData[]) {
-        const cacheKey = `${this.mode}:${symbol.exchange}:${symbol.ticker}:${periodToTimeframe(period)}:${this.maxBars}`;
+        const cacheKey = this.buildHistoryCacheKey(symbol, periodToTimeframe(period));
         this.historyCache.set(cacheKey, {
             candles,
             source: this.lastSourceUsed,
@@ -1189,7 +1241,7 @@ export class CustomKLineDatafeed implements Datafeed {
                 if (fetched.candles.length > 0) {
                     targetCandles = mergeContiguousCandles(targetCandles, fetched.candles, stepMs);
                     const tf = periodToTimeframe(period);
-                    const cacheKey = `${this.mode}:${symbol.exchange}:${symbol.ticker}:${tf}:${this.maxBars}`;
+                    const cacheKey = this.buildHistoryCacheKey(symbol, tf);
                     this.historyCache.set(cacheKey, {
                         candles: targetCandles,
                         source: fetched.source,
@@ -1228,7 +1280,7 @@ export class CustomKLineDatafeed implements Datafeed {
             s => !q || s.ticker.includes(q) || (s.name && s.name.toUpperCase().includes(q))
         );
 
-        if (this.mode === 'TRADINGVIEW' && q.length >= 2) {
+        if ((this.mode === 'TRADINGVIEW' || this.mode === 'MT5_BACKEND') && q.length >= 2) {
             try {
                 const res = await api.get('/tradingview/search', { params: { q } });
                 if (Array.isArray(res.data) && res.data.length > 0) {
@@ -1336,7 +1388,7 @@ export class CustomKLineDatafeed implements Datafeed {
         }
 
         // 1. Check IndexedDB dual-layer cache AND verify contiguous coverage around `to`
-        const idbCached = await getMergedCandlesFromIDB(symbol.ticker, tf);
+        const idbCached = await getMergedCandlesFromIDB(symbol.ticker, tf, this.brokerScope);
         const idbCoversTargetWindow = idbCoversTargetWindowPure(idbCached.candles, to, stepMs);
 
         if (idbCoversTargetWindow) {
@@ -1351,7 +1403,7 @@ export class CustomKLineDatafeed implements Datafeed {
             };
         }
 
-        // 2. Unified Backend Batch Endpoint (`/tradingview/candles/batch`: MT5 cache -> TradingView WS -> public HTTP fallback)
+        // 2. Unified Backend Batch Endpoint (`/tradingview/candles/batch`: MT5 cache -> Quant Real Parquet -> Binance spot)
         if (this.mode === 'TRADINGVIEW' || this.mode === 'MT5_BACKEND') {
             try {
                 const batchRes = await fetchSingleCandleBatch({
@@ -1362,6 +1414,7 @@ export class CustomKLineDatafeed implements Datafeed {
                     cursorTo: to,
                     fromTs: from,
                     toTs: to,
+                    broker: this.brokerScope,
                 });
                 if (batchRes.candles.length > 0) {
                     const merged = mergeContiguousCandles(idbCached.candles, batchRes.candles, stepMs);
@@ -1384,7 +1437,7 @@ export class CustomKLineDatafeed implements Datafeed {
         const pair = binancePairOf(symbol.ticker);
         if (pair) {
             try {
-                const url = `https://api.binance.com/api/v3/klines?symbol=${pair}&interval=${periodToBinanceInterval(period)}&endTime=${to}&limit=${batchSize}`;
+                const url = `https://data-api.binance.vision/api/v3/klines?symbol=${pair}&interval=${periodToBinanceInterval(period)}&endTime=${to}&limit=${batchSize}`;
                 const response = await fetch(url);
                 if (response.ok) {
                     const raw = await response.json();
@@ -1549,6 +1602,7 @@ export class CustomKLineDatafeed implements Datafeed {
                         chunkIndex: idx,
                         cursorTo: cursor,
                         fromTs: targetFromTs - stepMs * DEFAULT_BATCH_SIZE,
+                        broker: this.brokerScope,
                     });
 
                     if (!isStillPrimaryTarget()) break;
@@ -1615,7 +1669,7 @@ export class CustomKLineDatafeed implements Datafeed {
     ): Promise<KLineData[]> {
         const tf = periodToTimeframe(period);
         const stepMs = periodToMs(period);
-        const cacheKey = `${this.mode}:${symbol.exchange}:${symbol.ticker}:${tf}:${this.maxBars}`;
+        const cacheKey = this.buildHistoryCacheKey(symbol, tf);
         const cached = this.historyCache.get(cacheKey);
         const allowPrefetch = options?.allowPrefetch ?? false;
         const anchorTs = options?.anchorTs ?? null;

@@ -211,8 +211,32 @@ export class LeaderboardService implements OnModuleInit {
         } catch { }
     }
 
+    private maskDisplayName(rawName?: string | null, rank?: number): string {
+        const clean = String(rawName || '').trim().replace(/\s+/g, ' ');
+        if (!clean) return `Trader #${rank ?? ''}`.trim();
+        return clean
+            .split(' ')
+            .filter(Boolean)
+            .map((word) => {
+                if (word.length <= 1) return '*';
+                if (word.length <= 3) return `${word[0]}***`;
+                return `${word.slice(0, 2)}***${word.slice(-1)}`;
+            })
+            .join(' ');
+    }
+
+    private maskUsername(rawUsername?: string | null, rank?: number): string {
+        const clean = String(rawUsername || '').trim().replace(/^@+/, '');
+        if (!clean) return `tr***${rank ?? ''}`;
+        if (clean.length <= 1) return `${clean}***`;
+        if (clean.length <= 4) return `${clean[0]}***`;
+        return `${clean.slice(0, 2)}***${clean.slice(-1)}`;
+    }
+
     /**
-     * Retorna a lista ranqueada de traders para o Leaderboard
+     * Retorna a lista ranqueada de traders para o Leaderboard.
+     * Identidades reais (nome, @username, avatarUrl e userId) são expostas SOMENTE ao próprio usuário;
+     * terceiros têm seus dados mascarados para preservar a privacidade.
      */
     async getLeaderboard(filters: LeaderboardFilterDto = {}, currentUserId?: string) {
         // Se a tabela de ranking estiver vazia, recalcula primeiro
@@ -230,13 +254,6 @@ export class LeaderboardService implements OnModuleInit {
 
         const query = this.rankRepo.createQueryBuilder('r');
 
-        if (filters.search) {
-            query.andWhere(
-                '(LOWER(r.name) LIKE LOWER(:search) OR LOWER(r.username) LIKE LOWER(:search))',
-                { search: `%${filters.search}%` }
-            );
-        }
-
         if (filters.tier && filters.tier !== 'ALL') {
             query.andWhere('r.tier = :tier', { tier: filters.tier });
         }
@@ -248,15 +265,44 @@ export class LeaderboardService implements OnModuleInit {
         query.orderBy('r.rank', 'ASC');
 
         const limit = filters.limit ? Math.min(filters.limit, 100) : 50;
-        query.take(limit);
+        const searchTerm = String(filters.search || '').trim().toLowerCase();
+        query.take(searchTerm ? 200 : limit);
 
         const ranks = await query.getMany();
 
-        // Mapear se cada trader é o usuário autenticado atual
-        const result = ranks.map((rankItem) => ({
-            ...rankItem,
-            isCurrentUser: Boolean(currentUserId && rankItem.userId === currentUserId),
-        }));
+        // Mascarar terceiros antes de aplicar qualquer filtro de busca para evitar enumeração de nomes reais
+        let result = ranks.map((rankItem) => {
+            const isCurrentUser = Boolean(currentUserId && rankItem.userId === currentUserId);
+            if (isCurrentUser) {
+                return {
+                    ...rankItem,
+                    isCurrentUser: true,
+                };
+            }
+            return {
+                ...rankItem,
+                userId: `rank-${rankItem.rank}`,
+                name: this.maskDisplayName(rankItem.name, rankItem.rank),
+                username: this.maskUsername(rankItem.username, rankItem.rank),
+                avatarUrl: null,
+                isCurrentUser: false,
+            };
+        });
+
+        if (searchTerm) {
+            result = result
+                .filter((item) => {
+                    const rankTag = `#${item.rank}`;
+                    return (
+                        item.name.toLowerCase().includes(searchTerm) ||
+                        item.username.toLowerCase().includes(searchTerm) ||
+                        String(item.tierLevel || '').toLowerCase().includes(searchTerm) ||
+                        rankTag.includes(searchTerm) ||
+                        String(item.rank) === searchTerm
+                    );
+                })
+                .slice(0, limit);
+        }
 
         try {
             await this.cacheManager.set(cacheKey, result, 60000); // 1 min cache
@@ -296,9 +342,10 @@ export class LeaderboardService implements OnModuleInit {
      * Retorna o perfil de ranking do usuário autenticado
      */
     async getMyRank(userId: string) {
-        const [rank, challengeStatus] = await Promise.all([
+        const [rank, challengeStatus, totalRankedTraders] = await Promise.all([
             this.rankRepo.findOne({ where: { userId } }),
             this.getUserMonthlyChallengeStatus(userId),
+            this.rankRepo.count().catch(() => 0),
         ]);
         if (!rank) {
             const autoRecalcCooldownKey = 'leaderboard:auto_recalc_cooldown';
@@ -319,7 +366,7 @@ export class LeaderboardService implements OnModuleInit {
 
             // Calcula instantaneamente (< 5ms via SQL agregado) apenas os dados do usuário atual
             const preview = await this.computeSingleUserPreviewRank(userId);
-            return { ...preview, challengeStatus };
+            return { ...preview, challengeStatus, totalRankedTraders };
         }
 
         return {
@@ -327,6 +374,7 @@ export class LeaderboardService implements OnModuleInit {
             isCurrentUser: true,
             qualified: (rank.tradesCount || 0) > 0,
             challengeStatus,
+            totalRankedTraders,
         };
     }
 

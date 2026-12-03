@@ -32,7 +32,7 @@ export class SecurityController {
 
     @Get('kem-key')
     @Throttle({ default: { limit: 60, ttl: 60000 } })
-    @Header('Cache-Control', 'private, max-age=300')
+    @Header('Cache-Control', 'no-store, no-cache, must-revalidate')
     getKemPublicKey() {
         return getServerKemPublicBundle();
     }

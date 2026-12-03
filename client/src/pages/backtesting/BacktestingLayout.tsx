@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { Suspense, useState } from 'react';
 import { NavLink, Outlet, useNavigate, useSearchParams } from 'react-router-dom';
 import { BookOpen, FolderKanban, Layers, LayoutGrid, Lightbulb, Plus, RefreshCw } from 'lucide-react';
 import { cn } from '../../lib/cn';
@@ -7,6 +7,7 @@ import { useLocale } from '../../context/LocaleContext';
 import { BacktestWorkspaceProvider, useBacktestWorkspace } from './BacktestWorkspaceContext';
 import { QuickSessionModal } from '../../components/backtesting/QuickSessionModal';
 import { FeatureUpgradeGateCard } from '../../components/subscription/FeatureUpgradeGateCard';
+import { StandalonePageSkeleton } from '../../components/ui/Skeleton';
 import { isBasicPlanTier } from '../../lib/planGate';
 
 const Nav = () => {
@@ -185,7 +186,9 @@ export const BacktestingLayout = () => {
         <BacktestWorkspaceProvider>
             <div className="w-full space-y-3 pb-8">
                 <SubHeader />
-                <Outlet />
+                <Suspense fallback={<StandalonePageSkeleton />}>
+                    <Outlet />
+                </Suspense>
             </div>
         </BacktestWorkspaceProvider>
     );

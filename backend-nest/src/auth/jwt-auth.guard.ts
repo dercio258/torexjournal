@@ -2,6 +2,7 @@ import {
     Injectable,
     ExecutionContext,
     UnauthorizedException,
+    ServiceUnavailableException,
     HttpException,
     HttpStatus,
 } from '@nestjs/common';
@@ -45,6 +46,24 @@ export class JwtAuthGuard extends AuthGuard('jwt') {
                 throw new UnauthorizedException('Não autenticado');
             }
         } catch (err: any) {
+            if (err instanceof HttpException) {
+                throw err;
+            }
+            const errCode = String(err?.code || '').toUpperCase();
+            const errName = String(err?.name || '');
+            const isInfraError =
+                errName === 'QueryFailedError' ||
+                errCode.startsWith('08') ||
+                errCode.startsWith('53') ||
+                errCode.startsWith('57') ||
+                errCode === 'ECONNREFUSED' ||
+                errCode === 'ETIMEDOUT' ||
+                errCode === 'ECONNRESET';
+            if (isInfraError) {
+                throw new ServiceUnavailableException(
+                    'Serviço temporariamente indisponível. Tente novamente em instantes.',
+                );
+            }
             throw new UnauthorizedException(
                 err?.message || 'Token de autenticação inválido ou expirado',
             );

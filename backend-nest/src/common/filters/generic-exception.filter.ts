@@ -1,6 +1,6 @@
 import { ExceptionFilter, Catch, ArgumentsHost, HttpException, HttpStatus, Logger, NotFoundException } from '@nestjs/common';
 import { FastifyReply, FastifyRequest } from 'fastify';
-import { join, resolve, extname, basename } from 'path';
+import { join, resolve, extname, basename, sep } from 'path';
 import * as fs from 'fs';
 import { getCorrelationId } from '../observability/correlation.context';
 import { TelemetryService } from '../observability/telemetry.service';
@@ -88,7 +88,9 @@ export class GenericExceptionFilter implements ExceptionFilter {
             cleanPath = url.split('?')[0] || '/';
         }
 
+        const isReadNavigation = request.method === 'GET' || request.method === 'HEAD';
         if (
+            isReadNavigation &&
             exception instanceof NotFoundException &&
             !cleanPath.startsWith('/api') &&
             !cleanPath.startsWith('/uploads')
@@ -98,7 +100,7 @@ export class GenericExceptionFilter implements ExceptionFilter {
 
             // 1. Se o arquivo estático existe no disco (mesmo gerado após o boot do NestJS), serve diretamente
             if (
-                candidateFile.startsWith(resolvedDist) &&
+                (candidateFile === resolvedDist || candidateFile.startsWith(resolvedDist + sep)) &&
                 fs.existsSync(candidateFile) &&
                 fs.statSync(candidateFile).isFile()
             ) {
@@ -148,6 +150,7 @@ export class GenericExceptionFilter implements ExceptionFilter {
         let exceptionName: string | null = null;
         let errorCode: string | null = null;
         let stackTrace: string | null = null;
+        let structuredMeta: Record<string, unknown> = {};
 
         const correlationId =
             (request.headers?.['x-correlation-id'] as string) || getCorrelationId();
@@ -171,6 +174,18 @@ export class GenericExceptionFilter implements ExceptionFilter {
                 } else {
                     rawMessage = String(resObj.message || '');
                     detailedTechnicalReason = rawMessage;
+                }
+                if (typeof resObj.code === 'string' && resObj.code.trim()) {
+                    structuredMeta.code = resObj.code.trim();
+                }
+                if (typeof resObj.requiredPlan === 'string' && resObj.requiredPlan.trim()) {
+                    structuredMeta.requiredPlan = resObj.requiredPlan.trim();
+                }
+                if (typeof resObj.monthlyLimit === 'number' && Number.isFinite(resObj.monthlyLimit)) {
+                    structuredMeta.monthlyLimit = resObj.monthlyLimit;
+                }
+                if (typeof resObj.credits === 'number' && Number.isFinite(resObj.credits)) {
+                    structuredMeta.credits = resObj.credits;
                 }
             }
             if (exception.cause) {
@@ -270,6 +285,7 @@ export class GenericExceptionFilter implements ExceptionFilter {
             error: sanitized.publicError,
             errorRef: sanitized.errorRef,
             supportEmail: SUPPORT_EMAIL,
+            ...structuredMeta,
         });
     }
 }

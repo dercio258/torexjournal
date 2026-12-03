@@ -11,6 +11,10 @@ import {
 import { useOfflineSyncStore } from '../store/useOfflineSyncStore';
 import { queryClient } from '../lib/queryClient';
 import { clearBacktestTransientClientState } from '../services/backtestWorkspaceStore';
+import { wipeHistoricalBatchCacheAndVault } from '../services/historicalBatchCache';
+import { cancelPendingQueryPersistTimers } from '../services/syncEngine';
+import { useBacktestWorkspaceStore } from '../store/useBacktestWorkspaceStore';
+import { useReplaySessionStore } from '../store/useReplaySessionStore';
 import { maskEmailClient } from '../lib/payloadCrypto';
 import { clearPendingVerification } from '../lib/pendingVerification';
 
@@ -131,6 +135,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         const requestPromise = (async () => {
             try {
                 const res = await api.get('/auth/profile');
+                if (localStorage.getItem('token') !== currentToken) {
+                    return null;
+                }
                 if (res.data) {
                     const data: AuthUser = res.data;
                     setUser(data);
@@ -193,6 +200,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }, [token, fetchProfile]);
 
     const performLocalLogoutCleanup = useCallback(() => {
+        cancelPendingQueryPersistTimers();
         localStorage.removeItem('token');
         localStorage.removeItem('userEmail');
         localStorage.removeItem('torex_selected_account_id');
@@ -200,8 +208,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         localStorage.removeItem('torex_accounts_cache');
         writeCachedUser(null);
         queryClient.clear();
+        useBacktestWorkspaceStore.getState().resetWorkspaceStore();
+        useReplaySessionStore.getState().clearSessionMemory();
         clearBacktestTransientClientState();
         void wipeAllOfflineData();
+        void wipeHistoricalBatchCacheAndVault();
         useOfflineSyncStore.setState({
             isSyncing: false,
             syncStatus:
@@ -224,8 +235,15 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }, []);
 
     const logout = useCallback(() => {
-        if (localStorage.getItem('token')) {
-            void api.post('/auth/logout').catch(() => {});
+        const activeToken = localStorage.getItem('token');
+        if (activeToken) {
+            void api
+                .post(
+                    '/auth/logout',
+                    {},
+                    { headers: { Authorization: `Bearer ${activeToken}` } },
+                )
+                .catch(() => {});
         }
         performLocalLogoutCleanup();
         try {
@@ -282,13 +300,20 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             (previousCachedUser?.id ? String(previousCachedUser.id) : null) ||
             (getCurrentUserScope() !== 'anon' ? getCurrentUserScope() : null);
 
-        if (nextSubject && previousSubject && nextSubject !== previousSubject) {
+        if (!previousSubject || (nextSubject && previousSubject !== nextSubject)) {
+            cancelPendingQueryPersistTimers();
             queryClient.clear();
+            useBacktestWorkspaceStore.getState().resetWorkspaceStore();
+            useReplaySessionStore.getState().clearSessionMemory();
             clearBacktestTransientClientState();
             localStorage.removeItem('torex_selected_account_id');
             localStorage.removeItem('torex_accounts_cache');
             writeCachedUser(null);
             setUser(null);
+            if (previousSubject && nextSubject && previousSubject !== nextSubject) {
+                void wipeAllOfflineData();
+                void wipeHistoricalBatchCacheAndVault();
+            }
         }
 
         if (nextSubject) {

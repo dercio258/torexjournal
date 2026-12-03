@@ -17,7 +17,7 @@ export const SubscriptionSuccess = () => {
     const [searchParams] = useSearchParams();
     const navigate = useNavigate();
     const location = useLocation();
-    const { locale, localizeBrowserPath } = useLocale();
+    const { locale } = useLocale();
     const { refreshProfile } = useAuth();
     const isEn = locale === 'en';
     const [status, setStatus] = useState<'processing' | 'success'>('processing');
@@ -56,7 +56,6 @@ export const SubscriptionSuccess = () => {
                 if (isCancelled()) return;
                 navigate(
                     buildCheckoutFailureUrl({
-                        localizePath: localizeBrowserPath,
                         subscriptionId: subscriptionId || undefined,
                         method: opts.method || methodParam,
                         tier: opts.tier || tierParam || undefined,
@@ -164,7 +163,7 @@ export const SubscriptionSuccess = () => {
                 setStatus('processing');
             }
         },
-        [searchParams, location.state, refreshProfile, navigate, localizeBrowserPath],
+        [searchParams, location.state, refreshProfile, navigate],
     );
 
     useEffect(() => {
@@ -218,7 +217,7 @@ export const SubscriptionSuccess = () => {
                             </Button>
                             <Button
                                 variant="secondary"
-                                onClick={() => navigate(localizeBrowserPath('/checkout'))}
+                                onClick={() => navigate('/checkout')}
                                 className="w-full"
                             >
                                 {isEn ? 'Back to Checkout' : 'Voltar ao Checkout'}

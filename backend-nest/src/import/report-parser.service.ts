@@ -6,6 +6,156 @@ export const MAX_SINGLE_ENTRY_UNCOMPRESSED_BYTES = 15 * 1024 * 1024;
 export const MAX_TOTAL_UNCOMPRESSED_BYTES = 25 * 1024 * 1024;
 export const MAX_COMPRESSION_RATIO = 120;
 export const MAX_PDF_STREAMS = 200;
+export const MAX_IMPORT_TRADES = 20_000;
+export const MAX_HTML_ROWS = 50_000;
+export const MAX_IMPORT_FILE_BYTES = 25 * 1024 * 1024;
+
+export type ValidatedImportKind = 'pdf' | 'xlsx' | 'xls' | 'html' | 'csv';
+
+function hasDangerousBinaryHeader(buf: Buffer): boolean {
+    if (buf.length < 2) return false;
+    // Windows PE/MZ executable (.exe/.dll)
+    if (buf[0] === 0x4d && buf[1] === 0x5a) return true;
+    // Shebang script (#!)
+    if (buf[0] === 0x23 && buf[1] === 0x21) return true;
+    if (buf.length >= 4) {
+        // ELF binary
+        if (buf[0] === 0x7f && buf[1] === 0x45 && buf[2] === 0x4c && buf[3] === 0x46) return true;
+        // Mach-O binaries
+        const b32 = buf.readUInt32BE(0);
+        if (
+            b32 === 0xfeedface ||
+            b32 === 0xfeedfacf ||
+            b32 === 0xcefaedfe ||
+            b32 === 0xcffaedfe ||
+            b32 === 0xcafebabe
+        ) {
+            return true;
+        }
+        // PNG / JPEG / GIF images disguised as reports
+        if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return true;
+        if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) return true;
+    }
+    if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
+    return false;
+}
+
+function isUtf16Bom(buf: Buffer): boolean {
+    return (
+        buf.length >= 2 &&
+        ((buf[0] === 0xff && buf[1] === 0xfe) || (buf[0] === 0xfe && buf[1] === 0xff))
+    );
+}
+
+function decodeReportTextSample(buf: Buffer): string {
+    if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+        return buf.subarray(0, 65536).toString('utf16le');
+    }
+    return buf.subarray(0, 65536).toString('utf8');
+}
+
+/**
+ * Validates file buffer magic bytes against declared filename extension BEFORE parsing,
+ * preventing disguised executables/binaries or spoofed extensions from entering report parsers.
+ */
+export function validateImportFileMagicBytes(
+    buffer: Buffer,
+    filename: string,
+    _mimetype?: string,
+): ValidatedImportKind {
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+        throw new BadRequestException('Arquivo vazio ou inválido.');
+    }
+    if (buffer.length > MAX_IMPORT_FILE_BYTES) {
+        throw new BadRequestException('O arquivo excede o tamanho máximo permitido (25 MB).');
+    }
+    if (hasDangerousBinaryHeader(buffer)) {
+        throw new BadRequestException('Formato de arquivo inválido ou potencialmente inseguro.');
+    }
+
+    const lower = String(filename || '').trim().toLowerCase();
+    const isPdf = lower.endsWith('.pdf');
+    const isXlsx = lower.endsWith('.xlsx');
+    const isXls = lower.endsWith('.xls');
+    const isXml = lower.endsWith('.xml');
+    const isHtml = lower.endsWith('.html') || lower.endsWith('.htm');
+    const isCsv = lower.endsWith('.csv') || lower.endsWith('.txt');
+
+    if (isPdf) {
+        const headerSample = buffer.subarray(0, 16).toString('latin1');
+        if (!headerSample.includes('%PDF-')) {
+            throw new BadRequestException('Arquivo PDF inválido ou corrompido.');
+        }
+        return 'pdf';
+    }
+
+    const isZipMagic =
+        buffer.length >= 4 &&
+        buffer[0] === 0x50 &&
+        buffer[1] === 0x4b &&
+        buffer[2] === 0x03 &&
+        buffer[3] === 0x04;
+
+    if (isXlsx) {
+        if (!isZipMagic) {
+            throw new BadRequestException('Arquivo Excel (.xlsx) inválido ou corrompido.');
+        }
+        return 'xlsx';
+    }
+
+    const isOle2Magic =
+        buffer.length >= 8 &&
+        buffer[0] === 0xd0 &&
+        buffer[1] === 0xcf &&
+        buffer[2] === 0x11 &&
+        buffer[3] === 0xe0 &&
+        buffer[4] === 0xa1 &&
+        buffer[5] === 0xb1 &&
+        buffer[6] === 0x1a &&
+        buffer[7] === 0xe1;
+
+    const utf16 = isUtf16Bom(buffer);
+    const hasUnexpectedNullByte = !utf16 && buffer.subarray(0, 4096).includes(0x00);
+
+    if (isXls) {
+        if (isOle2Magic) return 'xls';
+        if (hasUnexpectedNullByte || isZipMagic) {
+            throw new BadRequestException('Arquivo Excel (.xls) inválido ou corrompido.');
+        }
+        const sample = decodeReportTextSample(buffer).toLowerCase();
+        if (sample.includes('<html') || sample.includes('<table') || sample.includes('<?xml') || sample.includes('<workbook')) {
+            return 'html';
+        }
+        throw new BadRequestException('Arquivo Excel (.xls) inválido ou corrompido.');
+    }
+
+    if (isHtml || isXml) {
+        if (hasUnexpectedNullByte || isZipMagic || isOle2Magic || buffer.subarray(0, 16).toString('latin1').includes('%PDF-')) {
+            throw new BadRequestException('Arquivo HTML/XML inválido ou corrompido.');
+        }
+        const sample = decodeReportTextSample(buffer);
+        if (!sample.includes('<')) {
+            throw new BadRequestException('Arquivo HTML/XML inválido.');
+        }
+        return isXml ? 'xls' : 'html';
+    }
+
+    if (isCsv) {
+        if (
+            hasUnexpectedNullByte ||
+            isZipMagic ||
+            isOle2Magic ||
+            buffer.subarray(0, 16).toString('latin1').includes('%PDF-')
+        ) {
+            throw new BadRequestException('Arquivo CSV/TXT inválido ou corrompido.');
+        }
+        return 'csv';
+    }
+
+    throw new BadRequestException(
+        'Formato de arquivo não suportado. Envie documentos .csv, .html, .xls, .xlsx ou .pdf',
+    );
+}
 
 @Injectable()
 export class ReportParserService {
@@ -36,6 +186,79 @@ export class ReportParserService {
         return withoutDelimitedSuffix;
     }
 
+    /**
+     * Parses numbers across EN (`$1,234.56`), PT/EU (`1.234,56`), Unicode minus (`−12,30`),
+     * and accounting negatives (`(45.50)`).
+     */
+    parseLocalizedNumber(val: unknown): number {
+        if (val === undefined || val === null) return 0;
+        if (typeof val === 'number') return Number.isFinite(val) ? val : 0;
+
+        let raw = String(val)
+            .replace(/[\s\u00A0]+/g, '')
+            .replace(/\u2212/g, '-')
+            .trim();
+        if (!raw) return 0;
+
+        let isAccountingNegative = false;
+        const parenMatch = raw.match(/^\((.+)\)$/);
+        if (parenMatch) {
+            isAccountingNegative = true;
+            raw = parenMatch[1];
+        }
+
+        let clean = raw.replace(/[^\d.,+-]/g, '');
+        if (!clean || clean === '-' || clean === '+') return 0;
+
+        const lastComma = clean.lastIndexOf(',');
+        const lastDot = clean.lastIndexOf('.');
+        if (lastComma !== -1 && lastDot !== -1) {
+            if (lastComma > lastDot) {
+                clean = clean.replace(/\./g, '').replace(',', '.');
+            } else {
+                clean = clean.replace(/,/g, '');
+            }
+        } else if (lastComma !== -1) {
+            if (/^-?\d{1,3}(,\d{3}){2,}$/.test(clean)) {
+                clean = clean.replace(/,/g, '');
+            } else {
+                clean = clean.replace(',', '.');
+            }
+        }
+
+        const parsed = parseFloat(clean);
+        if (!Number.isFinite(parsed)) return 0;
+        return isAccountingNegative ? -Math.abs(parsed) : parsed;
+    }
+
+    /**
+     * RFC-4180-aware CSV row splitter preserving quoted delimiters such as `"1,234.56"`.
+     */
+    splitCsvLine(line: string, delimiter: string): string[] {
+        const fields: string[] = [];
+        let current = '';
+        let inQuotes = false;
+
+        for (let i = 0; i < line.length; i++) {
+            const ch = line[i];
+            if (ch === '"') {
+                if (inQuotes && line[i + 1] === '"') {
+                    current += '"';
+                    i += 1;
+                } else {
+                    inQuotes = !inQuotes;
+                }
+            } else if (ch === delimiter && !inQuotes) {
+                fields.push(current.trim());
+                current = '';
+            } else if (ch !== '\r') {
+                current += ch;
+            }
+        }
+        fields.push(current.trim());
+        return fields;
+    }
+
     parseHtml(content: string): any[] {
         this.logger.log('Parsing HTML Report...');
         const trades = [];
@@ -45,19 +268,21 @@ export class ReportParserService {
         let headerMap: Record<string, number> = {};
         let headerDetected = false;
         let currentTable = 'POSITIONS'; // default to POSITIONS for MT4 reports which just have one table
+        let htmlRowCount = 0;
 
-        const parseNum = (val: string): number => {
-            if (!val) return 0;
-            // Handle both dot and comma as decimal separators
-            const clean = val.replace(/\s/g, '').replace(',', '.');
-            return parseFloat(clean) || 0;
-        };
+        const parseNum = (val: string): number => this.parseLocalizedNumber(val);
 
         const parseDate = (dateStr: string) => {
             return this.normalizeDate(dateStr);
         };
 
         while ((match = rowRegex.exec(content)) !== null) {
+            htmlRowCount++;
+            if (htmlRowCount > MAX_HTML_ROWS) {
+                throw new BadRequestException(
+                    `O relatório HTML excede o limite máximo de ${MAX_HTML_ROWS.toLocaleString('en-US')} linhas.`,
+                );
+            }
             const rowContent = match[1];
             // Support both td and th tags
             const cellRegex = /<(td|th)([^>]*)>([\s\S]*?)<\/(td|th)>/g;
@@ -155,6 +380,11 @@ export class ReportParserService {
             const isPotentialTicket = !isNaN(ticket) && ticket > 0;
 
             if (isPotentialTicket) {
+                if (trades.length >= MAX_IMPORT_TRADES) {
+                    throw new BadRequestException(
+                        `O relatório excede o limite máximo de ${MAX_IMPORT_TRADES.toLocaleString('en-US')} operações por importação.`,
+                    );
+                }
                 const rawSymbol = cells[headerMap['symbol'] ?? 4];
                 const cleanSymbol = this.normalizeBrokerSymbol(rawSymbol);
                 
@@ -295,16 +525,11 @@ export class ReportParserService {
         const trades = [];
         let headerMap: Record<string, number> = {};
 
-        // Helper to parse localized numbers (handles "10,50" and "10.50")
-        const parseNum = (val: string): number => {
-            if (!val) return 0;
-            const clean = val.replace(/\s/g, '').replace(',', '.');
-            return parseFloat(clean) || 0;
-        };
+        // Helper to parse localized numbers robustly (EN/PT/accounting/currency)
+        const parseNum = (val: string): number => this.parseLocalizedNumber(val);
 
         for (let i = 0; i < lines.length; i++) {
-            const line = lines[i].replace(/"/g, '').replace(/\r/g, '');
-            const cols = line.split(delimiter).map(c => c.trim());
+            const cols = this.splitCsvLine(lines[i], delimiter);
 
             // Detect header row (English or Portuguese)
             if (
@@ -383,6 +608,12 @@ export class ReportParserService {
             const volIdx = headerMap['size'] ?? headerMap['volume'] ?? headerMap['lote'] ?? 3;
             const openPriceIdx = headerMap['price'] ?? headerMap['openprice'] ?? headerMap['precoabertura'] ?? 5;
             const commIdx = headerMap['commission'] ?? headerMap['comissao'] ?? 10;
+
+            if (trades.length >= MAX_IMPORT_TRADES) {
+                throw new BadRequestException(
+                    `O relatório excede o limite máximo de ${MAX_IMPORT_TRADES.toLocaleString('en-US')} operações por importação.`,
+                );
+            }
 
             trades.push({
                 ticket: ticket,
@@ -485,7 +716,7 @@ export class ReportParserService {
         const delimiter = semicolons > commas ? ';' : ',';
 
         const headerLine = lines[0].toLowerCase();
-        const headers = headerLine.split(delimiter).map(h => h.trim().replace(/"/g, ''));
+        const headers = this.splitCsvLine(headerLine, delimiter);
         const headerMap: Record<string, number> = {};
         headers.forEach((h, idx) => {
             headerMap[h] = idx;
@@ -494,27 +725,11 @@ export class ReportParserService {
         const trades = [];
         const validTypes = ['buy', 'sell', 'buy limit', 'sell limit', 'buy stop', 'sell stop', 'balance', 'credit', 'correction'];
 
-        const parseNum = (val: any): number => {
-            if (val === undefined || val === null) return 0;
-            if (typeof val === 'number') return isNaN(val) ? 0 : val;
-            let clean = val.toString().trim().replace(/\s/g, '');
-            if (!clean) return 0;
-            if (clean.includes('.') && clean.includes(',')) {
-                if (clean.indexOf('.') < clean.indexOf(',')) {
-                    clean = clean.replace(/\./g, '').replace(',', '.');
-                } else {
-                    clean = clean.replace(/,/g, '');
-                }
-            } else if (clean.includes(',')) {
-                clean = clean.replace(',', '.');
-            }
-            const parsed = parseFloat(clean);
-            return isNaN(parsed) ? 0 : parsed;
-        };
+        const parseNum = (val: any): number => this.parseLocalizedNumber(val);
 
         for (let i = 1; i < lines.length; i++) {
             const line = lines[i];
-            const cols = line.split(delimiter).map(c => c.trim().replace(/"/g, ''));
+            const cols = this.splitCsvLine(line, delimiter);
             if (cols.length < 5) continue;
 
             const rawTicket = cols[0];
@@ -579,6 +794,12 @@ export class ReportParserService {
                 commission = parseNum(cols[11]);
                 swap = parseNum(cols[12]);
                 profit = parseNum(cols[13]);
+            }
+
+            if (trades.length >= MAX_IMPORT_TRADES) {
+                throw new BadRequestException(
+                    `O relatório excede o limite máximo de ${MAX_IMPORT_TRADES.toLocaleString('en-US')} operações por importação.`,
+                );
             }
 
             const cleanSymbol = this.normalizeBrokerSymbol(symbol);
@@ -886,6 +1107,11 @@ export class ReportParserService {
                 const profit = parseFloat(m[9].replace(',', '.')) || 0;
 
                 if (ticket > 0 && openTime) {
+                    if (trades.length >= MAX_IMPORT_TRADES) {
+                        throw new BadRequestException(
+                            `O relatório excede o limite máximo de ${MAX_IMPORT_TRADES.toLocaleString('en-US')} operações por importação.`,
+                        );
+                    }
                     trades.push({
                         ticket,
                         open_time: openTime,

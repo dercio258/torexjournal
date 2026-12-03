@@ -157,6 +157,7 @@ export function getServerKemPublicBundle() {
         kid: active.kid,
         pub: active.publicKeyB64Url,
         expiresAt: new Date(active.expiresAt).toISOString(),
+        serverTime: Date.now(),
     };
 }
 

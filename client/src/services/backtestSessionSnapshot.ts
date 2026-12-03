@@ -11,6 +11,7 @@ import {
 import { ChartLayoutMode } from '../components/kline-replay/layers/TopToolbarLayer';
 import { DataSourceMode } from './klineDatafeed';
 import { sanitizeValidatedOrders, TicketDefaultsSchema } from '../schemas/backtestContracts';
+import { getCurrentUserScope } from './offlineDb';
 
 export const BACKTEST_SNAPSHOT_SCHEMA_VERSION = 2 as const;
 export const REPLAY_LOCAL_STORAGE_PREFIX = 'cossa_kline_replay_state_v1';
@@ -120,14 +121,7 @@ export interface BacktestSessionSnapshotV2 {
 
 export function getReplayVaultStorageKey(sessionId?: string | null): string {
     const clean = (sessionId || '').trim();
-    let scope = 'anon';
-    try {
-        if (typeof localStorage !== 'undefined') {
-            scope = localStorage.getItem('torex_last_user_scope') || 'anon';
-        }
-    } catch {
-        scope = 'anon';
-    }
+    const scope = getCurrentUserScope() || 'anon';
     const safeScope = scope.replace(/[^a-zA-Z0-9_-]/g, '_');
     return clean
         ? `${REPLAY_LOCAL_STORAGE_PREFIX}_${safeScope}_${clean}`
@@ -457,6 +451,9 @@ export function writeLocalReplaySnapshot(
     snapshot: BacktestSessionSnapshotV2
 ): void {
     try {
+        if (typeof localStorage === 'undefined' || !localStorage.getItem('token') || getCurrentUserScope() === 'anon') {
+            return;
+        }
         const sid = (sessionId || snapshot.sessionId || 'default_replay_session').trim();
         const key = getReplayVaultStorageKey(sid);
         const compactPayload: BacktestSessionSnapshotV2 & { vaultSignature: string } = {

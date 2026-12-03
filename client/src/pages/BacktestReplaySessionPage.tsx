@@ -2,6 +2,7 @@ import React, { useMemo, useCallback, useState, useEffect, useRef } from 'react'
 import { useParams, useNavigate, useSearchParams } from 'react-router-dom';
 import { KLineChartProTerminal, SessionStateSyncPayload } from '../components/KLineChartProTerminal';
 import {
+    generateUuid,
     getBacktestSessionById,
     loadBacktestSessions,
     saveBacktestSessions,
@@ -9,6 +10,7 @@ import {
     updateBacktestSession,
     BacktestReplaySession,
 } from '../services/backtestWorkspaceStore';
+import { getCurrentUserScope } from '../services/offlineDb';
 import {
     BACKTEST_SNAPSHOT_SCHEMA_VERSION,
     normalizeSnapshotToV2,
@@ -70,7 +72,7 @@ export const BacktestReplaySessionPage: React.FC = () => {
         session: BacktestReplaySession;
         needsInitialPersist: boolean;
     }>(() => {
-        const targetId = sessionId || '79d78fe0-71ab-4441-9aec-73ee8c00c5bc';
+        const targetId = sessionId || generateUuid();
         const existing = getBacktestSessionById(targetId);
         if (existing) return { session: existing, needsInitialPersist: false };
 
@@ -497,15 +499,20 @@ export const BacktestReplaySessionPage: React.FC = () => {
         if (isBasic) return;
         const accountParam = selectedAccountId !== 'all' ? selectedAccountId : undefined;
 
+        const canFlushAuthenticatedSession = () =>
+            typeof localStorage !== 'undefined' &&
+            Boolean(localStorage.getItem('token')) &&
+            getCurrentUserScope() !== 'anon';
+
         const handleUnload = () => {
-            if (isHydratingRef.current) return;
-            if (!isHydratingRef.current) flushSessionBeforeUnload(latestVaultRef.current, accountParam);
+            if (isHydratingRef.current || !canFlushAuthenticatedSession()) return;
+            flushSessionBeforeUnload(latestVaultRef.current, accountParam);
         };
 
         const handleVisibilityChange = () => {
-            if (isHydratingRef.current) return;
+            if (isHydratingRef.current || !canFlushAuthenticatedSession()) return;
             if (document.visibilityState === 'hidden') {
-                if (!isHydratingRef.current) flushSessionBeforeUnload(latestVaultRef.current, accountParam);
+                flushSessionBeforeUnload(latestVaultRef.current, accountParam);
             }
         };
 
@@ -517,7 +524,9 @@ export const BacktestReplaySessionPage: React.FC = () => {
             window.removeEventListener('beforeunload', handleUnload);
             window.removeEventListener('pagehide', handleUnload);
             document.removeEventListener('visibilitychange', handleVisibilityChange);
-            if (!isHydratingRef.current) flushSessionBeforeUnload(latestVaultRef.current, accountParam);
+            if (!isHydratingRef.current && canFlushAuthenticatedSession()) {
+                flushSessionBeforeUnload(latestVaultRef.current, accountParam);
+            }
             useReplaySessionStore.getState().clearSessionMemory();
         };
     }, [selectedAccountId, isBasic]);

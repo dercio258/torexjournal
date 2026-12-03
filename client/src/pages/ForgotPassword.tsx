@@ -12,7 +12,7 @@ import { PasswordInput } from '../components/ui/PasswordInput';
 import { Button } from '../components/ui/Button';
 import { Alert } from '../components/ui/Alert';
 import { useCountdown } from '../hooks/useCountdown';
-import { EMAIL_RE, getApiMessage } from '../lib/authErrors';
+import { EMAIL_RE, getApiMessage, sanitizeClientErrorMessage } from '../lib/authErrors';
 import { evaluatePasswordStrength } from '../lib/registrationValidation';
 
 const RESEND_COOLDOWN_S = 300;
@@ -86,11 +86,19 @@ export const ForgotPassword = () => {
             });
             if (!res.data.success) {
                 setTurnstileReset((n) => n + 1);
-                setError(res.data.message || (isEn ? 'Failed to send recovery code.' : 'Erro ao enviar código.'));
+                setError(
+                    sanitizeClientErrorMessage(
+                        res.data.message,
+                        res.status,
+                        isEn ? 'Failed to send recovery code.' : 'Erro ao enviar código.',
+                        locale,
+                    ),
+                );
                 return;
             }
             setToken('');
             setSig('');
+            setTurnstileReset((n) => n + 1);
             setStep('reset');
             resend.start(RESEND_COOLDOWN_S);
             setSuccess(
@@ -102,7 +110,11 @@ export const ForgotPassword = () => {
         } catch (err) {
             setTurnstileReset((n) => n + 1);
             setError(
-                getApiMessage(err, isEn ? 'Unable to connect to the server.' : 'Erro ao conectar com o servidor')
+                getApiMessage(
+                    err,
+                    isEn ? 'Unable to connect to the server.' : 'Erro ao conectar com o servidor.',
+                    locale,
+                ),
             );
         } finally {
             setIsLoading(false);
@@ -159,7 +171,11 @@ export const ForgotPassword = () => {
             }
         } catch (err) {
             setError(
-                getApiMessage(err, isEn ? 'Unable to complete request.' : 'Erro ao realizar a solicitação.')
+                getApiMessage(
+                    err,
+                    isEn ? 'Unable to complete request.' : 'Erro ao realizar a solicitação.',
+                    locale,
+                ),
             );
         } finally {
             setIsLoading(false);
@@ -256,6 +272,13 @@ export const ForgotPassword = () => {
                                 locale={isEn ? 'en' : 'pt'}
                             />
                         </div>
+
+                        <CloudflareTurnstile
+                            action="forgot_password"
+                            resetTrigger={turnstileReset}
+                            onTokenChange={setTurnstileToken}
+                            onRequirementChange={setTurnstileRequired}
+                        />
 
                         {error && <Alert tone="error">{error}</Alert>}
                         {success && <Alert tone="success">{success}</Alert>}

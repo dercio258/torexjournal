@@ -1,6 +1,7 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { useLocale } from '../context/LocaleContext';
 import { StandalonePageSkeleton } from '../components/ui/Skeleton';
 import { sanitizeReturnTo } from '../lib/attribution';
 import { identifyUserOnTracker, trackConversion } from '../lib/tracking';
@@ -8,8 +9,11 @@ import api from '../api';
 
 export const AuthCallback = () => {
     const { login } = useAuth();
+    const { locale } = useLocale();
+    const isEn = locale === 'en';
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
+    const exchangedCodeRef = useRef<string | null>(null);
 
     useEffect(() => {
         const code = searchParams.get('code');
@@ -17,10 +21,16 @@ export const AuthCallback = () => {
         const requiresContact = searchParams.get('requiresContact') === 'true';
         const returnTo = sanitizeReturnTo(searchParams.get('returnTo'));
 
-        // Immediately strip sensitive query parameters from browser history/URL bar
-        if (window.location.search) {
-            window.history.replaceState({}, document.title, window.location.pathname);
-        }
+        const redirectWithAuthError = () => {
+            navigate('/login', {
+                replace: true,
+                state: {
+                    infoMessage: isEn
+                        ? 'Unable to complete social sign-in. Please try again.'
+                        : 'Não foi possível concluir o login social. Tente novamente.',
+                },
+            });
+        };
 
         const completeSignIn = async (token: string, needsContact: boolean) => {
             login(token);
@@ -35,37 +45,45 @@ export const AuthCallback = () => {
         };
 
         if (code) {
-            let cancelled = false;
+            if (exchangedCodeRef.current === code) {
+                return;
+            }
+            exchangedCodeRef.current = code;
+
+            // Immediately strip sensitive query parameters from browser history/URL bar
+            if (window.location.search) {
+                window.history.replaceState({}, document.title, window.location.pathname);
+            }
+
             api.post('/auth/oauth/exchange', { code })
                 .then((res) => {
-                    if (cancelled) return;
                     const data = res.data;
                     if (data?.twoFactorRequired && data?.twoFactorToken) {
                         navigate(`/2fa?twoFactorToken=${encodeURIComponent(data.twoFactorToken)}`, { replace: true });
                         return;
                     }
                     if (data?.token) {
-                        completeSignIn(data.token, Boolean(data.requiresContact));
+                        void completeSignIn(data.token, Boolean(data.requiresContact));
                         return;
                     }
-                    navigate('/login', { replace: true });
+                    redirectWithAuthError();
                 })
                 .catch(() => {
-                    if (!cancelled) {
-                        navigate('/login', { replace: true });
-                    }
+                    redirectWithAuthError();
                 });
-            return () => {
-                cancelled = true;
-            };
+            return;
+        }
+
+        if (window.location.search) {
+            window.history.replaceState({}, document.title, window.location.pathname);
         }
 
         if (legacyToken) {
-            completeSignIn(legacyToken, requiresContact);
+            void completeSignIn(legacyToken, requiresContact);
         } else {
             navigate('/login', { replace: true });
         }
-    }, [login, navigate, searchParams]);
+    }, [isEn, login, navigate, searchParams]);
 
     return <StandalonePageSkeleton />;
 };

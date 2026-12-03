@@ -15,7 +15,7 @@ import { PasswordInput } from '../components/ui/PasswordInput';
 import { Button } from '../components/ui/Button';
 import { Alert } from '../components/ui/Alert';
 import { useCountdown } from '../hooks/useCountdown';
-import { EMAIL_RE, getApiMessage, isRateLimited, parseRetryAfter } from '../lib/authErrors';
+import { EMAIL_RE, getApiMessage, isRateLimited, parseRetryAfter, sanitizeClientErrorMessage } from '../lib/authErrors';
 import { mergeSessionUtmsIntoSearch, sanitizeReturnTo } from '../lib/attribution';
 import { savePendingVerification } from '../lib/pendingVerification';
 import { identifyUserOnTracker, trackConversion } from '../lib/tracking';
@@ -111,7 +111,14 @@ export const Login = () => {
                 ...(turnstileToken ? { turnstileToken } : {}),
             });
             if (!res.data.success) {
-                setError(res.data.message || (isEn ? 'Invalid credentials.' : 'Credenciais inválidas'));
+                setError(
+                    sanitizeClientErrorMessage(
+                        res.data.message,
+                        res.status,
+                        isEn ? 'Invalid credentials.' : 'Credenciais inválidas.',
+                        locale,
+                    ),
+                );
                 setTurnstileReset((n) => n + 1);
                 return;
             }
@@ -144,7 +151,8 @@ export const Login = () => {
         } catch (err) {
             const message = getApiMessage(
                 err,
-                isEn ? 'Unable to reach authentication server.' : 'Erro ao conectar com o servidor'
+                isEn ? 'Unable to reach authentication server.' : 'Erro ao conectar com o servidor.',
+                locale,
             );
             setError(message);
             setTurnstileReset((n) => n + 1);

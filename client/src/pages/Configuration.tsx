@@ -18,6 +18,7 @@ import { LanguageSwitcher } from '../components/ui/LanguageSwitcher';
 import { ConfigurationSkeleton } from '../components/ui/Skeleton';
 import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
+import { getApiMessage } from '../lib/authErrors';
 import api from '../api';
 import {
     updateUserContactOfflineAware,
@@ -42,7 +43,7 @@ const MAX_AVATAR_SIZE_BYTES = 5 * 1024 * 1024; // 5MB
 const ALLOWED_IMAGE_TYPES = ['image/jpeg', 'image/jpg', 'image/png', 'image/webp', 'image/gif'];
 
 export const Configuration = () => {
-    const { user: authUser, updateUser, refreshProfile } = useAuth();
+    const { user: authUser, login, updateUser, refreshProfile } = useAuth();
     const { locale } = useLocale();
     const isEn = locale === 'en';
     const [user, setUser] = useState<UserProfile | null>(() =>
@@ -68,6 +69,7 @@ export const Configuration = () => {
     const [disable2faCode, setDisable2faCode] = useState('');
     const [disable2faPassword, setDisable2faPassword] = useState('');
     const [isDisabling2fa, setIsDisabling2fa] = useState(false);
+    const [isVerifying2fa, setIsVerifying2fa] = useState(false);
 
     // Avatar upload / replace / delete states
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -343,15 +345,29 @@ export const Configuration = () => {
     };
 
     const handleVerifySetup = async () => {
+        if (isVerifying2fa) return;
+        setIsVerifying2fa(true);
         try {
-            await api.post('/auth/2fa/verify-setup', { token: otpCode });
+            const res = await api.post('/auth/2fa/verify-setup', { token: otpCode });
+            if (res.data?.token) {
+                login(res.data.token);
+            }
             setUser((prev) => (prev ? { ...prev, twoFactorEnabled: true } : null));
+            updateUser({ twoFactorEnabled: true } as any);
             setShow2FASetup(false);
             setOtpCode('');
             notifySuccess(isEn ? '2FA enabled successfully!' : '2FA ativado com sucesso!');
         } catch (err) {
             console.error('Error verifying 2FA setup:', err);
-            notifyError(isEn ? 'Invalid verification code. Please try again.' : 'Código inválido. Tente novamente.');
+            notifyError(
+                getApiMessage(
+                    err,
+                    isEn ? 'Invalid verification code. Please try again.' : 'Código inválido. Tente novamente.',
+                    locale,
+                ),
+            );
+        } finally {
+            setIsVerifying2fa(false);
         }
     };
 
@@ -818,9 +834,16 @@ export const Configuration = () => {
                                         <button
                                             type="button"
                                             onClick={handleVerifySetup}
-                                            className="h-9 px-3.5 bg-accent hover:opacity-95 text-accent-on text-xs font-semibold rounded-lg transition-opacity"
+                                            disabled={isVerifying2fa || !otpCode.trim()}
+                                            className="h-9 px-3.5 bg-accent hover:opacity-95 disabled:opacity-50 text-accent-on text-xs font-semibold rounded-lg transition-opacity cursor-pointer"
                                         >
-                                            {isEn ? 'Verify' : 'Verificar'}
+                                            {isVerifying2fa
+                                                ? isEn
+                                                    ? 'Verifying...'
+                                                    : 'Verificando...'
+                                                : isEn
+                                                  ? 'Verify'
+                                                  : 'Verificar'}
                                         </button>
                                     </div>
                                     <button

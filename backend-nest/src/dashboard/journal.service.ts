@@ -394,7 +394,7 @@ export class JournalService implements OnModuleInit {
         const dailyWhere: any =
             accountKey === 'all'
                 ? { userId }
-                : [{ userId, accountKey }, { userId, accountKey: 'all' }];
+                : { userId, accountKey };
 
         const [dailyNotes, tradeNotesList, allGeneralNotes] = await Promise.all([
             this.dailyNoteRepo.find({

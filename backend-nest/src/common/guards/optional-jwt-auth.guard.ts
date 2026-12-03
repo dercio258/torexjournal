@@ -4,7 +4,9 @@ import { ConfigService } from '@nestjs/config';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
 import { DataSource } from 'typeorm';
-import { getJwtSecret } from '../security/security.config';
+import { buildSessionCacheKey, getJwtSecret } from '../security/security.config';
+import { extractUserAccessToken } from '../security/cookie-security.util';
+import { RedisSecurityService } from '../security/redis-security.service';
 
 @Injectable()
 export class OptionalJwtAuthGuard implements CanActivate {
@@ -16,14 +18,15 @@ export class OptionalJwtAuthGuard implements CanActivate {
         private readonly cacheManager?: Cache,
         @Optional()
         private readonly dataSource?: DataSource,
+        @Optional()
+        private readonly redisSecurity?: RedisSecurityService,
     ) {}
 
     async canActivate(context: ExecutionContext): Promise<boolean> {
         const request = context.switchToHttp().getRequest();
-        const authHeader = request.headers?.authorization;
+        const token = extractUserAccessToken(request);
 
-        if (authHeader && authHeader.startsWith('Bearer ')) {
-            const token = authHeader.split(' ')[1];
+        if (token) {
             const secret = getJwtSecret(this.configService);
             try {
                 const payload = await this.jwtService.verifyAsync(token, { secret });
@@ -38,10 +41,21 @@ export class OptionalJwtAuthGuard implements CanActivate {
                     return true;
                 }
 
+                if (payload?.jti && this.redisSecurity) {
+                    const revoked = await this.redisSecurity
+                        .getValue(`jwt_revoked:${String(payload.jti)}`)
+                        .catch(() => null);
+                    if (revoked) {
+                        request.user = null;
+                        return true;
+                    }
+                }
+
                 let sessionActive = true;
                 if (this.dataSource) {
+                    const cacheKey = buildSessionCacheKey(token);
                     const cached = this.cacheManager
-                        ? await this.cacheManager.get(`user_session:${token}`).catch(() => null)
+                        ? await this.cacheManager.get(cacheKey).catch(() => null)
                         : null;
 
                     if (cached !== 'active') {
@@ -55,7 +69,7 @@ export class OptionalJwtAuthGuard implements CanActivate {
                         if (!sess || !sess.isActive || new Date() > new Date(sess.expiresAt)) {
                             sessionActive = false;
                         } else if (this.cacheManager) {
-                            await this.cacheManager.set(`user_session:${token}`, 'active', 300_000).catch(() => {});
+                            await this.cacheManager.set(cacheKey, 'active', 300_000).catch(() => {});
                         }
                     }
 

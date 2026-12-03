@@ -39,6 +39,7 @@ interface BacktestWorkspaceZustandState {
     createSession: (input: CreateSessionInput) => BacktestReplaySession;
     updateSession: (id: string, patch: Partial<BacktestReplaySession>, accountParam?: string) => void;
     deleteSession: (id: string) => void;
+    resetWorkspaceStore: () => void;
 }
 
 const FOCUS_CLOUD_SYNC_THROTTLE_MS = 10_000;
@@ -176,6 +177,22 @@ export const useBacktestWorkspaceStore = create<BacktestWorkspaceZustandState>((
             sessionId: id,
             revision: Date.now(),
             updatedAtMs: Date.now(),
+        });
+    },
+
+    resetWorkspaceStore: () => {
+        syncInFlight = false;
+        set({
+            strategies: [],
+            sessions: [],
+            isCloudSyncing: false,
+            lastCloudSyncedAt: null,
+            localDbStats: {
+                candleBatchesCount: 0,
+                totalCachedCandles: 0,
+                encryptedSessionsCount: 0,
+                pendingOutboxCount: 0,
+            },
         });
     },
 }));

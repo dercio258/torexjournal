@@ -3883,6 +3883,8 @@ export class DashboardService {
         if (!accountId || accountId === 'all' || !this.isValidUuid(accountId)) {
             const primary = await this.getPrimaryAccount(userId);
             accountId = primary?.id;
+        } else {
+            await this.assertValidAccountScope(userId, String(accountId));
         }
 
         const rawSessionId = String(data.sessionId || data.id || data.config?.sessionId || '').trim();
@@ -3913,6 +3915,20 @@ export class DashboardService {
                 )
                 .orderBy('bs.updated_at', 'DESC')
                 .getOne();
+        }
+
+        let allowClientUuid = isUuidSessionId;
+        if (!existing && isUuidSessionId) {
+            const foreignOwner = await this.backtestRepo.findOne({
+                where: { id: rawSessionId },
+                select: ['id', 'userId'],
+            });
+            if (foreignOwner && foreignOwner.userId !== userId) {
+                this.logger.warn(
+                    `Cross-user backtest session UUID collision prevented (sessionId=${rawSessionId}, requester=${userId})`
+                );
+                allowClientUuid = false;
+            }
         }
 
         if (!existing) {
@@ -4236,7 +4252,7 @@ export class DashboardService {
             saved = await this.backtestRepo.save(existing);
         } else {
             const created = this.backtestRepo.create({
-                ...(isUuidSessionId ? { id: rawSessionId } : {}),
+                ...(allowClientUuid ? { id: rawSessionId } : {}),
                 userId,
                 clientSessionId: rawSessionId || null,
                 accountId,
@@ -4251,23 +4267,33 @@ export class DashboardService {
             saved = await this.backtestRepo.save(created);
         }
 
-        if (this.sessionBlobRepo && saved?.id) {
+        if (this.sessionBlobRepo && saved?.id && saved.userId === userId) {
             try {
-                await this.sessionBlobRepo.save({
-                    sessionId: saved.id,
-                    userId,
-                    revision: resolvedRevision,
-                    orders: Array.isArray(mergedConfig.orders) ? mergedConfig.orders : [],
-                    drawings: Array.isArray(mergedConfig.drawings) ? mergedConfig.drawings : [],
-                    drawnItems: Array.isArray(mergedConfig.drawnItems) ? mergedConfig.drawnItems : [],
-                    drawingStylesById: mergedConfig.drawingStylesById || {},
-                    overlayGeometries: mergedConfig.overlayGeometries || {},
-                    sessionScreenshots: Array.isArray(mergedConfig.sessionScreenshots)
-                        ? mergedConfig.sessionScreenshots
-                        : [],
-                    journalImages: Array.isArray(mergedConfig.journalImages) ? mergedConfig.journalImages : [],
-                    quantMetrics: mergedResults.quantMetrics ?? null,
+                const existingAnyBlob = await this.sessionBlobRepo.findOne({
+                    where: { sessionId: saved.id },
+                    select: ['sessionId', 'userId'],
                 });
+                if (existingAnyBlob && existingAnyBlob.userId !== userId) {
+                    this.logger.warn(
+                        `Cross-user backtest blob write prevented (sessionId=${saved.id}, requester=${userId})`
+                    );
+                } else {
+                    await this.sessionBlobRepo.save({
+                        sessionId: saved.id,
+                        userId,
+                        revision: resolvedRevision,
+                        orders: Array.isArray(mergedConfig.orders) ? mergedConfig.orders : [],
+                        drawings: Array.isArray(mergedConfig.drawings) ? mergedConfig.drawings : [],
+                        drawnItems: Array.isArray(mergedConfig.drawnItems) ? mergedConfig.drawnItems : [],
+                        drawingStylesById: mergedConfig.drawingStylesById || {},
+                        overlayGeometries: mergedConfig.overlayGeometries || {},
+                        sessionScreenshots: Array.isArray(mergedConfig.sessionScreenshots)
+                            ? mergedConfig.sessionScreenshots
+                            : [],
+                        journalImages: Array.isArray(mergedConfig.journalImages) ? mergedConfig.journalImages : [],
+                        quantMetrics: mergedResults.quantMetrics ?? null,
+                    });
+                }
             } catch (err) {
                 this.logger.warn(
                     `Failed to persist normalized backtest_session_blobs row, keeping full config inline: ${(err as Error).message}`
@@ -4797,7 +4823,28 @@ export class DashboardService {
             } catch (_) {}
         }
 
-        const resolvedUuid = existing?.id || existingNorm?.id || (isUuidId ? rawId : undefined);
+        let resolvedUuid = existing?.id || existingNorm?.id || (isUuidId ? rawId : undefined);
+        if (!existing && !existingNorm && resolvedUuid) {
+            const foreignSession = await this.backtestRepo.findOne({
+                where: { id: resolvedUuid },
+                select: ['id', 'userId'],
+            });
+            const foreignStrategy = this.strategyRepo
+                ? await this.strategyRepo.findOne({
+                      where: { id: resolvedUuid },
+                      select: ['id', 'userId'],
+                  })
+                : null;
+            if (
+                (foreignSession && foreignSession.userId !== userId) ||
+                (foreignStrategy && foreignStrategy.userId !== userId)
+            ) {
+                this.logger.warn(
+                    `Cross-user backtest strategy UUID collision prevented (strategyId=${resolvedUuid}, requester=${userId})`
+                );
+                resolvedUuid = undefined;
+            }
+        }
         const rawStratImages = Array.isArray(data.journalImages)
             ? data.journalImages
             : existing?.config?.journalImages || existingNorm?.journalConfig?.journalImages || [];
@@ -5053,10 +5100,32 @@ export class DashboardService {
         const notes = data.notes ?? '';
 
         let existingLegacy: BacktestSession | null = null;
+        let allowHypothesisClientUuid = isUuidId;
         if (isUuidId) {
             existingLegacy = await this.backtestRepo.findOne({
                 where: { id: rawId, userId },
             });
+            if (!existingLegacy) {
+                const foreignLegacy = await this.backtestRepo.findOne({
+                    where: { id: rawId },
+                    select: ['id', 'userId'],
+                });
+                const foreignHyp = this.hypothesisRepo
+                    ? await this.hypothesisRepo.findOne({
+                          where: { id: rawId },
+                          select: ['id', 'userId'],
+                      })
+                    : null;
+                if (
+                    (foreignLegacy && foreignLegacy.userId !== userId) ||
+                    (foreignHyp && foreignHyp.userId !== userId)
+                ) {
+                    this.logger.warn(
+                        `Cross-user backtest hypothesis UUID collision prevented (hypothesisId=${rawId}, requester=${userId})`
+                    );
+                    allowHypothesisClientUuid = false;
+                }
+            }
         }
 
         let savedLegacy: BacktestSession;
@@ -5072,7 +5141,7 @@ export class DashboardService {
             savedLegacy = await this.backtestRepo.save(existingLegacy);
         } else {
             const created = this.backtestRepo.create({
-                ...(isUuidId ? { id: rawId } : {}),
+                ...(allowHypothesisClientUuid ? { id: rawId } : {}),
                 userId,
                 clientSessionId: isUuidId ? rawId : null,
                 accountId: resolvedAccountId,

@@ -142,6 +142,7 @@ export interface IdMappingRecord {
     tempId: string;
     serverId: string;
     entityType: string;
+    userScope?: string;
     createdAt: number;
 }
 
@@ -164,7 +165,7 @@ export function rememberUserScope(userId?: string | null): void {
 }
 
 export function getCurrentUserScope(): string {
-    if (typeof window === 'undefined') return 'anon';
+    if (typeof localStorage === 'undefined') return 'anon';
     try {
         const rawUser = localStorage.getItem('torex_user_cache');
         if (rawUser) {
@@ -913,6 +914,8 @@ export async function saveIdMapping(
     entityType: string
 ): Promise<void> {
     if (!tempId || !serverId || tempId === serverId) return;
+    const scope = getCurrentUserScope();
+    if (!scope || scope === 'anon') return;
     const db = await openOfflineDatabase();
     if (!db) return;
 
@@ -920,6 +923,7 @@ export async function saveIdMapping(
         tempId,
         serverId,
         entityType,
+        userScope: scope,
         createdAt: Date.now(),
     };
 
@@ -937,6 +941,8 @@ export async function saveIdMapping(
 
 export async function resolveServerId(id: string): Promise<string> {
     if (!id) return id;
+    const scope = getCurrentUserScope();
+    if (!scope || scope === 'anon') return id;
     const db = await openOfflineDatabase();
     if (!db) return id;
 
@@ -951,10 +957,15 @@ export async function resolveServerId(id: string): Promise<string> {
         }
     });
 
+    if (rec && rec.userScope && rec.userScope !== scope) {
+        return id;
+    }
     return rec?.serverId || id;
 }
 
 export async function getAllIdMappings(): Promise<Record<string, string>> {
+    const scope = getCurrentUserScope();
+    if (!scope || scope === 'anon') return {};
     const db = await openOfflineDatabase();
     if (!db) return {};
 
@@ -966,6 +977,7 @@ export async function getAllIdMappings(): Promise<Record<string, string>> {
                 const rows = Array.isArray(req.result) ? (req.result as IdMappingRecord[]) : [];
                 const map: Record<string, string> = {};
                 for (const r of rows) {
+                    if (r.userScope && r.userScope !== scope) continue;
                     if (r.tempId && r.serverId) {
                         map[r.tempId] = r.serverId;
                     }

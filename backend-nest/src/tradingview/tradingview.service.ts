@@ -1,12 +1,7 @@
-import { Injectable, Logger, Inject } from '@nestjs/common';
+import { Injectable, Logger, Inject, ServiceUnavailableException } from '@nestjs/common';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
-import * as TradingViewPkg from '@mathieuc/tradingview';
 import { getQuantInternalHeaders } from '../common/security/security.config';
-
-const TradingView: any = (TradingViewPkg as any)?.Client
-    ? TradingViewPkg
-    : (TradingViewPkg as any)?.default || TradingViewPkg;
 
 const DEFAULT_SYMBOL_MAP: Record<string, string> = {
     XAUUSD: 'OANDA:XAUUSD',
@@ -71,6 +66,49 @@ const TIMEFRAME_MAP: Record<string, string> = {
 /** Hard ceiling of bars per request, regardless of plan. */
 const MAX_BARS_PER_REQUEST = 5000;
 
+export interface Mt5SymbolCatalogEntry {
+    id: string;
+    symbol: string;
+    description: string;
+    exchange: string;
+    type: 'cfd' | 'forex' | 'crypto' | 'index' | 'commodity';
+}
+
+export const CURATED_MT5_SYMBOLS: Mt5SymbolCatalogEntry[] = [
+    { id: 'OANDA:XAUUSD', symbol: 'XAUUSD', description: 'Gold / US Dollar (Spot)', exchange: 'MT5', type: 'cfd' },
+    { id: 'OANDA:XAGUSD', symbol: 'XAGUSD', description: 'Silver / US Dollar', exchange: 'MT5', type: 'cfd' },
+    { id: 'OANDA:EURUSD', symbol: 'EURUSD', description: 'Euro / US Dollar', exchange: 'MT5', type: 'forex' },
+    { id: 'OANDA:GBPUSD', symbol: 'GBPUSD', description: 'British Pound / US Dollar', exchange: 'MT5', type: 'forex' },
+    { id: 'OANDA:USDJPY', symbol: 'USDJPY', description: 'US Dollar / Japanese Yen', exchange: 'MT5', type: 'forex' },
+    { id: 'OANDA:AUDUSD', symbol: 'AUDUSD', description: 'Australian Dollar / US Dollar', exchange: 'MT5', type: 'forex' },
+    { id: 'OANDA:USDCAD', symbol: 'USDCAD', description: 'US Dollar / Canadian Dollar', exchange: 'MT5', type: 'forex' },
+    { id: 'OANDA:USDCHF', symbol: 'USDCHF', description: 'US Dollar / Swiss Franc', exchange: 'MT5', type: 'forex' },
+    { id: 'OANDA:NZDUSD', symbol: 'NZDUSD', description: 'New Zealand Dollar / US Dollar', exchange: 'MT5', type: 'forex' },
+    { id: 'OANDA:EURGBP', symbol: 'EURGBP', description: 'Euro / British Pound', exchange: 'MT5', type: 'forex' },
+    { id: 'OANDA:EURJPY', symbol: 'EURJPY', description: 'Euro / Japanese Yen', exchange: 'MT5', type: 'forex' },
+    { id: 'OANDA:GBPJPY', symbol: 'GBPJPY', description: 'British Pound / Japanese Yen', exchange: 'MT5', type: 'forex' },
+    { id: 'OANDA:NAS100USD', symbol: 'NAS100', description: 'US Nasdaq 100 Index', exchange: 'MT5', type: 'index' },
+    { id: 'OANDA:US30USD', symbol: 'US30', description: 'US Wall St 30 Index', exchange: 'MT5', type: 'index' },
+    { id: 'OANDA:SPX500USD', symbol: 'SPX500', description: 'US S&P 500 Index', exchange: 'MT5', type: 'index' },
+    { id: 'OANDA:DE30EUR', symbol: 'GER40', description: 'Germany 40 Index', exchange: 'MT5', type: 'index' },
+    { id: 'OANDA:UK100GBP', symbol: 'UK100', description: 'UK 100 Index', exchange: 'MT5', type: 'index' },
+    { id: 'OANDA:WTICOUSD', symbol: 'USOIL', description: 'WTI Crude Oil', exchange: 'MT5', type: 'commodity' },
+    { id: 'BINANCE:BTCUSDT', symbol: 'BTCUSD', description: 'Bitcoin / US Dollar', exchange: 'BINANCE', type: 'crypto' },
+    { id: 'BINANCE:ETHUSDT', symbol: 'ETHUSD', description: 'Ethereum / US Dollar', exchange: 'BINANCE', type: 'crypto' },
+    { id: 'BINANCE:SOLUSDT', symbol: 'SOLUSD', description: 'Solana / US Dollar', exchange: 'BINANCE', type: 'crypto' },
+];
+
+export interface Mt5IngestOptions {
+    /** Broker/server name (e.g. `ICMarketsSC-Demo`). Isolated per broker unless `isCanonicalFeed` is true. */
+    brokerServer?: string;
+    /** Broker server UTC offset in minutes (e.g. +120 for EET/UTC+2) to normalize bar timestamps into true UTC. */
+    utcOffsetMinutes?: number;
+    /** Explicitly declares whether incoming timestamps are broker-local (true) vs already UTC (false). */
+    timestampsAreServerLocal?: boolean;
+    /** Marks a trusted canonical platform feed rather than an arbitrary user broker account. */
+    isCanonicalFeed?: boolean;
+}
+
 export interface CandleQuery {
     /** Bars requested (already clamped to the user's plan by the controller). */
     range: number;
@@ -78,12 +116,14 @@ export interface CandleQuery {
     toTs?: number;
     /** Bars older than this (ms) are dropped: enforces the plan's history window. */
     earliestTs?: number;
+    /** Optional broker scope to read isolated MT5 cache without cross-broker contamination. */
+    brokerScope?: string;
 }
 
 export interface CandleResponse {
     candles: any[];
-    /** Always a real market source: this service never fabricates prices. */
-    source: 'tradingview' | 'mt5' | 'yahoo' | 'binance';
+    /** Always a real market source: this service never fabricates prices or queries unofficial scraping APIs. */
+    source: 'mt5' | 'quant' | 'binance';
     tvSymbol: string;
     timeframe: string;
 }
@@ -127,7 +167,7 @@ export class TradingViewService {
     }
 
     private setMt5MemoryCandles(storeKey: string, candles: any[]): void {
-        const MAX_MEM_SERIES = 24;
+        const MAX_MEM_SERIES = 48;
         if (this.mt5MemoryStore.has(storeKey)) {
             this.mt5MemoryStore.delete(storeKey);
         }
@@ -139,7 +179,13 @@ export class TradingViewService {
         this.mt5MemoryStore.set(storeKey, candles);
     }
 
-    private mirrorCandlesToQuantParquet(symbol: string, timeframe: string, candles: any[]): void {
+    private mirrorCandlesToQuantParquet(
+        symbol: string,
+        timeframe: string,
+        candles: any[],
+        brokerScope?: string,
+    ): void {
+        if (brokerScope && brokerScope !== 'canonical') return;
         if (!Array.isArray(candles) || candles.length < 20) return;
         const baseSym = this.normalizeBaseSymbol(symbol);
         const tfKey = (timeframe || '15m').toLowerCase();
@@ -201,9 +247,23 @@ export class TradingViewService {
         return clean || 'XAUUSD';
     }
 
+    public normalizeBrokerScope(brokerServer?: string, isCanonicalFeed?: boolean): string {
+        if (isCanonicalFeed === true) return 'canonical';
+        const raw = String(brokerServer || '').trim();
+        if (!raw) return 'canonical';
+        if (raw.toLowerCase() === 'canonical') return 'canonical';
+        const slug = raw
+            .toLowerCase()
+            .replace(/^broker:/, '')
+            .replace(/[^a-z0-9]+/g, '_')
+            .replace(/^_|_$/g, '')
+            .slice(0, 48);
+        return slug ? `broker:${slug}` : 'broker:unknown';
+    }
+
     /**
      * Ingests OHLCV candle batches extracted from MetaTrader 5 (Demo Feed or Trade Sync)
-     * into Redis + in-memory store for instant backtest & replay serving.
+     * into Redis + in-memory store, strictly partitioned per broker scope & normalized to UTC.
      */
     async ingestMt5CandleBatch(
         symbol: string,
@@ -217,28 +277,59 @@ export class TradingViewService {
             close: number;
             volume?: number;
         }>,
-    ): Promise<{ symbol: string; timeframe: string; stored: number }> {
+        options?: Mt5IngestOptions,
+    ): Promise<{ symbol: string; timeframe: string; scope: string; stored: number }> {
         const baseSym = this.normalizeBaseSymbol(symbol);
         const tvTimeframe = this.normalizeTimeframe(timeframe);
-        const storeKey = `mt5_candles:${baseSym}:${tvTimeframe}`;
+        const intervalMs = this.getIntervalMs(timeframe);
+        const scope = this.normalizeBrokerScope(options?.brokerServer, options?.isCanonicalFeed);
+        const storeKey = `mt5_candles:${scope}:${baseSym}:${tvTimeframe}`;
+
+        const rawOffset = Number(options?.utcOffsetMinutes);
+        const shouldSubtractOffset =
+            options?.timestampsAreServerLocal === true ||
+            (options?.timestampsAreServerLocal === undefined &&
+                Number.isFinite(rawOffset) &&
+                rawOffset !== 0);
+        const offsetMs = shouldSubtractOffset && Number.isFinite(rawOffset)
+            ? Math.round(rawOffset) * 60_000
+            : 0;
+        const maxAllowedFutureTs = Date.now() + intervalMs * 2;
 
         const incoming = (rawCandles || [])
             .map((c) => {
                 const rawTs = Number(c.timestamp ?? c.time ?? 0);
-                const timestamp = rawTs > 0 && rawTs < 1e11 ? rawTs * 1000 : rawTs;
+                const rawMs = rawTs > 0 && rawTs < 1e11 ? rawTs * 1000 : rawTs;
+                const timestamp = rawMs > 0 ? rawMs - offsetMs : 0;
                 return {
                     timestamp,
                     open: Number(c.open),
                     high: Number(c.high),
                     low: Number(c.low),
                     close: Number(c.close),
-                    volume: Number(c.volume || 0),
+                    volume: Math.max(0, Number(c.volume || 0)),
                 };
             })
-            .filter((c) => c.timestamp > 0 && Number.isFinite(c.open) && Number.isFinite(c.close));
+            .filter(
+                (c) =>
+                    Number.isFinite(c.timestamp) &&
+                    c.timestamp > 0 &&
+                    c.timestamp <= maxAllowedFutureTs &&
+                    Number.isFinite(c.open) &&
+                    Number.isFinite(c.high) &&
+                    Number.isFinite(c.low) &&
+                    Number.isFinite(c.close) &&
+                    c.open > 0 &&
+                    c.high > 0 &&
+                    c.low > 0 &&
+                    c.close > 0 &&
+                    c.high >= Math.max(c.open, c.close) &&
+                    c.low <= Math.min(c.open, c.close) &&
+                    c.high >= c.low,
+            );
 
         if (incoming.length === 0) {
-            return { symbol: baseSym, timeframe: tvTimeframe, stored: 0 };
+            return { symbol: baseSym, timeframe: tvTimeframe, scope, stored: 0 };
         }
 
         let existing = this.mt5MemoryStore.get(storeKey) || [];
@@ -258,14 +349,17 @@ export class TradingViewService {
         this.setMt5MemoryCandles(storeKey, merged);
         await this.cacheManager.set(storeKey, merged, 86_400_000); // 24h in Redis
 
-        this.logger.log(`[MT5-FEED] Lote OHLCV armazenado: ${baseSym} (${tvTimeframe}) -> +${incoming.length} velas (Total em cache: ${merged.length})`);
-        return { symbol: baseSym, timeframe: tvTimeframe, stored: merged.length };
+        this.logger.log(`[MT5-FEED] Lote OHLCV armazenado (${scope}): ${baseSym} (${tvTimeframe}) -> +${incoming.length} velas (Total em cache: ${merged.length})`);
+        return { symbol: baseSym, timeframe: tvTimeframe, scope, stored: merged.length };
     }
 
-    async getMt5CachedCandles(symbol: string, timeframe: string): Promise<any[]> {
+    async getMt5CachedCandles(symbol: string, timeframe: string, brokerScope?: string): Promise<any[]> {
         const baseSym = this.normalizeBaseSymbol(symbol);
         const tvTimeframe = this.normalizeTimeframe(timeframe);
-        const storeKey = `mt5_candles:${baseSym}:${tvTimeframe}`;
+        const scope = brokerScope
+            ? this.normalizeBrokerScope(brokerScope, brokerScope === 'canonical')
+            : 'canonical';
+        const storeKey = `mt5_candles:${scope}:${baseSym}:${tvTimeframe}`;
         const mem = this.mt5MemoryStore.get(storeKey);
         if (mem && mem.length > 0) return mem;
         const redis = await this.cacheManager.get<any[]>(storeKey);
@@ -321,40 +415,146 @@ export class TradingViewService {
         }
     }
 
-    async searchSymbols(query: string = '', type: string = '', exchange: string = '') {
-        const cacheKey = `tv_search:${query}:${type}:${exchange}`;
-        const cached = await this.cacheManager.get(cacheKey);
-        if (cached) return cached;
+    listIngestedBrokers(): string[] {
+        const scopes = new Set<string>(['canonical']);
+        for (const key of this.mt5MemoryStore.keys()) {
+            const prefix = 'mt5_candles:';
+            if (!key.startsWith(prefix)) continue;
+            const rest = key.slice(prefix.length);
+            const parts = rest.split(':');
+            if (parts.length >= 3) {
+                const scope = parts.slice(0, parts.length - 2).join(':');
+                if (scope) scopes.add(scope);
+            }
+        }
+        return Array.from(scopes).sort();
+    }
 
-        try {
-            const results = await TradingView.search(query, type, exchange);
-            await this.cacheManager.set(cacheKey, results, 3_600_000); // 1h (ms)
-            return results;
-        } catch (error) {
-            this.logger.warn(`Fallback symbol search for "${query}": ${error.message}`);
-            const defaultList = [
-                { id: 'OANDA:XAUUSD', symbol: 'XAUUSD', description: 'Gold / US Dollar', exchange: 'OANDA', type: 'cfd' },
-                { id: 'OANDA:EURUSD', symbol: 'EURUSD', description: 'Euro / US Dollar', exchange: 'OANDA', type: 'forex' },
-                { id: 'OANDA:GBPUSD', symbol: 'GBPUSD', description: 'British Pound / US Dollar', exchange: 'OANDA', type: 'forex' },
-                { id: 'OANDA:USDJPY', symbol: 'USDJPY', description: 'US Dollar / Japanese Yen', exchange: 'OANDA', type: 'forex' },
-                { id: 'BINANCE:BTCUSDT', symbol: 'BTCUSD', description: 'Bitcoin / US Dollar', exchange: 'BINANCE', type: 'crypto' },
-                { id: 'BINANCE:ETHUSDT', symbol: 'ETHUSD', description: 'Ethereum / US Dollar', exchange: 'BINANCE', type: 'crypto' },
-                { id: 'OANDA:NAS100USD', symbol: 'NAS100', description: 'US Nasdaq 100 Index', exchange: 'OANDA', type: 'index' },
-                { id: 'OANDA:US30USD', symbol: 'US30', description: 'US Wall St 30 Index', exchange: 'OANDA', type: 'index' },
-                { id: 'OANDA:SPX500USD', symbol: 'SPX500', description: 'US S&P 500 Index', exchange: 'OANDA', type: 'index' },
-            ];
-            const q = (query || '').toUpperCase();
-            return q ? defaultList.filter(s => s.symbol.includes(q) || s.description.toUpperCase().includes(q)) : defaultList;
+    async searchSymbols(query: string = '', type: string = '', exchange: string = '') {
+        const cleanQuery = String(query || '').trim().toUpperCase();
+        const cleanType = String(type || '').trim().toLowerCase();
+        const cleanExchange = String(exchange || '').trim().toUpperCase();
+
+        const merged = new Map<string, Mt5SymbolCatalogEntry>();
+        for (const item of CURATED_MT5_SYMBOLS) {
+            merged.set(item.symbol, item);
+        }
+
+        // Surface any custom symbols ingested from connected MT5 terminals
+        for (const key of this.mt5MemoryStore.keys()) {
+            const prefix = 'mt5_candles:';
+            if (!key.startsWith(prefix)) continue;
+            const parts = key.slice(prefix.length).split(':');
+            const sym = parts[parts.length - 2];
+            if (sym && !merged.has(sym)) {
+                merged.set(sym, {
+                    id: `MT5:${sym}`,
+                    symbol: sym,
+                    description: `${sym} (MT5 Feed)`,
+                    exchange: 'MT5',
+                    type: 'cfd',
+                });
+            }
+        }
+
+        return Array.from(merged.values()).filter((item) => {
+            if (cleanType && item.type.toLowerCase() !== cleanType) return false;
+            if (cleanExchange && item.exchange.toUpperCase() !== cleanExchange) return false;
+            if (!cleanQuery) return true;
+            return (
+                item.symbol.toUpperCase().includes(cleanQuery) ||
+                item.description.toUpperCase().includes(cleanQuery) ||
+                item.id.toUpperCase().includes(cleanQuery)
+            );
+        });
+    }
+
+    private toQuantTimeframe(timeframe: string): string {
+        const tvTf = this.normalizeTimeframe(timeframe);
+        switch (tvTf) {
+            case '1': return '1m';
+            case '3': return '3m';
+            case '5': return '5m';
+            case '15': return '15m';
+            case '30': return '30m';
+            case '60': return '1h';
+            case '120': return '2h';
+            case '240': return '4h';
+            case '1D': return '1d';
+            case '1W': return '1w';
+            default: return '1h';
         }
     }
 
-    private async fetchPublicHttpFallbackCandles(
+    private async fetchQuantRealParquetCandles(
         symbol: string,
         timeframe: string,
         range: number,
         toTs: number,
         earliestTs?: number,
-    ): Promise<{ candles: any[]; source: 'yahoo' | 'binance' }> {
+    ): Promise<{ candles: any[]; source: 'quant' }> {
+        const baseSym = this.normalizeBaseSymbol(symbol);
+        const quantTf = this.toQuantTimeframe(timeframe);
+        const quantUrl = (process.env.QUANT_ENGINE_URL || 'http://127.0.0.1:8001').trim().replace(/\/$/, '');
+        const signal = typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(4500)
+            : undefined;
+
+        try {
+            const url =
+                `${quantUrl}/api/quant/ohlcv?symbol=${encodeURIComponent(baseSym)}` +
+                `&timeframe=${encodeURIComponent(quantTf)}&to=${Math.floor(toTs)}&limit=${Math.min(range, MAX_BARS_PER_REQUEST)}&source=real`;
+            const res = await fetch(url, {
+                headers: getQuantInternalHeaders(),
+                signal,
+            });
+            if (!res.ok) {
+                return { candles: [], source: 'quant' };
+            }
+            const data: any = await res.json();
+            if (data?.isRealMarket !== true || !Array.isArray(data?.candles)) {
+                return { candles: [], source: 'quant' };
+            }
+
+            const candles = data.candles
+                .map((c: any) => ({
+                    timestamp: Number(c.timestamp),
+                    open: Number(c.open),
+                    high: Number(c.high),
+                    low: Number(c.low),
+                    close: Number(c.close),
+                    volume: Math.max(0, Number(c.volume || 0)),
+                }))
+                .filter(
+                    (c: any) =>
+                        Number.isFinite(c.timestamp) &&
+                        c.timestamp > 0 &&
+                        c.timestamp <= toTs &&
+                        (!earliestTs || c.timestamp >= earliestTs) &&
+                        Number.isFinite(c.open) &&
+                        Number.isFinite(c.high) &&
+                        Number.isFinite(c.low) &&
+                        Number.isFinite(c.close) &&
+                        c.open > 0 &&
+                        c.high >= Math.max(c.open, c.close) &&
+                        c.low <= Math.min(c.open, c.close),
+                )
+                .sort((a: any, b: any) => a.timestamp - b.timestamp);
+
+            return { candles, source: 'quant' };
+        } catch (err: any) {
+            this.logger.debug(`Quant Engine real Parquet unavailable for ${baseSym} (${quantTf}): ${err?.message || err}`);
+            return { candles: [], source: 'quant' };
+        }
+    }
+
+    private async fetchCryptoSpotFallbackCandles(
+        symbol: string,
+        timeframe: string,
+        range: number,
+        toTs: number,
+        earliestTs?: number,
+    ): Promise<{ candles: any[]; source: 'binance' }> {
         const base = this.normalizeBaseSymbol(symbol);
         const tvTf = this.normalizeTimeframe(timeframe);
         const headers = { 'User-Agent': 'Mozilla/5.0' };
@@ -381,13 +581,20 @@ export class TradingViewService {
         };
 
         const binancePair = CRYPTO_PAIR_MAP[base] || (base.endsWith('USDT') ? base : null);
-        if (binancePair) {
-            try {
-                const bInterval = BINANCE_INTERVAL_MAP[tvTf] || '1h';
-                const limit = Math.min(range, 1000);
-                const url = `https://api.binance.com/api/v3/klines?symbol=${encodeURIComponent(binancePair)}&interval=${encodeURIComponent(bInterval)}&endTime=${Math.floor(toTs)}&limit=${limit}`;
-                const res = await fetch(url, { headers, signal });
-                if (res.ok) {
+        if (!binancePair) {
+            return { candles: [], source: 'binance' };
+        }
+
+        try {
+            const bInterval = BINANCE_INTERVAL_MAP[tvTf] || '1h';
+            const limit = Math.min(range, 1000);
+            const pathAndQuery = `/api/v3/klines?symbol=${encodeURIComponent(binancePair)}&interval=${encodeURIComponent(bInterval)}&endTime=${Math.floor(toTs)}&limit=${limit}`;
+            const hosts = ['https://data-api.binance.vision', 'https://api.binance.com'];
+
+            for (const host of hosts) {
+                try {
+                    const res = await fetch(`${host}${pathAndQuery}`, { headers, signal });
+                    if (!res.ok) continue;
                     const raw: any = await res.json();
                     if (Array.isArray(raw)) {
                         const candles = raw
@@ -416,138 +623,33 @@ export class TradingViewService {
                             return { candles, source: 'binance' };
                         }
                     }
+                } catch {
+                    // Try next Binance market-data mirror
                 }
-            } catch (err: any) {
-                this.logger.debug(`Binance public klines fallback failed for ${binancePair}: ${err?.message || err}`);
             }
-        }
-
-        const YAHOO_TICKER_MAP: Record<string, string> = {
-            XAUUSD: 'GC=F',
-            XAGUSD: 'SI=F',
-            USOIL: 'CL=F',
-            NAS100: '^NDX',
-            US30: '^DJI',
-            SPX500: '^GSPC',
-            GER40: '^GDAXI',
-            UK100: '^FTSE',
-            BTCUSD: 'BTC-USD',
-            ETHUSD: 'ETH-USD',
-            SOLUSD: 'SOL-USD',
-        };
-        const yahooTicker = YAHOO_TICKER_MAP[base] || (/^[A-Z]{6}$/.test(base) ? `${base}=X` : null);
-        if (!yahooTicker) {
-            return { candles: [], source: 'yahoo' };
-        }
-
-        const YAHOO_TF_CONFIG: Record<string, { yInterval: string; maxDays: number; aggBars: number }> = {
-            '1': { yInterval: '1m', maxDays: 6, aggBars: 1 },
-            '5': { yInterval: '5m', maxDays: 58, aggBars: 1 },
-            '15': { yInterval: '15m', maxDays: 58, aggBars: 1 },
-            '30': { yInterval: '30m', maxDays: 58, aggBars: 1 },
-            '60': { yInterval: '60m', maxDays: 720, aggBars: 1 },
-            '120': { yInterval: '60m', maxDays: 720, aggBars: 2 },
-            '240': { yInterval: '60m', maxDays: 720, aggBars: 4 },
-            '1D': { yInterval: '1d', maxDays: 3650, aggBars: 1 },
-            '1W': { yInterval: '1wk', maxDays: 3650, aggBars: 1 },
-            '1M': { yInterval: '1mo', maxDays: 3650, aggBars: 1 },
-        };
-
-        const { yInterval, maxDays, aggBars } = YAHOO_TF_CONFIG[tvTf] || { yInterval: '60m', maxDays: 720, aggBars: 1 };
-        const intervalMs = this.getIntervalMs(tvTf);
-        const nowSec = Math.floor(Date.now() / 1000);
-        const minAllowedSec = nowSec - maxDays * 86400;
-        const period2 = Math.floor(toTs / 1000);
-
-        if (period2 <= minAllowedSec + 60) {
-            return { candles: [], source: 'yahoo' };
-        }
-
-        const minPaddingSec = intervalMs <= 3_600_000 ? 4 * 86400 : 3600;
-        const spanSec = Math.max(minPaddingSec, Math.ceil((range * aggBars * intervalMs * 1.8) / 1000));
-        const period1 = Math.max(minAllowedSec, period2 - spanSec);
-
-        try {
-            const url = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(yahooTicker)}?period1=${period1}&period2=${period2}&interval=${encodeURIComponent(yInterval)}&includePrePost=false`;
-            const res = await fetch(url, { headers, signal });
-            if (!res.ok) {
-                return { candles: [], source: 'yahoo' };
-            }
-
-            const data: any = await res.json();
-            const result = data?.chart?.result?.[0];
-            const rawTsList: any[] = Array.isArray(result?.timestamp) ? result.timestamp : [];
-            const quote = result?.indicators?.quote?.[0] || {};
-            const opens: any[] = Array.isArray(quote.open) ? quote.open : [];
-            const highs: any[] = Array.isArray(quote.high) ? quote.high : [];
-            const lows: any[] = Array.isArray(quote.low) ? quote.low : [];
-            const closes: any[] = Array.isArray(quote.close) ? quote.close : [];
-            const volumes: any[] = Array.isArray(quote.volume) ? quote.volume : [];
-
-            let bars = rawTsList
-                .map((sec, idx) => ({
-                    timestamp: Number(sec) * 1000,
-                    open: Number(opens[idx]),
-                    high: Number(highs[idx]),
-                    low: Number(lows[idx]),
-                    close: Number(closes[idx]),
-                    volume: Number(volumes[idx] || 0),
-                }))
-                .filter(
-                    (c) =>
-                        Number.isFinite(c.timestamp) &&
-                        c.timestamp > 0 &&
-                        Number.isFinite(c.open) &&
-                        Number.isFinite(c.high) &&
-                        Number.isFinite(c.low) &&
-                        Number.isFinite(c.close) &&
-                        c.open > 0 &&
-                        c.close > 0,
-                )
-                .sort((a, b) => a.timestamp - b.timestamp);
-
-            if (aggBars > 1 && bars.length > 0) {
-                const buckets = new Map<number, any>();
-                for (const bar of bars) {
-                    const bucketTs = Math.floor(bar.timestamp / intervalMs) * intervalMs;
-                    const existing = buckets.get(bucketTs);
-                    if (!existing) {
-                        buckets.set(bucketTs, { ...bar, timestamp: bucketTs });
-                    } else {
-                        existing.high = Math.max(existing.high, bar.high);
-                        existing.low = Math.min(existing.low, bar.low);
-                        existing.close = bar.close;
-                        existing.volume += bar.volume;
-                    }
-                }
-                bars = Array.from(buckets.values()).sort((a, b) => a.timestamp - b.timestamp);
-            }
-
-            const candles = bars
-                .filter((c) => c.timestamp <= toTs && (!earliestTs || c.timestamp >= earliestTs))
-                .slice(-range);
-
-            return { candles, source: 'yahoo' };
         } catch (err: any) {
-            this.logger.debug(`Yahoo fallback failed for ${yahooTicker}: ${err?.message || err}`);
-            return { candles: [], source: 'yahoo' };
+            this.logger.debug(`Binance public klines fallback failed for ${binancePair}: ${err?.message || err}`);
         }
+
+        return { candles: [], source: 'binance' };
     }
 
     /**
-     * Real candles prioritized from synced MT5 cache, then TradingView WebSocket,
-     * with keyless public HTTP fallback (Binance / Yahoo Finance). Throws only when all real feeds fail.
+     * Real market candles served 100% from MT5-synced cache and Quant Engine Real Parquet,
+     * with keyless Binance Spot fallback strictly for crypto pairs.
      */
     async getCandles(symbol: string, timeframe: string = '1H', query: CandleQuery): Promise<CandleResponse> {
         const tvSymbol = this.normalizeSymbol(symbol);
+        const baseSym = this.normalizeBaseSymbol(symbol);
         const tvTimeframe = this.normalizeTimeframe(timeframe);
         const intervalMs = this.getIntervalMs(timeframe);
         const range = Math.min(Math.max(Math.floor(query.range) || 300, 50), MAX_BARS_PER_REQUEST);
         const now = Date.now();
         const toTs = query.toTs && query.toTs > 1e12 ? Math.min(query.toTs, now) : now;
+        const brokerKey = this.normalizeBrokerScope(query.brokerScope, !query.brokerScope || query.brokerScope === 'canonical');
         // Bucket `to` to the bar interval so near-identical requests share a cache entry.
         const toBucket = Math.floor(toTs / intervalMs) * intervalMs;
-        const cacheKey = `tv_candles:${tvSymbol}:${tvTimeframe}:${range}:${toBucket}:${query.earliestTs ?? 0}`;
+        const cacheKey = `tv_candles:${tvSymbol}:${tvTimeframe}:${range}:${toBucket}:${query.earliestTs ?? 0}:${brokerKey}`;
 
         const cached = await this.cacheManager.get<CandleResponse>(cacheKey);
         if (cached?.candles?.length) return cached;
@@ -556,8 +658,8 @@ export class TradingViewService {
         if (existingFlight) return existingFlight;
 
         const flightPromise = (async (): Promise<CandleResponse> => {
-            // 1. Prioritize MT5 synced/ingested candles when sufficient bars exist in the requested window
-            const mt5Bars = await this.getMt5CachedCandles(symbol, timeframe);
+            // 1. Prioritize MT5 synced/ingested candles strictly scoped by broker/canonical feed
+            const mt5Bars = await this.getMt5CachedCandles(symbol, timeframe, brokerKey);
             const mt5InWindow = mt5Bars
                 .filter((c) => c.timestamp <= toTs && (!query.earliestTs || c.timestamp >= query.earliestTs))
                 .sort((a, b) => a.timestamp - b.timestamp);
@@ -573,91 +675,65 @@ export class TradingViewService {
                 return mt5Result;
             }
 
-            try {
-                const raw = await new Promise<any[]>((resolve, reject) => {
-                    let settled = false;
-                    const client = new TradingView.Client();
-                    const chart = new client.Session.Chart();
-                    const finish = (fn: () => void) => {
-                        if (settled) return;
-                        settled = true;
-                        clearTimeout(timer);
-                        try { client.end(); } catch (_) {}
-                        fn();
-                    };
+            // 2. Query Quant Engine Real Market Parquet (never accepting synthetic data)
+            const quantRes = await this.fetchQuantRealParquetCandles(
+                symbol,
+                timeframe,
+                range,
+                toTs,
+                query.earliestTs,
+            );
 
-                    const timer = setTimeout(() => finish(() => reject(new Error('TradingView WebSocket timeout'))), 5000);
-
-                    chart.setMarket(tvSymbol, {
-                        timeframe: tvTimeframe as any,
-                        range,
-                        // Library expects seconds; omit when "now" so the live edge is returned.
-                        ...(toTs < now - intervalMs ? { to: Math.floor(toTs / 1000) } : {}),
-                    });
-
-                    chart.onUpdate(() => {
-                        if (!chart.periods || chart.periods.length === 0) return;
-                        const periods = [...chart.periods];
-                        finish(() => resolve(periods));
-                    });
-
-                    chart.onError((...err: any[]) => finish(() => reject(new Error(err.map(String).join(' ') || 'TradingView error'))));
-                });
-
-                const candles = raw
-                    .map(p => ({
-                        timestamp: p.time * 1000,
-                        open: Number(p.open),
-                        high: Number(p.max),
-                        low: Number(p.min),
-                        close: Number(p.close),
-                        volume: Number(p.volume || 0),
-                    }))
-                    .filter(c => Number.isFinite(c.open) && Number.isFinite(c.close))
-                    .filter(c => !query.earliestTs || c.timestamp >= query.earliestTs)
-                    .sort((a, b) => a.timestamp - b.timestamp);
-
-                if (candles.length === 0) {
-                    throw new Error(`TradingView returned no bars for ${tvSymbol} (${tvTimeframe}) in the allowed window`);
-                }
-
-                this.mirrorCandlesToQuantParquet(symbol, timeframe, candles);
-                const result: CandleResponse = { candles, source: 'tradingview', tvSymbol, timeframe: tvTimeframe };
-                // cache-manager v7 TTL is in milliseconds.
-                await this.cacheManager.set(cacheKey, result, 60_000);
-                return result;
-            } catch (tvError: any) {
+            if (quantRes.candles.length > 0) {
+                let finalCandles = quantRes.candles;
+                let source: CandleResponse['source'] = 'quant';
                 if (mt5InWindow.length > 0) {
-                    const slicedMt5 = mt5InWindow.slice(-range);
-                    this.mirrorCandlesToQuantParquet(symbol, timeframe, slicedMt5);
-                    const partialMt5Result: CandleResponse = {
-                        candles: slicedMt5,
-                        source: 'mt5',
-                        tvSymbol,
-                        timeframe: tvTimeframe,
-                    };
-                    await this.cacheManager.set(cacheKey, partialMt5Result, 60_000);
-                    return partialMt5Result;
+                    const mergedMap = new Map<number, any>();
+                    for (const b of quantRes.candles) mergedMap.set(b.timestamp, b);
+                    for (const b of mt5InWindow) mergedMap.set(b.timestamp, b);
+                    finalCandles = Array.from(mergedMap.values()).sort((a, b) => a.timestamp - b.timestamp);
+                    source = 'mt5';
                 }
-
-                const fallback = await this.fetchPublicHttpFallbackCandles(symbol, tvTimeframe, range, toTs, query.earliestTs);
-                if (fallback.candles.length > 0) {
-                    this.logger.warn(
-                        `TradingView unavailable for ${tvSymbol} (${tvError?.message || tvError}); served ${fallback.candles.length} bars via ${fallback.source} HTTP fallback`,
-                    );
-                    this.mirrorCandlesToQuantParquet(symbol, timeframe, fallback.candles);
-                    const fallbackResult: CandleResponse = {
-                        candles: fallback.candles,
-                        source: fallback.source,
-                        tvSymbol,
-                        timeframe: tvTimeframe,
-                    };
-                    await this.cacheManager.set(cacheKey, fallbackResult, 60_000);
-                    return fallbackResult;
-                }
-
-                throw tvError;
+                const quantResult: CandleResponse = {
+                    candles: finalCandles.slice(-range),
+                    source,
+                    tvSymbol,
+                    timeframe: tvTimeframe,
+                };
+                await this.cacheManager.set(cacheKey, quantResult, 60_000);
+                return quantResult;
             }
+
+            // 3. Partial MT5 cache if Quant Real Parquet had no matching bars
+            if (mt5InWindow.length > 0) {
+                const slicedMt5 = mt5InWindow.slice(-range);
+                const partialMt5Result: CandleResponse = {
+                    candles: slicedMt5,
+                    source: 'mt5',
+                    tvSymbol,
+                    timeframe: tvTimeframe,
+                };
+                await this.cacheManager.set(cacheKey, partialMt5Result, 60_000);
+                return partialMt5Result;
+            }
+
+            // 4. Keyless Binance spot fallback strictly for crypto spot pairs
+            const fallback = await this.fetchCryptoSpotFallbackCandles(symbol, tvTimeframe, range, toTs, query.earliestTs);
+            if (fallback.candles.length > 0) {
+                this.mirrorCandlesToQuantParquet(symbol, timeframe, fallback.candles, 'canonical');
+                const fallbackResult: CandleResponse = {
+                    candles: fallback.candles,
+                    source: fallback.source,
+                    tvSymbol,
+                    timeframe: tvTimeframe,
+                };
+                await this.cacheManager.set(cacheKey, fallbackResult, 60_000);
+                return fallbackResult;
+            }
+
+            throw new ServiceUnavailableException(
+                `Dados históricos do MT5 indisponíveis para ${baseSym} (${tvTimeframe}). Sincronize sua conta MT5 e tente novamente.`,
+            );
         })();
 
         this.inFlightCandles.set(cacheKey, flightPromise);
@@ -683,6 +759,7 @@ export class TradingViewService {
             fromTs?: number;
             toTs?: number;
             earliestTs?: number;
+            brokerScope?: string;
         },
     ): Promise<CandleBatchResponse> {
         const tvSymbol = this.normalizeSymbol(symbol);
@@ -698,16 +775,17 @@ export class TradingViewService {
             ? Math.max(options.fromTs, options.earliestTs || 0)
             : (options.earliestTs || effectiveTo - chunkSize * intervalMs * 4);
 
+        const brokerKey = this.normalizeBrokerScope(options.brokerScope, !options.brokerScope || options.brokerScope === 'canonical');
         const toBucket = Math.floor(effectiveTo / intervalMs) * intervalMs;
-        const batchCacheKey = `tv_batch:${tvSymbol}:${tvTimeframe}:${chunkSize}:${toBucket}:${options.earliestTs || 0}`;
+        const batchCacheKey = `tv_batch:${tvSymbol}:${tvTimeframe}:${chunkSize}:${toBucket}:${options.earliestTs || 0}:${brokerKey}`;
 
         const cachedBatch = await this.cacheManager.get<CandleResponse>(batchCacheKey);
         let candles: any[] = [];
         let fromCache = false;
-        let dataSource: CandleResponse['source'] = 'tradingview';
+        let dataSource: CandleResponse['source'] = 'mt5';
 
-        // 1. Check MT5 Demo / Synced Candle Store first (only when it actually covers near `effectiveTo`)
-        const mt5Bars = await this.getMt5CachedCandles(symbol, timeframe);
+        // 1. Check broker-isolated MT5 Candle Store first (only when it actually covers near `effectiveTo`)
+        const mt5Bars = await this.getMt5CachedCandles(symbol, timeframe, brokerKey);
         const mt5InWindow = mt5Bars.filter(
             (c) => c.timestamp <= effectiveTo && (!options.earliestTs || c.timestamp >= options.earliestTs),
         );
@@ -723,13 +801,14 @@ export class TradingViewService {
         } else if (cachedBatch?.candles?.length) {
             candles = cachedBatch.candles;
             fromCache = true;
-            dataSource = cachedBatch.source || 'tradingview';
+            dataSource = cachedBatch.source || 'mt5';
         } else {
             try {
                 const fetched = await this.getCandles(symbol, timeframe, {
                     range: chunkSize,
                     toTs: effectiveTo,
                     earliestTs: options.earliestTs,
+                    brokerScope: brokerKey,
                 });
                 // Merge any MT5 bars we have with the fetched bars
                 if (mt5InWindow.length > 0) {
@@ -740,7 +819,7 @@ export class TradingViewService {
                     dataSource = 'mt5';
                 } else {
                     candles = fetched.candles;
-                    dataSource = fetched.source || 'tradingview';
+                    dataSource = fetched.source || 'quant';
                 }
                 // Historical batches are immutable once closed; cache for 10 minutes
                 await this.cacheManager.set(batchCacheKey, { ...fetched, candles, source: dataSource }, 600_000);
@@ -760,7 +839,7 @@ export class TradingViewService {
             .sort((a, b) => a.timestamp - b.timestamp);
 
         if (filtered.length >= 20 && (!fromCache || dataSource === 'mt5')) {
-            this.mirrorCandlesToQuantParquet(symbol, timeframe, filtered);
+            this.mirrorCandlesToQuantParquet(symbol, timeframe, filtered, brokerKey);
         }
 
         const earliestLoadedTs = filtered.length > 0 ? filtered[0].timestamp : null;
@@ -793,45 +872,68 @@ export class TradingViewService {
         };
     }
 
-    async getQuote(symbol: string) {
+    async getQuote(symbol: string, brokerScope?: string) {
         const tvSymbol = this.normalizeSymbol(symbol);
-        const cacheKey = `tv_quote:${tvSymbol}`;
+        const brokerKey = this.normalizeBrokerScope(
+            brokerScope,
+            !brokerScope || brokerScope === 'canonical',
+        );
+        const cacheKey = `tv_quote:${tvSymbol}:${brokerKey}`;
         const cached = await this.cacheManager.get(cacheKey);
         if (cached) return cached;
 
-        return new Promise((resolve, reject) => {
-            let settled = false;
-            const client = new TradingView.Client();
-            const session = new client.Session.Quote({
-                fields: 'lp',
-            });
+        for (const tf of ['1m', '5m', '15m', '1h']) {
+            const mt5Bars = await this.getMt5CachedCandles(symbol, tf, brokerKey);
+            if (mt5Bars.length > 0) {
+                const lastBar = mt5Bars[mt5Bars.length - 1];
+                const quote = {
+                    lp: lastBar.close,
+                    open: lastBar.open,
+                    high: lastBar.high,
+                    low: lastBar.low,
+                    volume: lastBar.volume || 0,
+                    timestamp: lastBar.timestamp,
+                    source: 'mt5' as const,
+                };
+                await this.cacheManager.set(cacheKey, quote, 10_000);
+                return quote;
+            }
+        }
 
-            const timer = setTimeout(() => {
-                if (!settled) {
-                    settled = true;
-                    try { client.end(); } catch (_) {}
-                    reject(new Error('Quote timeout'));
-                }
-            }, 5000);
+        const quantRes = await this.fetchQuantRealParquetCandles(symbol, '15m', 5, Date.now());
+        if (quantRes.candles.length > 0) {
+            const lastBar = quantRes.candles[quantRes.candles.length - 1];
+            const quote = {
+                lp: lastBar.close,
+                open: lastBar.open,
+                high: lastBar.high,
+                low: lastBar.low,
+                volume: lastBar.volume || 0,
+                timestamp: lastBar.timestamp,
+                source: 'quant' as const,
+            };
+            await this.cacheManager.set(cacheKey, quote, 10_000);
+            return quote;
+        }
 
-            session.setMarket(tvSymbol);
+        const binanceRes = await this.fetchCryptoSpotFallbackCandles(symbol, '15', 5, Date.now());
+        if (binanceRes.candles.length > 0) {
+            const lastBar = binanceRes.candles[binanceRes.candles.length - 1];
+            const quote = {
+                lp: lastBar.close,
+                open: lastBar.open,
+                high: lastBar.high,
+                low: lastBar.low,
+                volume: lastBar.volume || 0,
+                timestamp: lastBar.timestamp,
+                source: 'binance' as const,
+            };
+            await this.cacheManager.set(cacheKey, quote, 10_000);
+            return quote;
+        }
 
-            session.onQuote((data) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                this.cacheManager.set(cacheKey, data, 10000);
-                try { client.end(); } catch (_) {}
-                resolve(data);
-            });
-
-            session.onError((err) => {
-                if (settled) return;
-                settled = true;
-                clearTimeout(timer);
-                try { client.end(); } catch (_) {}
-                reject(err);
-            });
-        });
+        throw new ServiceUnavailableException(
+            `Cotação em tempo real indisponível no MT5 para ${this.normalizeBaseSymbol(symbol)}.`,
+        );
     }
 }

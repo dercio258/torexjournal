@@ -1,10 +1,11 @@
 /** Shared helpers for translating auth API failures into UI state. */
 
 interface ApiErrorLike {
+    message?: string;
     response?: {
         status?: number;
         headers?: Record<string, string | undefined>;
-        data?: { message?: string; error?: string; errorRef?: string; supportEmail?: string };
+        data?: { message?: string | string[]; error?: string; errorRef?: string; supportEmail?: string };
     };
 }
 
@@ -19,17 +20,70 @@ export const getErrorRef = (err: unknown): string | null => {
     return null;
 };
 
-export const getApiMessage = (err: unknown, fallback: string): string => {
-    const data = (err as ApiErrorLike)?.response?.data;
-    const ref = getErrorRef(err);
-    const rawMsg = data?.message || data?.error || '';
-    if (rawMsg) {
-        if (ref && !rawMsg.includes(ref) && (err as ApiErrorLike)?.response?.status && ((err as ApiErrorLike)?.response?.status ?? 0) >= 500) {
-            return `${rawMsg} (Ref.: ${ref})`;
+const TECHNICAL_UI_PATTERNS: RegExp[] = [
+    /\bstatusCode\b/i,
+    /\bRequest failed with status code\b/i,
+    /\bThrottlerException\b/i,
+    /\bToo Many Requests\b/i,
+    /\bFalha na valida[çc][ãa]o\b/i,
+    /\benvelope seguro\b/i,
+    /\bQueryFailedError\b/i,
+    /\bECONNREFUSED\b/i,
+    /\bETIMEDOUT\b/i,
+    /\bCannot (GET|POST|PUT|PATCH|DELETE)\s+\//i,
+    /^(Bad Request|Unauthorized|Forbidden|Not Found|Internal Server Error|Service Unavailable)$/i,
+];
+
+export const sanitizeClientErrorMessage = (
+    raw: unknown,
+    status?: number,
+    fallback: string = 'Não foi possível concluir o pedido. Tente novamente.',
+    locale: 'pt' | 'en' = 'pt',
+): string => {
+    const text = typeof raw === 'string' ? raw.trim() : '';
+    const isEn = locale === 'en';
+    if (!text) return fallback;
+
+    const looksLikeJson = text.startsWith('{') || text.startsWith('[');
+    const hasTechnicalLeak = looksLikeJson || TECHNICAL_UI_PATTERNS.some((rx) => rx.test(text));
+    if (hasTechnicalLeak) {
+        if (status === 429 || /throttler|too many requests/i.test(text)) {
+            return isEn
+                ? 'Too many attempts. Wait a few moments and try again.'
+                : 'Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.';
         }
-        return rawMsg;
+        if (status === 401 || /^unauthorized$/i.test(text)) {
+            return isEn
+                ? 'Session expired or invalid credentials. Try again.'
+                : 'Sessão expirada ou credenciais inválidas. Tente novamente.';
+        }
+        if (status === 403 || /^forbidden$/i.test(text)) {
+            return isEn
+                ? 'You do not have permission for this action.'
+                : 'Não tem permissão para realizar esta ação.';
+        }
+        return fallback;
     }
-    return ref ? `${fallback} (Ref.: ${ref})` : fallback;
+
+    return text;
+};
+
+export const getApiMessage = (
+    err: unknown,
+    fallback: string,
+    locale: 'pt' | 'en' = 'pt',
+): string => {
+    const resp = (err as ApiErrorLike)?.response;
+    if (!resp) {
+        return fallback;
+    }
+    const status = resp.status;
+    const data = resp.data;
+    const rawCandidate = Array.isArray(data?.message)
+        ? data.message[0]
+        : data?.message || data?.error || '';
+    const cleaned = sanitizeClientErrorMessage(rawCandidate, status, fallback, locale);
+    return cleaned || fallback;
 };
 
 export const isRateLimited = (err: unknown) => (err as ApiErrorLike)?.response?.status === 429;

@@ -108,11 +108,7 @@ export function useDrawingManager({
                 lock: opts.lock,
                 visible: opts.visible,
                 styles: buildOverlayStylesPayload(opts.styleState) as any,
-                onDrawing: (event: any) => {
-                    const ov = event?.overlay;
-                    if (ov && pendingOverlayIdRef.current === ov.id && ov.currentStep !== 1) {
-                        pendingOverlayIdRef.current = null;
-                    }
+                onDrawing: () => {
                     return false;
                 },
                 onDrawEnd: (event: any) => {
@@ -223,14 +219,22 @@ export function useDrawingManager({
             if (replacePending && pendingOverlayIdRef.current) {
                 const candidateId = pendingOverlayIdRef.current;
                 const ov = chart.getOverlayById(candidateId) as any;
-                const isStillUnclicked =
-                    ov && typeof ov.isDrawing === 'function' && ov.isDrawing() && ov.currentStep === 1;
-                if (isStillUnclicked) {
+                const isStillDrawing =
+                    ov && typeof ov.isDrawing === 'function' && ov.isDrawing();
+                if (isStillDrawing) {
                     try {
                         chart.removeOverlay(candidateId);
                     } catch (_) {}
                     drawnOverlayIdsRef.current = drawnOverlayIdsRef.current.filter((id) => id !== candidateId);
+                    delete overlayGeometriesRef.current[candidateId];
                     setDrawnItems((prev) => prev.filter((item) => item.id !== candidateId));
+                    setDrawingStylesById((prev) => {
+                        if (!(candidateId in prev)) return prev;
+                        const next = { ...prev };
+                        delete next[candidateId];
+                        return next;
+                    });
+                    setSelectedDrawingId((prev) => (prev === candidateId ? null : prev));
                 }
                 pendingOverlayIdRef.current = null;
             }
@@ -291,14 +295,22 @@ export function useDrawingManager({
         if (chart && pendingOverlayIdRef.current) {
             const candidateId = pendingOverlayIdRef.current;
             const ov = chart.getOverlayById(candidateId) as any;
-            const isStillUnclicked =
-                ov && typeof ov.isDrawing === 'function' && ov.isDrawing() && ov.currentStep === 1;
-            if (isStillUnclicked) {
+            const isStillDrawing =
+                ov && typeof ov.isDrawing === 'function' && ov.isDrawing();
+            if (isStillDrawing) {
                 try {
                     chart.removeOverlay(candidateId);
                 } catch (_) {}
                 drawnOverlayIdsRef.current = drawnOverlayIdsRef.current.filter((id) => id !== candidateId);
+                delete overlayGeometriesRef.current[candidateId];
                 setDrawnItems((prev) => prev.filter((item) => item.id !== candidateId));
+                setDrawingStylesById((prev) => {
+                    if (!(candidateId in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[candidateId];
+                    return next;
+                });
+                setSelectedDrawingId((prev) => (prev === candidateId ? null : prev));
             }
             pendingOverlayIdRef.current = null;
         }

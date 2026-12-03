@@ -1,8 +1,9 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { X, Sparkles, KeyRound, RefreshCw, Smartphone, ShieldAlert, Clock } from 'lucide-react';
 import api from '../../api';
 import { useLocale } from '../../context/LocaleContext';
+import { getApiMessage } from '../../lib/authErrors';
 import { trackButtonClick } from '../../lib/tracking';
 import {
     FALLBACK_WORKSPACE_PLANS,
@@ -36,6 +37,14 @@ export const PlanModal = ({
     const [isRenewing, setIsRenewing] = useState(false);
     const [showPinPrompt, setShowPinPrompt] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
+    const isMountedRef = useRef(true);
+
+    useEffect(() => {
+        isMountedRef.current = true;
+        return () => {
+            isMountedRef.current = false;
+        };
+    }, []);
 
     useEffect(() => {
         if (type === 'NEAR_EXPIRATION_WARNING') {
@@ -59,42 +68,65 @@ export const PlanModal = ({
         setErrorMessage(null);
         try {
             await api.post('/subscription/renew');
+            if (!isMountedRef.current) return;
             setShowPinPrompt(true);
         } catch (error: any) {
-            console.error("Renewal error", error);
-            setErrorMessage(
-                error.response?.data?.message ||
-                (isEn
-                    ? "Unable to initiate renewal. Check your balance and try again."
-                    : "Erro ao iniciar a renovação. Verifique se possui saldo e tente novamente.")
-            );
+            if (!isMountedRef.current) return;
+            const fallback = isEn
+                ? 'Unable to initiate renewal. Check your balance and try again.'
+                : 'Erro ao iniciar a renovação. Verifique se possui saldo e tente novamente.';
+            setErrorMessage(getApiMessage(error, fallback, locale));
             setIsRenewing(false);
         }
     };
 
-    // Polling logic for fast renewal confirmation
+    // Polling logic for fast renewal confirmation (bounded to ~5 min with unmount cancellation guard)
     useEffect(() => {
-        let interval: any;
-        if (showPinPrompt) {
-            interval = setInterval(async () => {
-                try {
-                    const res = await api.get('/subscription/status');
-                    if (res.data && res.data.hasActive) {
-                        clearInterval(interval);
-                        navigate('/subscription/success', { state: { method: savedPaymentMethod || 'mpesa' } });
-                        if (onClose) onClose();
-                    }
-                } catch (error) {
-                    console.error("Polling error:", error);
+        if (!showPinPrompt) return;
+        let cancelled = false;
+        let attempts = 0;
+        const maxAttempts = 100;
+
+        const interval = window.setInterval(async () => {
+            if (cancelled || !isMountedRef.current) {
+                window.clearInterval(interval);
+                return;
+            }
+            attempts += 1;
+            try {
+                const res = await api.get('/subscription/status');
+                if (cancelled || !isMountedRef.current) return;
+                if (res.data && res.data.hasActive) {
+                    window.clearInterval(interval);
+                    navigate('/subscription/success', { state: { method: savedPaymentMethod || 'mpesa' } });
+                    onClose?.();
+                    return;
                 }
-            }, 3000);
-        }
-        return () => clearInterval(interval);
-    }, [showPinPrompt, navigate, savedPaymentMethod, onClose]);
+            } catch {
+                // Keep polling silently until confirmation or timeout
+            }
+
+            if (attempts >= maxAttempts && !cancelled && isMountedRef.current) {
+                window.clearInterval(interval);
+                setShowPinPrompt(false);
+                setIsRenewing(false);
+                setErrorMessage(
+                    isEn
+                        ? 'Confirmation took longer than expected. Check your phone or proceed to checkout.'
+                        : 'A confirmação demorou mais que o esperado. Verifique o seu telemóvel ou avance para o checkout.',
+                );
+            }
+        }, 3000);
+
+        return () => {
+            cancelled = true;
+            window.clearInterval(interval);
+        };
+    }, [showPinPrompt, navigate, savedPaymentMethod, onClose, isEn]);
 
     const handleAlternativeCheckout = async () => {
-        if (onClose) onClose();
         setIsRenewing(true);
+        setErrorMessage(null);
         try {
             const plansRes = await api.get('/payment/plans').catch(() => ({ data: FALLBACK_WORKSPACE_PLANS }));
             const catalog = normalizeWorkspacePlansCatalog(
@@ -112,11 +144,14 @@ export const PlanModal = ({
                     billingCycle: 'MONTHLY',
                 },
             });
-        } catch (error) {
-            console.error('Failed to redirect to checkout:', error);
+            onClose?.();
+        } catch {
             openWorkspacePlansModal('plan_modal_renewal_fallback', { planTier });
+            onClose?.();
         } finally {
-            setIsRenewing(false);
+            if (isMountedRef.current) {
+                setIsRenewing(false);
+            }
         }
     };
 

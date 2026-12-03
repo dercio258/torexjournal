@@ -232,6 +232,9 @@ const TECHNICAL_LEAK_PATTERNS: RegExp[] = [
     /\b[a-zA-Z0-9_.]+\s+must be (a|an)\s+(uuid|string|number|boolean|object|array|email|integer|ISO 8601)\b/i,
     /\b[a-zA-Z0-9_.]+\s+should not be empty\b/i,
     /\b(Cannot (GET|POST|PUT|PATCH|DELETE)\s+\/)/i,
+    /\b(ThrottlerException|Too Many Requests|Request failed with status code)\b/i,
+    /\bFalha na valida[çc][ãa]o\b/i,
+    /\benvelope seguro\b/i,
 ];
 
 export function containsTechnicalLeak(message: string): boolean {
@@ -337,7 +340,7 @@ export function sanitizePublicErrorResponse(
                 fallbackMsg = `O recurso solicitado não foi encontrado (Ref.: ${errorRef}).`;
                 break;
             case HttpStatus.TOO_MANY_REQUESTS:
-                fallbackMsg = `Muitas tentativas num curto espaço de tempo. Aguarde alguns instantes e tente novamente (Ref.: ${errorRef}).`;
+                fallbackMsg = 'Muitas tentativas seguidas. Aguarde alguns instantes e tente novamente.';
                 break;
             case HttpStatus.CONFLICT:
                 fallbackMsg = `Já existe um registo conflitante para esta operação. Caso precise de ajuda, contacte ${SUPPORT_EMAIL} (Ref.: ${errorRef}).`;

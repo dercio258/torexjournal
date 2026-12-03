@@ -230,7 +230,7 @@ export class Mt5Controller {
     @RequirePlan(PlanTier.BASIC)
     async getCloudTaskStatus(@Param('taskId') taskId: string, @Req() req) {
         const task = this.mt5WorkerService.getTaskById(taskId);
-        if (task && task.options?.userId && task.options.userId !== req.user.id) {
+        if (task && (!task.options?.userId || task.options.userId !== req.user.id)) {
             throw new NotFoundException('Tarefa não encontrada.');
         }
         const cloudStatus = await this.mt5WorkerService.getCloudConnectionStatus(

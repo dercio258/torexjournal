@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { KLineData } from 'klinecharts';
 import { SymbolInfo, Period } from '@klinecharts/pro';
 import { DataSourceMode } from '../../../services/klineDatafeed';
+import { getCurrentUserScope } from '../../../services/offlineDb';
 import { flushPendingSessionSyncQueue } from '../../../services/historicalBatchCache';
 import { useReplaySessionStore, ReplayStateSnapshot } from '../../../store/useReplaySessionStore';
 import { ChartCandleStyleId, ReplayOrder, SessionScreenshotItem } from '../types';
@@ -543,6 +544,13 @@ export function useSessionSyncController({
     useEffect(() => {
         const flushLocal = () => {
             if (isHydratingCanvasRef.current) return;
+            if (
+                typeof localStorage === 'undefined' ||
+                !localStorage.getItem('token') ||
+                getCurrentUserScope() === 'anon'
+            ) {
+                return;
+            }
             if (latestV2SnapshotRef.current) {
                 const freshGeoms = captureCurrentOverlayGeometries();
                 const freshDrawings = packDrawingsV2(

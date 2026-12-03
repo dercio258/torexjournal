@@ -10,6 +10,7 @@ import {
     Max,
     MaxLength,
     Min,
+    ValidateNested,
 } from 'class-validator';
 
 export class RegisterWorkerDto {
@@ -274,4 +275,134 @@ export class SyncWorkerAccountMetricsDto {
     @IsOptional()
     @IsBoolean()
     connected?: boolean;
+}
+
+export class SyncWorkerCandleBatchItemDto {
+    @IsString()
+    @MaxLength(48)
+    symbol: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(16)
+    timeframe?: string;
+
+    @IsArray()
+    @ArrayMaxSize(5000)
+    candles: Array<{
+        timestamp?: number;
+        time?: number;
+        open: number;
+        high: number;
+        low: number;
+        close: number;
+        volume?: number;
+    }>;
+}
+
+export class SyncWorkerCandlesDto {
+    @IsOptional()
+    @Type(() => Number)
+    @IsNumber()
+    accountId?: number;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(32)
+    login?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(120)
+    server?: string;
+
+    @IsOptional()
+    @Type(() => Number)
+    @IsNumber()
+    utcOffsetMinutes?: number;
+
+    @IsOptional()
+    @IsBoolean()
+    timestampsAreServerLocal?: boolean;
+
+    @IsOptional()
+    @IsBoolean()
+    isCanonicalFeed?: boolean;
+
+    @IsArray()
+    @ArrayMaxSize(25)
+    @ValidateNested({ each: true })
+    @Type(() => SyncWorkerCandleBatchItemDto)
+    batches: SyncWorkerCandleBatchItemDto[];
+}
+
+export class SyncWorkerCalendarDto {
+    @IsOptional()
+    @IsString()
+    @MaxLength(32)
+    login?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(120)
+    server?: string;
+
+    @IsArray()
+    @ArrayMaxSize(1000)
+    events: any[];
+}
+
+export class WorkerEventDto {
+    @IsOptional()
+    @IsString()
+    @MaxLength(80)
+    type?: string;
+
+    @IsString()
+    @MaxLength(80)
+    eventType: string;
+
+    @IsString()
+    @MaxLength(120)
+    workerId: string;
+
+    @IsOptional()
+    @Type(() => Number)
+    @IsNumber()
+    accountId?: number;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(32)
+    login?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(120)
+    server?: string;
+
+    @IsString()
+    @MaxLength(24)
+    severity: string;
+
+    @IsString()
+    @MaxLength(2000)
+    message: string;
+
+    @IsOptional()
+    @IsObject()
+    metadata?: Record<string, any>;
+
+    @IsOptional()
+    @IsObject()
+    payload?: Record<string, any>;
+
+    @IsOptional()
+    @IsObject()
+    details?: Record<string, any>;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(64)
+    timestamp?: string;
 }

@@ -83,7 +83,7 @@ export const TwoFactorVerify = () => {
                 resetCode();
             }
         } catch (err) {
-            const message = getApiMessage(err, isEn ? 'Unable to verify code.' : 'Erro ao verificar código');
+            const message = getApiMessage(err, isEn ? 'Unable to verify code.' : 'Erro ao verificar código.', locale);
             setError(message);
             resetCode();
             if (isRateLimited(err)) lockout.start(parseRetryAfter(message, RESEND_COOLDOWN_S));
@@ -125,7 +125,7 @@ export const TwoFactorVerify = () => {
                 setError(res.data.message || (isEn ? 'Failed to resend code.' : 'Erro ao reenviar o código.'));
             }
         } catch (err) {
-            setError(getApiMessage(err, isEn ? 'Failed to request new code.' : 'Erro ao solicitar novo código.'));
+            setError(getApiMessage(err, isEn ? 'Failed to request new code.' : 'Erro ao solicitar novo código.', locale));
             if (isRateLimited(err)) resend.start(RESEND_COOLDOWN_S);
         } finally {
             setIsLoading(false);

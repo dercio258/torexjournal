@@ -373,6 +373,9 @@ export async function loadEncryptedSessionFromIDB(
     }
 
     const scope = getCurrentUserScope() || 'anon';
+    if (!scope || scope === 'anon') {
+        return { data: null, digestHex: '', updatedAt: null };
+    }
     const scopedKey = getScopedVaultSessionKey(sessionId);
 
     const getRecord = (lookupKey: string) =>
@@ -387,12 +390,8 @@ export async function loadEncryptedSessionFromIDB(
             }
         });
 
-    let activeKey = scopedKey;
-    let record = await getRecord(scopedKey);
-    if (!record && scope === 'anon') {
-        record = await getRecord(sessionId);
-        activeKey = sessionId;
-    }
+    const activeKey = scopedKey;
+    const record = await getRecord(scopedKey);
 
     const key = await deriveSessionCryptoKey(activeKey);
     if (!key || !record || !record.ciphertextBase64 || !record.ivBase64) {
@@ -581,11 +580,11 @@ export async function flushPendingSessionSyncQueue(): Promise<number> {
             });
 
             for (const item of queued) {
-                if (
-                    item.ownerUserId &&
-                    item.ownerUserId !== 'anon' &&
-                    item.ownerUserId !== currentScope
-                ) {
+                if (!item.ownerUserId || item.ownerUserId === 'anon') {
+                    await removePendingSessionSync(item.sessionId);
+                    continue;
+                }
+                if (item.ownerUserId !== currentScope) {
                     continue;
                 }
                 const cleanAccountId =
@@ -938,6 +937,13 @@ export async function fetchSessionFromBackendRedisPostgres(
  */
 export function flushSessionBeforeUnload(payload: SessionVaultData, accountId?: string): void {
     if (!payload.sessionId) return;
+    if (
+        typeof localStorage === 'undefined' ||
+        !localStorage.getItem('token') ||
+        getCurrentUserScope() === 'anon'
+    ) {
+        return;
+    }
 
     const v2Payload: SessionVaultData = {
         ...payload,
@@ -1044,6 +1050,14 @@ export function normalizeSymbolKey(symbol: string): string {
     return (symbol || 'XAUUSD').replace(/^.*:/, '').replace(/[^A-Za-z0-9]/g, '').toUpperCase() || 'XAUUSD';
 }
 
+export function buildScopedSymbolKey(symbol: string, broker?: string): string {
+    const base = normalizeSymbolKey(symbol);
+    const cleanBroker = String(broker || '').trim();
+    if (!cleanBroker || cleanBroker.toLowerCase() === 'canonical') return base;
+    const slug = cleanBroker.replace(/[^a-zA-Z0-9_-]/g, '_').toLowerCase();
+    return slug ? `${slug}::${base}` : base;
+}
+
 export function normalizeTimeframeKey(tf: string): string {
     const clean = (tf || '15m').trim();
     const map: Record<string, string> = {
@@ -1096,7 +1110,8 @@ export async function saveCandleBatchToIDB(
     symbol: string,
     timeframe: string,
     candles: KLineData[],
-    source: string = 'TradingView'
+    source: string = 'MT5',
+    broker?: string,
 ): Promise<void> {
     if (!candles || candles.length === 0) return;
     // Never persist synthetic/simulated demo candles into the historical market cache
@@ -1106,7 +1121,7 @@ export async function saveCandleBatchToIDB(
     const db = await openBatchDatabase();
     if (!db) return;
 
-    const sym = normalizeSymbolKey(symbol);
+    const sym = buildScopedSymbolKey(symbol, broker);
     const tf = normalizeTimeframeKey(timeframe);
     const sorted = [...validated].sort((a, b) => a.timestamp - b.timestamp);
     const earliestTs = sorted[0].timestamp;
@@ -1147,7 +1162,8 @@ export async function saveCandleBatchToIDB(
 
 export async function getMergedCandlesFromIDB(
     symbol: string,
-    timeframe: string
+    timeframe: string,
+    broker?: string,
 ): Promise<{
     candles: KLineData[];
     batchCount: number;
@@ -1160,14 +1176,14 @@ export async function getMergedCandlesFromIDB(
         !navigator.onLine &&
         !canUseReplayOfflineMode(getStoredUserPlanTier())
     ) {
-        return { candles: [], batchCount: 0, earliestTs: null, latestTs: null, source: 'TradingView' };
+        return { candles: [], batchCount: 0, earliestTs: null, latestTs: null, source: 'MT5' };
     }
     const db = await openBatchDatabase();
     if (!db) {
-        return { candles: [], batchCount: 0, earliestTs: null, latestTs: null, source: 'TradingView' };
+        return { candles: [], batchCount: 0, earliestTs: null, latestTs: null, source: 'MT5' };
     }
 
-    const sym = normalizeSymbolKey(symbol);
+    const sym = buildScopedSymbolKey(symbol, broker);
     const tf = normalizeTimeframeKey(timeframe);
     const candidateSeriesKeys = Array.from(
         new Set([`${sym}:${tf}`, `${sym}:${tf.toLowerCase()}`, `${sym}:${(timeframe || '').trim()}`])
@@ -1184,11 +1200,11 @@ export async function getMergedCandlesFromIDB(
             const finalize = () => {
                 const realBatches = collected.filter((b) => !/demo|simulad/i.test(b?.source || ''));
                 if (realBatches.length === 0) {
-                    resolve({ candles: [], batchCount: 0, earliestTs: null, latestTs: null, source: 'TradingView' });
+                    resolve({ candles: [], batchCount: 0, earliestTs: null, latestTs: null, source: 'MT5' });
                     return;
                 }
                 let merged: KLineData[] = [];
-                let source = 'TradingView';
+                let source = 'MT5';
                 for (const b of realBatches) {
                     merged = mergeAndDeduplicateCandles(merged, b.candles || []);
                     if (b.source) source = b.source;
@@ -1246,6 +1262,7 @@ export async function fetchSingleCandleBatch(params: {
     cursorTo?: number;
     fromTs?: number;
     toTs?: number;
+    broker?: string;
 }): Promise<{
     candles: KLineData[];
     nextCursorTo: number | null;
@@ -1263,6 +1280,7 @@ export async function fetchSingleCandleBatch(params: {
             cursorTo: params.cursorTo,
             from: params.fromTs,
             to: params.toTs,
+            ...(params.broker ? { broker: params.broker } : {}),
         },
     });
 
@@ -1274,7 +1292,7 @@ export async function fetchSingleCandleBatch(params: {
         .sort((a: KLineData, b: KLineData) => a.timestamp - b.timestamp);
 
     if (candles.length > 0) {
-        await saveCandleBatchToIDB(params.symbol, params.timeframe, candles, 'TradingView');
+        await saveCandleBatchToIDB(params.symbol, params.timeframe, candles, 'MT5', params.broker);
     }
 
     return {
@@ -1731,13 +1749,63 @@ export interface SharedMt5DemoFeedConfig {
 
 const SHARED_MT5_DEMO_STORAGE_KEY = 'torex_shared_mt5_demo_feed_v1';
 
+function getScopedMt5DemoStorageKey(): string | null {
+    const scope = getCurrentUserScope();
+    if (!scope || scope === 'anon') return null;
+    return `${SHARED_MT5_DEMO_STORAGE_KEY}:${scope}`;
+}
+
+export async function wipeHistoricalBatchCacheAndVault(): Promise<void> {
+    sessionKeyCache.clear();
+    lastSyncedSignatureBySession.clear();
+    try {
+        if (typeof localStorage !== 'undefined') {
+            localStorage.removeItem(DEVICE_VAULT_SEED_KEY);
+            const toRemove: string[] = [];
+            for (let i = 0; i < localStorage.length; i++) {
+                const k = localStorage.key(i);
+                if (k && (k === SHARED_MT5_DEMO_STORAGE_KEY || k.startsWith(`${SHARED_MT5_DEMO_STORAGE_KEY}:`))) {
+                    toRemove.push(k);
+                }
+            }
+            for (const k of toRemove) localStorage.removeItem(k);
+        }
+    } catch (_) {}
+
+    try {
+        if (dbPromise) {
+            const db = await dbPromise.catch(() => null);
+            db?.close();
+            dbPromise = null;
+        }
+        if (typeof window !== 'undefined' && 'indexedDB' in window) {
+            await new Promise<void>((resolve) => {
+                try {
+                    const req = window.indexedDB.deleteDatabase(DB_NAME);
+                    req.onsuccess = () => resolve();
+                    req.onerror = () => resolve();
+                    req.onblocked = () => resolve();
+                } catch (_) {
+                    resolve();
+                }
+            });
+        }
+    } catch (_) {}
+}
+
 export function loadSharedMt5DemoConfig(): SharedMt5DemoFeedConfig {
     try {
-        const raw = localStorage.getItem(SHARED_MT5_DEMO_STORAGE_KEY);
-        if (raw) {
-            const parsed = JSON.parse(raw);
-            if (parsed && typeof parsed === 'object' && parsed.login) {
-                return parsed;
+        const scopedKey = getScopedMt5DemoStorageKey();
+        if (localStorage.getItem(SHARED_MT5_DEMO_STORAGE_KEY) !== null) {
+            localStorage.removeItem(SHARED_MT5_DEMO_STORAGE_KEY);
+        }
+        if (scopedKey) {
+            const raw = localStorage.getItem(scopedKey);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                if (parsed && typeof parsed === 'object' && parsed.login) {
+                    return parsed;
+                }
             }
         }
     } catch (_) {}
@@ -1761,7 +1829,10 @@ export function saveSharedMt5DemoConfig(config: Partial<SharedMt5DemoFeedConfig>
         updatedAt: new Date().toISOString(),
     };
     try {
-        localStorage.setItem(SHARED_MT5_DEMO_STORAGE_KEY, JSON.stringify(next));
+        const scopedKey = getScopedMt5DemoStorageKey();
+        if (scopedKey) {
+            localStorage.setItem(scopedKey, JSON.stringify(next));
+        }
     } catch (_) {}
     return next;
 }

@@ -160,6 +160,9 @@ interface TopToolbarLayerProps {
     sessionName?: string;
     strategyName?: string;
     sessionPairs?: string[];
+    availableBrokers?: string[];
+    selectedBroker?: string;
+    onSelectBroker?: (broker: string) => void;
     onBackToHub?: () => void;
     batchProgress?: BatchLoadProgress;
     onLoadEarlierBatch?: () => void;
@@ -206,6 +209,9 @@ export const TopToolbarLayer: React.FC<TopToolbarLayerProps> = memo(({
     isFullscreen = false,
     onToggleFullscreen,
     sessionPairs,
+    availableBrokers = [],
+    selectedBroker = 'canonical',
+    onSelectBroker,
     onBackToHub,
     sessionTrades = [],
     activeJumpTradeId,
@@ -338,6 +344,23 @@ export const TopToolbarLayer: React.FC<TopToolbarLayerProps> = memo(({
                             </div>
                         )}
                     </div>
+
+                    {availableBrokers.length > 1 && onSelectBroker && (
+                        <select
+                            value={selectedBroker}
+                            onChange={(e) => onSelectBroker(e.target.value)}
+                            title={isEn ? 'Select MT5 Broker Feed' : 'Selecionar Corretora / Feed MT5'}
+                            className="max-w-[140px] px-2 py-1 rounded-lg border border-line bg-surface-2 hover:bg-surface-3 text-[11px] font-semibold text-fg cursor-pointer focus:outline-none focus:border-accent"
+                        >
+                            {availableBrokers.map((b) => (
+                                <option key={b} value={b}>
+                                    {b === 'canonical'
+                                        ? 'MT5 Feed'
+                                        : b.replace(/^broker:/i, '').replace(/_/g, '-')}
+                                </option>
+                            ))}
+                        </select>
+                    )}
 
                     {sessionTrades.length > 0 && onJumpToSessionTrade && (
                         <div className="relative">

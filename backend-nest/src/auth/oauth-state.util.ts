@@ -71,9 +71,9 @@ export function verifyOAuthState(
     }
 
     const cookieState = extractCookieValue(cookieHeader, OAUTH_STATE_COOKIE_NAME);
-    if (cookieState !== undefined) {
-        return timingSafeEqualStr(cookieState, state.trim());
+    if (!cookieState) {
+        return false;
     }
 
-    return true;
+    return timingSafeEqualStr(cookieState, state.trim());
 }

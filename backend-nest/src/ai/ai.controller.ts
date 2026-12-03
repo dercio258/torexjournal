@@ -11,9 +11,11 @@ import {
     Patch,
     NotFoundException,
     BadRequestException,
+    ForbiddenException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
+import { Throttle } from '@nestjs/throttler';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PlanGuard, RequirePlan } from '../payment/plan.guard';
 import { PlanTier } from '../payment/plan-permission.service';
@@ -131,10 +133,10 @@ export class AiController {
         return this.aiService.getInsightsByAccount(account.id);
     }
 
+    @Throttle({ default: { limit: 10, ttl: 60000 } })
     @Post('generate')
     async forceGenerate(@Req() req: any, @Body() data: ForceGenerateInsightsDto) {
         const userId = req.user.id || req.user.userId;
-        await this.aiCreditsService.assertCanInteract(userId);
 
         const resolvedId = this.resolveAccountId(req, data?.accountId);
         const account = resolvedId
@@ -142,20 +144,43 @@ export class AiController {
             : await this.accountRepo.findOne({ where: { userId } });
         if (!account) throw new NotFoundException('Account not found');
 
-        const insight = await this.aiService.generateInsights(account.id, userId, data.metrics);
-        if (insight) {
-            const replyText = [
-                insight.headline || '',
-                ...(insight.insights || []),
-                ...(insight.actions || []),
-            ].join(' ');
-            const { cost } = this.aiCreditsService.calculateInteractionCost({
-                question: JSON.stringify(data?.metrics || {}),
-                reply: replyText,
+        const reservation = await this.aiCreditsService.reserveCredits(userId, 8);
+        if (!reservation.reserved) {
+            throw new ForbiddenException({
+                statusCode: 403,
+                code:
+                    reservation.credits.dailyLimit <= 0
+                        ? 'NO_ACTIVE_PLAN_FOR_AI'
+                        : 'INSUFFICIENT_AI_CREDITS',
+                message:
+                    'Você não possui créditos AI disponíveis. Convide amigos ou faça upgrade do seu plano para continuar.',
+                credits: reservation.credits,
             });
-            await this.aiCreditsService.consumeCredits(userId, cost);
         }
-        return insight;
+
+        try {
+            const insight = await this.aiService.generateInsights(account.id, userId, data.metrics);
+            if (insight) {
+                const replyText = [
+                    insight.headline || '',
+                    ...(insight.insights || []),
+                    ...(insight.actions || []),
+                ].join(' ');
+                const { cost } = this.aiCreditsService.calculateInteractionCost({
+                    question: JSON.stringify(data?.metrics || {}),
+                    reply: replyText,
+                });
+                await this.aiCreditsService.settleReservedCredits(userId, reservation.reservedAmount, cost);
+            } else {
+                await this.aiCreditsService.settleReservedCredits(userId, reservation.reservedAmount, 0);
+            }
+            return insight;
+        } catch (err) {
+            await this.aiCreditsService
+                .settleReservedCredits(userId, reservation.reservedAmount, 0)
+                .catch(() => {});
+            throw err;
+        }
     }
 
     // ------------------------------------------------------------------------
@@ -228,6 +253,7 @@ export class AiController {
         );
     }
 
+    @Throttle({ default: { limit: 20, ttl: 60000 } })
     @Post('chat/message')
     async sendChatMessage(
         @Req() req: any,

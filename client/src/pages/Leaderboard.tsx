@@ -189,18 +189,14 @@ export function Leaderboard() {
     const tradersList = useMemo(() => {
         const raw = Array.isArray(serverTraders) ? serverTraders : [];
         return raw.map((t: any) => {
-            const isUser = Boolean(
-                (user?.id && t.userId === user.id) ||
-                (user?.username && t.username?.toLowerCase() === user.username.toLowerCase()) ||
-                t.isCurrentUser
-            );
+            const isUser = Boolean(t.isCurrentUser || (user?.id && t.userId === user.id));
 
             return {
                 ...t,
                 isCurrentUser: isUser,
                 name: t.name || (isUser && user?.name) || t.username || 'Trader',
                 username: t.username || (isUser && user?.username) || 'trader',
-                avatarUrl: t.avatarUrl || (isUser && user?.avatarUrl) || null,
+                avatarUrl: isUser ? (t.avatarUrl || user?.avatarUrl || null) : null,
             };
         });
     }, [serverTraders, user]);
@@ -236,10 +232,14 @@ export function Leaderboard() {
     }, [myRankData, tradersList, user]);
 
     const filteredTraders = useMemo(() => {
+        const q = searchQuery.trim().toLowerCase();
         return tradersList.filter((trader: any) => {
             const matchesSearch =
-                trader.name.toLowerCase().includes(searchQuery.toLowerCase()) ||
-                trader.username.toLowerCase().includes(searchQuery.toLowerCase());
+                !q ||
+                trader.name.toLowerCase().includes(q) ||
+                trader.username.toLowerCase().includes(q) ||
+                `#${trader.rank}`.includes(q) ||
+                String(trader.rank) === q;
             const matchesTier = selectedTier === 'ALL' || trader.tier === selectedTier;
             return matchesSearch && matchesTier;
         });
@@ -272,6 +272,12 @@ export function Leaderboard() {
                     <span className="text-accent-fg font-mono text-[11px] font-semibold">
                         {isEn ? 'Live Accounts Only' : 'Contas Reais Apenas'}
                     </span>
+                    <span className="text-fg-subtle hidden sm:inline">·</span>
+                    <span className="text-[11px] text-fg-subtle hidden sm:inline">
+                        {isEn
+                            ? 'Other traders are masked for privacy'
+                            : 'Nomes de outros traders mascarados por privacidade'}
+                    </span>
                 </div>
 
                 <div className="relative w-full md:w-72">
@@ -280,7 +286,7 @@ export function Leaderboard() {
                         type="text"
                         value={searchQuery}
                         onChange={(e) => setSearchQuery(e.target.value)}
-                        placeholder={isEn ? 'Search by @username or name...' : 'Buscar por @username ou nome...'}
+                        placeholder={isEn ? 'Search by #rank or masked handle...' : 'Buscar por #rank ou apelido mascarado...'}
                         className="w-full h-8 bg-surface border border-line rounded-lg pl-8 pr-8 text-xs text-fg placeholder:text-fg-subtle focus:outline-none focus:border-accent/50 transition-colors"
                     />
                     {searchQuery && (
@@ -366,7 +372,7 @@ export function Leaderboard() {
                                 {currentUser.rank === 999 ? '—' : `#${currentUser.rank}`}
                             </span>
                             <span className="text-xs text-fg-subtle font-mono tabular-nums">
-                                {isEn ? 'of' : 'de'} {tradersList.length}
+                                {isEn ? 'of' : 'de'} {myRankData?.totalRankedTraders || tradersList.length}
                             </span>
                         </div>
 
@@ -592,6 +598,11 @@ export function Leaderboard() {
                                                     <div className="flex flex-col">
                                                         <div className="flex items-center gap-1.5">
                                                             <span className="font-semibold text-fg text-xs">{trader.name}</span>
+                                                            {trader.isCurrentUser && (
+                                                                <span className="px-1.5 py-0.5 rounded bg-accent/15 border border-accent/30 text-accent-fg text-[9px] font-bold uppercase tracking-wider">
+                                                                    {isEn ? 'You' : 'Você'}
+                                                                </span>
+                                                            )}
                                                             {trader.badges?.includes('Atirador de Elite') && (
                                                                 <span title={isEn ? 'Sharpshooter' : 'Atirador de Elite'} className="inline-flex items-center">
                                                                     <Target className="w-3 h-3 text-warning" />

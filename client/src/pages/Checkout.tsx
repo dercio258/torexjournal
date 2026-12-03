@@ -12,6 +12,7 @@ import {
     XCircle,
 } from 'lucide-react';
 import api from '../api';
+import { getApiMessage } from '../lib/authErrors';
 import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
 import { motion, AnimatePresence } from 'framer-motion';
@@ -786,10 +787,13 @@ export const Checkout = () => {
             } catch (err: any) {
                 if (manual) {
                     setCryptoError(
-                        err?.response?.data?.message ||
-                            (isEn
+                        getApiMessage(
+                            err,
+                            isEn
                                 ? 'Could not check status right now.'
-                                : 'Não foi possível verificar o status agora.'),
+                                : 'Não foi possível verificar o status agora.',
+                            locale,
+                        ),
                     );
                     return { settled: false, nextPollAfterMs: null };
                 }
@@ -872,10 +876,13 @@ export const Checkout = () => {
             } catch (err: any) {
                 if (manual) {
                     setPixError(
-                        err?.response?.data?.message ||
-                            (isEn
+                        getApiMessage(
+                            err,
+                            isEn
                                 ? 'Could not check status right now.'
-                                : 'Não foi possível verificar o status agora.'),
+                                : 'Não foi possível verificar o status agora.',
+                            locale,
+                        ),
                     );
                     return { settled: false, nextPollAfterMs: null };
                 }
@@ -1032,12 +1039,13 @@ export const Checkout = () => {
             setMobilePendingRef(res.data?.reference || null);
             setMobilePopupState('pending');
         } catch (error: any) {
-            const msg =
-                error?.response?.data?.message ||
-                (isEn
+            const text = getApiMessage(
+                error,
+                isEn
                     ? 'Failed to initiate payment. Please check the number and try again.'
-                    : 'Erro ao iniciar pagamento. Verifique o número e tente novamente.');
-            const text = Array.isArray(msg) ? msg.join(' ') : String(msg);
+                    : 'Erro ao iniciar pagamento. Verifique o número e tente novamente.',
+                locale,
+            );
             setMobilePopupState('failed');
             setMobilePopupMessage(text);
         } finally {
@@ -1081,10 +1089,13 @@ export const Checkout = () => {
                     : 'Não foi possível abrir a página de pagamento seguro agora.',
             );
         } catch (error: any) {
-            const msg =
-                error?.response?.data?.message ||
-                (isEn ? 'Failed to initiate card payment.' : 'Erro ao iniciar pagamento com cartão.');
-            setMethodError(Array.isArray(msg) ? msg.join(' ') : String(msg));
+            setMethodError(
+                getApiMessage(
+                    error,
+                    isEn ? 'Failed to initiate card payment.' : 'Erro ao iniciar pagamento com cartão.',
+                    locale,
+                ),
+            );
         } finally {
             setProcessing(false);
         }
@@ -1115,8 +1126,13 @@ export const Checkout = () => {
             }
             setMethodError('Unable to open secure payment page right now.');
         } catch (error: any) {
-            const msg = error?.response?.data?.message || 'Failed to initiate PayFast payment.';
-            setMethodError(Array.isArray(msg) ? msg.join(' ') : String(msg));
+            setMethodError(
+                getApiMessage(
+                    error,
+                    isEn ? 'Failed to initiate PayFast payment.' : 'Erro ao iniciar pagamento via PayFast.',
+                    locale,
+                ),
+            );
         } finally {
             setProcessing(false);
         }
@@ -1162,12 +1178,15 @@ export const Checkout = () => {
                 saveStoredSelection(user?.id, res.data.plan || plan, billingCycle);
             }
         } catch (error: any) {
-            const msg =
-                error?.response?.data?.message ||
-                (isEn
-                    ? 'Unable to generate crypto wallet right now.'
-                    : 'Não foi possível gerar a carteira cripto agora.');
-            setCryptoError(Array.isArray(msg) ? msg.join(' ') : String(msg));
+            setCryptoError(
+                getApiMessage(
+                    error,
+                    isEn
+                        ? 'Unable to generate crypto wallet right now.'
+                        : 'Não foi possível gerar a carteira cripto agora.',
+                    locale,
+                ),
+            );
         } finally {
             setProcessing(false);
         }
@@ -1189,7 +1208,13 @@ export const Checkout = () => {
             setAutoCopiedBanner(false);
             saveStoredCryptoSession(user?.id, null);
         } catch (error: any) {
-            setCryptoError(String(error?.response?.data?.message || 'Erro ao trocar moeda.'));
+            setCryptoError(
+                getApiMessage(
+                    error,
+                    isEn ? 'Could not change currency.' : 'Erro ao trocar moeda.',
+                    locale,
+                ),
+            );
         } finally {
             setCancellingCrypto(false);
         }
@@ -1228,12 +1253,15 @@ export const Checkout = () => {
                 saveStoredSelection(user?.id, res.data.plan || plan, billingCycle);
             }
         } catch (error: any) {
-            const msg =
-                error?.response?.data?.message ||
-                (isEn
-                    ? 'Unable to generate PIX QR Code right now.'
-                    : 'Não foi possível gerar o QR Code PIX agora.');
-            setPixError(Array.isArray(msg) ? msg.join(' ') : String(msg));
+            setPixError(
+                getApiMessage(
+                    error,
+                    isEn
+                        ? 'Unable to generate PIX QR Code right now.'
+                        : 'Não foi possível gerar o QR Code PIX agora.',
+                    locale,
+                ),
+            );
         } finally {
             setProcessing(false);
         }
@@ -1254,7 +1282,13 @@ export const Checkout = () => {
             setActivePixPayment(null);
             saveStoredPixSession(user?.id, null);
         } catch (error: any) {
-            setPixError(String(error?.response?.data?.message || 'Erro ao cancelar cobrança.'));
+            setPixError(
+                getApiMessage(
+                    error,
+                    isEn ? 'Could not cancel charge.' : 'Erro ao cancelar cobrança.',
+                    locale,
+                ),
+            );
         } finally {
             setCancellingPix(false);
         }

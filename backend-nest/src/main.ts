@@ -29,6 +29,8 @@ import {
 } from './common/security/payload-envelope.util';
 import { isCookieAuthenticatedMutation } from './common/security/cookie-security.util';
 import { RedisSecurityService } from './common/security/redis-security.service';
+import { verifyPrivateUploadAccess } from './common/security/private-uploads-guard.util';
+import { JwtService } from '@nestjs/jwt';
 import { randomUUID } from 'crypto';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
@@ -160,29 +162,48 @@ async function bootstrap() {
 
     const tsHeader = req.headers?.['x-torex-timestamp'];
     const nonceHeader = req.headers?.['x-torex-nonce'];
-    if (typeof tsHeader === 'string' && tsHeader.trim()) {
-      const parsedTs = Number(tsHeader.trim());
-      const tsMs = parsedTs < 1e12 ? parsedTs * 1000 : parsedTs;
-      if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > 3 * 60 * 1000) {
-        reply.code(401).send({
-          statusCode: 401,
-          error: 'Unauthorized',
-          message: 'A solicitação expirou. Atualize a página e tente novamente.',
-        });
-        return reply;
-      }
+    if (typeof tsHeader !== 'string' || !tsHeader.trim()) {
+      reply.header('X-Torex-Clock-Skew', '1');
+      reply.code(401).send({
+        statusCode: 401,
+        error: 'Unauthorized',
+        code: 'CLOCK_SKEW',
+        serverTime: Date.now(),
+        message: 'Sincronizando horário da sessão. Tente novamente.',
+      });
+      return reply;
     }
-    if (typeof nonceHeader === 'string' && nonceHeader.trim()) {
-      const nonceKey = `req_env_nonce:${nonceHeader.trim().slice(0, 64)}`;
-      const fresh = await redisSecurity.setIfAbsent(nonceKey, '1', 4 * 60 * 1000);
-      if (!fresh) {
-        reply.code(401).send({
-          statusCode: 401,
-          error: 'Unauthorized',
-          message: 'Solicitação duplicada rejeitada por segurança.',
-        });
-        return reply;
-      }
+    const parsedTs = Number(tsHeader.trim());
+    const tsMs = parsedTs < 1e12 ? parsedTs * 1000 : parsedTs;
+    if (!Number.isFinite(tsMs) || Math.abs(Date.now() - tsMs) > 3 * 60 * 1000) {
+      reply.header('X-Torex-Clock-Skew', '1');
+      reply.code(401).send({
+        statusCode: 401,
+        error: 'Unauthorized',
+        code: 'CLOCK_SKEW',
+        serverTime: Date.now(),
+        message: 'Sincronizando horário da sessão. Tente novamente.',
+      });
+      return reply;
+    }
+    if (typeof nonceHeader !== 'string' || !nonceHeader.trim()) {
+      reply.header('X-Torex-Kem-Invalid', '1');
+      reply.code(400).send({
+        statusCode: 400,
+        error: 'Bad Request',
+        message: 'Sessão de segurança atualizada. Tente novamente.',
+      });
+      return reply;
+    }
+    const nonceKey = `req_env_nonce:${nonceHeader.trim().slice(0, 64)}`;
+    const fresh = await redisSecurity.setIfAbsent(nonceKey, '1', 4 * 60 * 1000);
+    if (!fresh) {
+      reply.code(401).send({
+        statusCode: 401,
+        error: 'Unauthorized',
+        message: 'Solicitação duplicada. Tente novamente.',
+      });
+      return reply;
     }
 
     const decrypted = decryptRequestEnvelopeFromClient(req.body);
@@ -191,7 +212,7 @@ async function bootstrap() {
       reply.code(400).send({
         statusCode: 400,
         error: 'Bad Request',
-        message: 'Não foi possível validar o envelope seguro da solicitação. Recarregue a página e tente novamente.',
+        message: 'Sessão de segurança atualizada. Tente novamente.',
       });
       return reply;
     }
@@ -310,11 +331,33 @@ async function bootstrap() {
     },
   });
 
-  // Register uploads static serving with nosniff + sandbox CSP headers
+  // Register uploads static serving with strict private-directory auth + nosniff + sandbox CSP headers
   const uploadsDir = join(process.cwd(), 'uploads');
   if (!fs.existsSync(uploadsDir)) {
     fs.mkdirSync(uploadsDir, { recursive: true });
   }
+  const uploadAuthConfigService = app.get(ConfigService, { strict: false });
+  const uploadAuthJwtService = app.get(JwtService, { strict: false });
+  fastifyInstance.addHook('onRequest', async (req: any, reply: any) => {
+    const cleanUrl = String(req?.url || '').split('?')[0];
+    if (!cleanUrl.startsWith('/uploads')) return;
+
+    const authResult = await verifyPrivateUploadAccess(req, {
+      jwtService: uploadAuthJwtService,
+      configService: uploadAuthConfigService,
+      redisSecurity,
+    });
+    if (!authResult.allowed) {
+      reply.code(authResult.status || 403).send({
+        message: authResult.message || 'Acesso negado.',
+      });
+      return reply;
+    }
+    if (authResult.isPrivate) {
+      reply.header('Cache-Control', 'private, no-store');
+      reply.header('Pragma', 'no-cache');
+    }
+  });
   await app.register(fastifyStatic, {
     root: uploadsDir,
     prefix: '/uploads/',
@@ -392,7 +435,7 @@ async function bootstrap() {
     allowedHeaders:
       'Content-Type, Accept, Authorization, App-Token, X-App-Token, X-Account-Id, X-Correlation-Id, X-Request-Id, X-Worker-Id, X-Worker-Key, X-Worker-Timestamp, X-Worker-Nonce, X-Worker-Signature, X-Idempotency-Key, X-Client-Updated-At, X-Sync-Replay, X-Torex-Kem, X-Torex-Timestamp, X-Torex-Nonce',
     exposedHeaders:
-      'X-Correlation-Id, X-Idempotency-Replayed, X-Torex-Enc, X-Torex-Kem-Invalid, X-Error-Ref, X-Torex-Signature, X-Torex-Signature-Kid, X-Torex-Content-Hash',
+      'X-Correlation-Id, X-Idempotency-Replayed, X-Torex-Enc, X-Torex-Kem-Invalid, X-Torex-Clock-Skew, X-Error-Ref, X-Torex-Signature, X-Torex-Signature-Kid, X-Torex-Content-Hash',
   });
 
   // Connect RabbitMQ Microservice (Optional)

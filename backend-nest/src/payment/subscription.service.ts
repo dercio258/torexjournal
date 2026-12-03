@@ -841,8 +841,12 @@ export class SubscriptionService implements OnModuleInit {
         if (
             s === 'payment.refunded' ||
             s === 'payment.chargeback' ||
+            s === 'payment.reversed' ||
             s === 'refunded' ||
-            s === 'chargeback'
+            s === 'chargeback' ||
+            s === 'reversed' ||
+            s === 'disputed' ||
+            s === 'partially_refunded'
         ) {
             return 'refunded';
         }
@@ -1815,9 +1819,9 @@ export class SubscriptionService implements OnModuleInit {
 
     async syncCryptoPaymentSession(
         session: CryptoPaymentSession,
-        options: { forceRemote?: boolean } = {},
+        options: { forceRemote?: boolean; allowRefundCheck?: boolean } = {},
     ): Promise<{ session: CryptoPaymentSession; subscriptionStatus: SubscriptionStatus | null }> {
-        const flightKey = `${session.paymentReference}:${options.forceRemote ? 'force' : 'passive'}`;
+        const flightKey = `${session.paymentReference}:${options.forceRemote ? 'force' : 'passive'}${options.allowRefundCheck ? ':refund' : ''}`;
         const existingFlight = this.inFlightCryptoSyncs.get(flightKey);
         if (existingFlight) {
             return existingFlight;
@@ -1832,7 +1836,7 @@ export class SubscriptionService implements OnModuleInit {
 
     private async executeSyncCryptoPaymentSession(
         session: CryptoPaymentSession,
-        options: { forceRemote?: boolean } = {},
+        options: { forceRemote?: boolean; allowRefundCheck?: boolean } = {},
     ): Promise<{ session: CryptoPaymentSession; subscriptionStatus: SubscriptionStatus | null }> {
         const sub = await this.subscriptionRepo.findOne({
             where: { id: session.subscriptionId },
@@ -1840,6 +1844,7 @@ export class SubscriptionService implements OnModuleInit {
         });
 
         if (
+            !options.allowRefundCheck &&
             sub &&
             (sub.status === SubscriptionStatus.ACTIVE || sub.status === SubscriptionStatus.APPROVED)
         ) {
@@ -1857,12 +1862,14 @@ export class SubscriptionService implements OnModuleInit {
             return { session, subscriptionStatus: sub?.status || SubscriptionStatus.CANCELLED };
         }
 
-        const shouldQueryRemote = await this.shouldSyncRemoteWithThrottle(
-            `np_status_sync:${session.providerPaymentId}`,
-            8000,
-            Boolean(options.forceRemote),
-            `np_force_cd:${session.providerPaymentId}`,
-        );
+        const shouldQueryRemote =
+            Boolean(options.allowRefundCheck) ||
+            (await this.shouldSyncRemoteWithThrottle(
+                `np_status_sync:${session.providerPaymentId}`,
+                8000,
+                Boolean(options.forceRemote),
+                `np_force_cd:${session.providerPaymentId}`,
+            ));
 
         if (shouldQueryRemote && this.nowPaymentsService.isConfigured()) {
             try {
@@ -1904,19 +1911,33 @@ export class SubscriptionService implements OnModuleInit {
                     await this.cryptoSessionRepo.save(session);
                 }
 
-                if (this.nowPaymentsService.isConfirmedPaidStatus(nextStatus) && sub) {
+                if (this.classifyWebhookStatus(nextStatus) === 'refunded' && sub) {
+                    await this.cancelSubscriptionForRefund(
+                        sub,
+                        session.paymentReference,
+                        nextStatus,
+                        session.providerPaymentId,
+                    );
+                    return { session, subscriptionStatus: SubscriptionStatus.CANCELLED };
+                }
+
+                if (
+                    this.nowPaymentsService.isConfirmedPaidStatus(nextStatus) &&
+                    sub &&
+                    sub.status !== SubscriptionStatus.ACTIVE &&
+                    sub.status !== SubscriptionStatus.APPROVED
+                ) {
                     const expectedCrypto = Number(remote?.pay_amount || session.cryptoAmount || 0);
-                    const paidCrypto =
-                        remote?.actually_paid !== undefined && remote?.actually_paid !== null
-                            ? Number(remote.actually_paid)
-                            : expectedCrypto;
+                    const hasActuallyPaid =
+                        remote?.actually_paid !== undefined && remote?.actually_paid !== null;
+                    const paidCrypto = hasActuallyPaid
+                        ? Number(remote.actually_paid)
+                        : expectedCrypto;
 
                     if (
                         Number.isFinite(expectedCrypto) &&
                         expectedCrypto > 0 &&
-                        Number.isFinite(paidCrypto) &&
-                        paidCrypto > 0 &&
-                        paidCrypto < expectedCrypto * 0.95
+                        (!Number.isFinite(paidCrypto) || paidCrypto < expectedCrypto * 0.95)
                     ) {
                         this.logger.warn(
                             `Crypto payment ${session.paymentReference} reported ${nextStatus} but underpaid (${paidCrypto} < ${expectedCrypto}). Holding activation.`,
@@ -2131,7 +2152,8 @@ export class SubscriptionService implements OnModuleInit {
         }
 
         // Defense-in-depth: always confirm status directly with NOWPayments API before changing subscription state
-        await this.syncCryptoPaymentSession(session, { forceRemote: true });
+        const allowRefundCheck = this.classifyWebhookStatus(payload?.payment_status) === 'refunded';
+        await this.syncCryptoPaymentSession(session, { forceRemote: true, allowRefundCheck });
     }
 
     // =========================================================================
@@ -2533,9 +2555,9 @@ export class SubscriptionService implements OnModuleInit {
 
     async syncPixPaymentSession(
         session: PixPaymentSession,
-        options: { forceRemote?: boolean } = {},
+        options: { forceRemote?: boolean; allowRefundCheck?: boolean } = {},
     ): Promise<{ session: PixPaymentSession; subscriptionStatus: SubscriptionStatus | null }> {
-        const flightKey = `${session.paymentReference}:${options.forceRemote ? 'force' : 'passive'}`;
+        const flightKey = `${session.paymentReference}:${options.forceRemote ? 'force' : 'passive'}${options.allowRefundCheck ? ':refund' : ''}`;
         const existingFlight = this.inFlightPixSyncs.get(flightKey);
         if (existingFlight) {
             return existingFlight;
@@ -2550,7 +2572,7 @@ export class SubscriptionService implements OnModuleInit {
 
     private async executeSyncPixPaymentSession(
         session: PixPaymentSession,
-        options: { forceRemote?: boolean } = {},
+        options: { forceRemote?: boolean; allowRefundCheck?: boolean } = {},
     ): Promise<{ session: PixPaymentSession; subscriptionStatus: SubscriptionStatus | null }> {
         const sub = await this.subscriptionRepo.findOne({
             where: { id: session.subscriptionId },
@@ -2558,6 +2580,7 @@ export class SubscriptionService implements OnModuleInit {
         });
 
         if (
+            !options.allowRefundCheck &&
             sub &&
             (sub.status === SubscriptionStatus.ACTIVE || sub.status === SubscriptionStatus.APPROVED)
         ) {
@@ -2572,12 +2595,14 @@ export class SubscriptionService implements OnModuleInit {
             return { session, subscriptionStatus: sub?.status || SubscriptionStatus.CANCELLED };
         }
 
-        const shouldQueryRemote = await this.shouldSyncRemoteWithThrottle(
-            `hubbly_status_sync:${session.paymentReference}`,
-            6000,
-            Boolean(options.forceRemote),
-            `hubbly_force_cd:${session.paymentReference}`,
-        );
+        const shouldQueryRemote =
+            Boolean(options.allowRefundCheck) ||
+            (await this.shouldSyncRemoteWithThrottle(
+                `hubbly_status_sync:${session.paymentReference}`,
+                6000,
+                Boolean(options.forceRemote),
+                `hubbly_force_cd:${session.paymentReference}`,
+            ));
 
         if (shouldQueryRemote && this.hubblyService?.isConfigured()) {
             try {
@@ -2603,13 +2628,34 @@ export class SubscriptionService implements OnModuleInit {
                         await this.pixSessionRepo?.save(session);
                     }
 
-                    if (this.hubblyService.isPaidStatus(nextStatus) && sub) {
-                        const remoteAmount = Number(remote.amount ?? remote.paidAmount ?? session.amountBrl);
+                    if (this.classifyWebhookStatus(nextStatus) === 'refunded' && sub) {
+                        await this.cancelSubscriptionForRefund(
+                            sub,
+                            session.paymentReference,
+                            nextStatus,
+                            session.providerTransactionId,
+                        );
+                        return { session, subscriptionStatus: SubscriptionStatus.CANCELLED };
+                    }
+
+                    if (
+                        this.hubblyService.isPaidStatus(nextStatus) &&
+                        sub &&
+                        sub.status !== SubscriptionStatus.ACTIVE &&
+                        sub.status !== SubscriptionStatus.APPROVED
+                    ) {
+                        const hasRemoteAmount =
+                            remote.amount !== undefined && remote.amount !== null
+                                ? true
+                                : remote.paidAmount !== undefined && remote.paidAmount !== null;
+                        const remoteAmount = hasRemoteAmount
+                            ? Number(remote.amount ?? remote.paidAmount)
+                            : Number(session.amountBrl);
                         const expectedAmount = Number(session.amountBrl);
                         if (
-                            Number.isFinite(remoteAmount) &&
-                            remoteAmount > 0 &&
-                            remoteAmount < expectedAmount - 0.05
+                            Number.isFinite(expectedAmount) &&
+                            expectedAmount > 0 &&
+                            (!Number.isFinite(remoteAmount) || remoteAmount < expectedAmount - 0.05)
                         ) {
                             this.logger.warn(
                                 `PIX payment ${session.paymentReference} reported paid but amount ${remoteAmount} BRL < expected ${expectedAmount} BRL. Holding activation.`,
@@ -2780,7 +2826,9 @@ export class SubscriptionService implements OnModuleInit {
         }
 
         // Defense-in-depth: always confirm authoritative status directly against Hubbly API
-        await this.syncPixPaymentSession(session, { forceRemote: true });
+        const rawStatus = payload?.data?.status || payload?.status || payload?.event;
+        const allowRefundCheck = this.classifyWebhookStatus(rawStatus) === 'refunded';
+        await this.syncPixPaymentSession(session, { forceRemote: true, allowRefundCheck });
     }
 
 
@@ -3023,40 +3071,23 @@ export class SubscriptionService implements OnModuleInit {
             }
             await this.activateSubscription(subscription, resolvedRef);
         } else if (classification === 'refunded') {
-            this.logger.warn(
-                `Refund/Chargeback webhook received for subscription ${subscription.id} (Ref: ${resolvedRef}): ${eventStatus}`,
-            );
-            subscription.status = SubscriptionStatus.CANCELLED;
-            subscription.currentPeriodEnd = new Date();
-            if (paymentId) {
-                subscription.externalTransactionId = paymentId;
-            }
-            await this.subscriptionRepo.save(subscription);
-            await this.cancelScheduledSubscriptionJobs(subscription.id);
-            await this.invalidateUserPlanCaches(subscription.userId);
-            await this.invalidateResolvedStatusCache(
+            await this.cancelSubscriptionForRefund(
+                subscription,
                 resolvedRef,
+                eventStatus || 'refunded',
                 paymentId,
-                subscription.paymentReference,
-                subscription.externalTransactionId,
-            );
-            await this.notificationsService.create(
-                subscription.userId,
-                {
-                    title: 'Assinatura Cancelada por Reembolso/Estorno',
-                    message: `A assinatura vinculada à referência ${resolvedRef} foi encerrada (${eventStatus}).`,
-                },
-                { skipEmail: true },
             );
         } else if (classification === 'failed' || classification === 'expired') {
             this.logger.log(`Payment ${classification} received for reference ${resolvedRef}: ${eventStatus}`);
 
             if (
+                subscription.status === SubscriptionStatus.ACTIVE ||
+                subscription.status === SubscriptionStatus.APPROVED ||
                 subscription.status === SubscriptionStatus.CANCELLED ||
                 subscription.status === SubscriptionStatus.EXPIRED
             ) {
                 this.logger.warn(
-                    `Subscription ${subscription.id} already in terminal state ${subscription.status}, skipping webhook failure processing.`,
+                    `Subscription ${subscription.id} already in settled/terminal state ${subscription.status}, skipping webhook failure processing.`,
                 );
                 return;
             }
@@ -3086,7 +3117,65 @@ export class SubscriptionService implements OnModuleInit {
         }
     }
 
+    private async cancelSubscriptionForRefund(
+        subscription: Subscription,
+        resolvedRef: string,
+        eventStatus: string,
+        paymentId?: string | null,
+    ): Promise<boolean> {
+        if (
+            subscription.status === SubscriptionStatus.CANCELLED &&
+            subscription.currentPeriodEnd &&
+            new Date(subscription.currentPeriodEnd).getTime() <= Date.now() + 1000
+        ) {
+            this.logger.warn(
+                `Subscription ${subscription.id} (Ref: ${resolvedRef}) already cancelled for refund/chargeback; skipping duplicate processing.`,
+            );
+            return false;
+        }
+
+        this.logger.warn(
+            `Refund/Chargeback webhook received for subscription ${subscription.id} (Ref: ${resolvedRef}): ${eventStatus}`,
+        );
+        subscription.status = SubscriptionStatus.CANCELLED;
+        subscription.currentPeriodEnd = new Date();
+        if (paymentId) {
+            subscription.externalTransactionId = paymentId;
+        }
+        await this.subscriptionRepo.save(subscription);
+        await this.cacheManager
+            ?.set?.(`sub_refunded:${subscription.id}`, '1', 30 * 24 * 60 * 60 * 1000)
+            ?.catch?.(() => {});
+        await this.cancelScheduledSubscriptionJobs(subscription.id);
+        await this.invalidateUserPlanCaches(subscription.userId);
+        await this.invalidateResolvedStatusCache(
+            resolvedRef,
+            paymentId,
+            subscription.paymentReference,
+            subscription.externalTransactionId,
+        );
+        await this.notificationsService.create(
+            subscription.userId,
+            {
+                title: 'Assinatura Cancelada por Reembolso/Estorno',
+                message: `A assinatura vinculada à referência ${resolvedRef} foi encerrada (${eventStatus}).`,
+            },
+            { skipEmail: true },
+        );
+        return true;
+    }
+
     private async activateSubscription(subscription: Subscription, reference: string) {
+        const wasRefunded = await this.cacheManager
+            ?.get?.<string>(`sub_refunded:${subscription.id}`)
+            ?.catch?.(() => null);
+        if (wasRefunded) {
+            this.logger.warn(
+                `Blocked reactivation of refunded subscription ${subscription.id} (Ref: ${reference}).`,
+            );
+            return;
+        }
+
         const now = new Date();
         const expiry = new Date(now);
         if (subscription.cycle === SubscriptionCycle.BIENNIAL) {

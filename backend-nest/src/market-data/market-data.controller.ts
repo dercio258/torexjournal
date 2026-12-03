@@ -1,10 +1,12 @@
 import { Controller, Get, Query, UseGuards, Post, UseInterceptors, UploadedFile, BadRequestException, HttpException } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { MarketDataParserService } from './market-data-parser.service';
 import { TradingViewService } from '../tradingview/tradingview.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { FastifyFileInterceptor } from '../common/interceptors/fastify-file.interceptor';
 import { PlanGuard, RequirePlan } from '../payment/plan.guard';
 import { PlanTier } from '../payment/plan-permission.service';
+import { validateImportFileMagicBytes } from '../import/report-parser.service';
 
 const LEGACY_GRANULARITY_MAP: Record<string, string> = {
     M1: '1m',
@@ -70,6 +72,7 @@ export class MarketDataController {
         }));
     }
 
+    @Throttle({ default: { limit: 10, ttl: 60000 } })
     @Post('upload-mt5')
     @UseInterceptors(
         new FastifyFileInterceptor('file', {
@@ -78,21 +81,29 @@ export class MarketDataController {
         }),
     )
     async uploadMt5Csv(@UploadedFile() file: any) {
-        if (!file) throw new BadRequestException('Nenhum arquivo enviado.');
-        const originalName = String(file.originalname || '').toLowerCase();
+        if (!file || !Buffer.isBuffer(file.buffer)) {
+            throw new BadRequestException('Nenhum arquivo enviado.');
+        }
+        const originalName = String(file.originalname || 'mt5.csv').trim();
+        const lower = originalName.toLowerCase();
         if (
-            originalName &&
-            !originalName.endsWith('.csv') &&
-            !originalName.endsWith('.txt') &&
-            !originalName.endsWith('.tsv')
+            !lower.endsWith('.csv') &&
+            !lower.endsWith('.txt') &&
+            !lower.endsWith('.tsv')
         ) {
             throw new BadRequestException(
                 'Formato de arquivo não suportado. Envie um arquivo .csv válido.',
             );
         }
 
+        const validationFilename = lower.endsWith('.tsv') ? `${originalName}.txt` : originalName;
+        validateImportFileMagicBytes(file.buffer, validationFilename, file.mimetype);
+
         try {
-            const content = file.buffer.toString('utf-8');
+            const content =
+                file.buffer.length >= 2 && file.buffer[0] === 0xff && file.buffer[1] === 0xfe
+                    ? file.buffer.toString('utf16le')
+                    : file.buffer.toString('utf-8');
             return this.marketDataParser.parseMt5Csv(content);
         } catch (e: any) {
             if (e instanceof HttpException) {

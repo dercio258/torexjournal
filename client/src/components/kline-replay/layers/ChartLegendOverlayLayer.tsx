@@ -91,8 +91,8 @@ export const ChartLegendOverlayLayer = memo(
                         <Scissors size={14} />
                         <span>
                             {isEn
-                                ? 'Click any candle on the chart to slice Replay to that bar'
-                                : 'Clique em qualquer vela do gráfico para cortar o Replay naquele ponto'}
+                                ? 'Hover over the chart to preview the cut and click to confirm (ESC to cancel)'
+                                : 'Passe o mouse no gráfico para pré-visualizar o corte e clique para confirmar (ESC para cancelar)'}
                         </span>
                         <button onClick={onCancelCutCandle} className="ml-1 opacity-80 hover:opacity-100 cursor-pointer">
                             <X size={13} />

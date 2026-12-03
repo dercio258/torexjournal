@@ -54,24 +54,38 @@ const SENSITIVE_REQUEST_ENVELOPE_PATHS = [
 
 let cachedServerKemBundle: { bundle: ServerKemPublicBundle; fetchedAt: number } | null = null;
 let serverKemInFlight: Promise<ServerKemPublicBundle | null> | null = null;
+let serverClockOffsetMs = 0;
 
-async function getServerKemBundle(): Promise<ServerKemPublicBundle | null> {
+async function getServerKemBundle(forceRefresh: boolean = false): Promise<ServerKemPublicBundle | null> {
     const now = Date.now();
     if (
+        !forceRefresh &&
         cachedServerKemBundle &&
         now - cachedServerKemBundle.fetchedAt < 4 * 60 * 1000 &&
         new Date(cachedServerKemBundle.bundle.expiresAt).getTime() > now + 60_000
     ) {
         return cachedServerKemBundle.bundle;
     }
-    if (serverKemInFlight) return serverKemInFlight;
+    if (forceRefresh) {
+        cachedServerKemBundle = null;
+    }
+    if (!forceRefresh && serverKemInFlight) return serverKemInFlight;
 
-    serverKemInFlight = axios
+    const reqPromise = axios
         .get<ServerKemPublicBundle>('/api/security/kem-key', {
             withCredentials: true,
             timeout: 4000,
+            ...(forceRefresh
+                ? {
+                      params: { _t: Date.now() },
+                      headers: { 'Cache-Control': 'no-cache' },
+                  }
+                : {}),
         })
         .then((res) => {
+            if (typeof res.data?.serverTime === 'number' && Number.isFinite(res.data.serverTime)) {
+                serverClockOffsetMs = res.data.serverTime - Date.now();
+            }
             if (res.data?.kid && res.data?.pub) {
                 cachedServerKemBundle = { bundle: res.data, fetchedAt: Date.now() };
                 return res.data;
@@ -80,10 +94,13 @@ async function getServerKemBundle(): Promise<ServerKemPublicBundle | null> {
         })
         .catch(() => null)
         .finally(() => {
-            serverKemInFlight = null;
+            if (serverKemInFlight === reqPromise) {
+                serverKemInFlight = null;
+            }
         });
 
-    return serverKemInFlight;
+    serverKemInFlight = reqPromise;
+    return reqPromise;
 }
 
 function shouldEncryptRequestPayload(config: any): boolean {
@@ -697,9 +714,14 @@ api.interceptors.request.use(async (config) => {
         config.headers['X-Torex-Kem'] = kemHeader;
     }
     if (shouldEncryptRequestPayload(config)) {
-        const serverBundle = await getServerKemBundle();
+        const forceKemRefresh = Boolean((config as any)._forceKemRefresh);
+        const serverBundle = await getServerKemBundle(forceKemRefresh);
         if (serverBundle) {
-            const encryptedReq = await encryptRequestJsonEnvelope(config.data, serverBundle);
+            const encryptedReq = await encryptRequestJsonEnvelope(
+                config.data,
+                serverBundle,
+                serverClockOffsetMs,
+            );
             if (encryptedReq) {
                 (config as any)._rawPlainData = config.data;
                 (config as any)._usedKemEnvelope = true;
@@ -721,15 +743,45 @@ api.interceptors.response.use(
     },
     async (error) => {
         const reqConfig = error?.config as any;
+        const errMsgLower = String(error?.response?.data?.message || '').toLowerCase();
         if (
             error?.response?.status === 400 &&
             reqConfig?._usedKemEnvelope &&
             !reqConfig?._kemRetried &&
             (error?.response?.headers?.['x-torex-kem-invalid'] === '1' ||
-                String(error?.response?.data?.message || '').toLowerCase().includes('envelope seguro'))
+                errMsgLower.includes('envelope seguro') ||
+                errMsgLower.includes('sessão de segurança atualizada'))
         ) {
             cachedServerKemBundle = null;
+            reqConfig._forceKemRefresh = true;
             reqConfig._kemRetried = true;
+            if (reqConfig._rawPlainData !== undefined) {
+                reqConfig.data = reqConfig._rawPlainData;
+            }
+            if (reqConfig.headers) {
+                delete reqConfig.headers['X-Torex-Timestamp'];
+                delete reqConfig.headers['X-Torex-Nonce'];
+            }
+            return api.request(reqConfig);
+        }
+
+        if (
+            error?.response?.status === 401 &&
+            reqConfig?._usedKemEnvelope &&
+            !reqConfig?._clockSkewRetried &&
+            (error?.response?.headers?.['x-torex-clock-skew'] === '1' ||
+                error?.response?.data?.code === 'CLOCK_SKEW' ||
+                errMsgLower.includes('solicitação expirou') ||
+                errMsgLower.includes('sincronizando horário'))
+        ) {
+            const reportedServerTime = Number(error?.response?.data?.serverTime);
+            if (Number.isFinite(reportedServerTime) && reportedServerTime > 0) {
+                serverClockOffsetMs = reportedServerTime - Date.now();
+            } else {
+                cachedServerKemBundle = null;
+                reqConfig._forceKemRefresh = true;
+            }
+            reqConfig._clockSkewRetried = true;
             if (reqConfig._rawPlainData !== undefined) {
                 reqConfig.data = reqConfig._rawPlainData;
             }
@@ -853,6 +905,7 @@ api.get = async function offlineAwareGet<
     }
 
     const userScope = getCurrentUserScope();
+    const capturedToken = typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null;
     const accountScope = String(
         mergedParams.accountId ||
             (config?.headers as any)?.['x-account-id'] ||
@@ -888,6 +941,17 @@ api.get = async function offlineAwareGet<
             axiosRes.status < 300
         ) {
             void (async () => {
+                const activeToken = typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null;
+                if (
+                    !capturedToken ||
+                    !activeToken ||
+                    activeToken !== capturedToken ||
+                    !userScope ||
+                    userScope === 'anon' ||
+                    getCurrentUserScope() !== userScope
+                ) {
+                    return;
+                }
                 if (await hasConflictingPendingOutbox(userScope, urlPath)) {
                     return;
                 }

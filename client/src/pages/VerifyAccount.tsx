@@ -16,6 +16,7 @@ import {
     getRegisterErrorMessage,
     isRateLimited,
     parseRetryAfter,
+    sanitizeClientErrorMessage,
 } from '../lib/authErrors';
 import { mergeSessionUtmsIntoSearch, sanitizeReturnTo } from '../lib/attribution';
 import {
@@ -251,7 +252,14 @@ export const VerifyAccount = () => {
                         : `Enviámos um novo código de 6 dígitos para ${pending.emailMasked}.`,
                 );
             } else {
-                setError(getApiMessage(res.data, isEn ? 'Could not resend code.' : 'Não foi possível reenviar.'));
+                setError(
+                    sanitizeClientErrorMessage(
+                        res.data?.message,
+                        res.status,
+                        isEn ? 'Could not resend code.' : 'Não foi possível reenviar.',
+                        locale,
+                    ),
+                );
             }
         } catch (err: any) {
             const status = err?.response?.status;

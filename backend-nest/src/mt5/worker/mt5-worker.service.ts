@@ -1822,9 +1822,12 @@ export class Mt5WorkerService implements OnModuleInit, OnModuleDestroy {
         accountId?: number;
         login?: string;
         server?: string;
+        utcOffsetMinutes?: number;
+        timestampsAreServerLocal?: boolean;
+        isCanonicalFeed?: boolean;
         batches: Array<{
             symbol: string;
-            timeframe: string;
+            timeframe?: string;
             candles: Array<{
                 timestamp?: number;
                 time?: number;
@@ -1839,6 +1842,12 @@ export class Mt5WorkerService implements OnModuleInit, OnModuleDestroy {
         if (!this.tradingViewService || !Array.isArray(body?.batches)) {
             return { success: false, storedBatches: 0 };
         }
+        const canonicalServer = (process.env.MT5_SHARED_FEED_SERVER || '').trim().toLowerCase();
+        const isCanonical =
+            Boolean(body.isCanonicalFeed) ||
+            !body.accountId ||
+            (Boolean(canonicalServer) && String(body.server || '').toLowerCase().includes(canonicalServer));
+
         let storedBatches = 0;
         let totalCandles = 0;
         for (const batch of body.batches) {
@@ -1847,6 +1856,12 @@ export class Mt5WorkerService implements OnModuleInit, OnModuleDestroy {
                 batch.symbol,
                 batch.timeframe || '15m',
                 batch.candles,
+                {
+                    brokerServer: body.server,
+                    utcOffsetMinutes: body.utcOffsetMinutes,
+                    timestampsAreServerLocal: Boolean(body.timestampsAreServerLocal),
+                    isCanonicalFeed: isCanonical,
+                },
             );
             if (res.stored > 0) {
                 storedBatches++;

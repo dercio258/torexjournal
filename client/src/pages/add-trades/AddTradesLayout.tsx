@@ -1,8 +1,10 @@
+import { Suspense } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { ArrowLeft, Clock, FileSpreadsheet, Monitor } from 'lucide-react';
 import { cn } from '../../lib/cn';
 import { DerivIcon, Mt5Icon } from './icons';
 import { useLocale } from '../../context/LocaleContext';
+import { StandalonePageSkeleton } from '../../components/ui/Skeleton';
 
 const getSubNav = (isEn: boolean) => [
     { to: '/add-trades/deriv-sync', label: 'Deriv', icon: <DerivIcon className="w-3.5 h-3.5" /> },
@@ -74,7 +76,9 @@ export const AddTradesLayout = () => {
             )}
 
             <div className={cn('w-full', !isHub && 'max-w-4xl')}>
-                <Outlet />
+                <Suspense fallback={<StandalonePageSkeleton />}>
+                    <Outlet />
+                </Suspense>
             </div>
         </div>
     );

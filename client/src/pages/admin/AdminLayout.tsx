@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { Suspense, useEffect, useMemo, useState } from 'react';
 import { Outlet, Link, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import {
     LayoutDashboard,
@@ -20,6 +20,7 @@ import {
     Bug,
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
+import { StandalonePageSkeleton } from '../../components/ui/Skeleton';
 import { useTheme } from '../../context/ThemeContext';
 import { cn } from '../../lib/cn';
 import { isValidAdminToken } from '../../lib/adminAuth';
@@ -129,7 +130,16 @@ export const AdminLayout = () => {
     }
 
     const handleLogout = () => {
-        void api.post('/admin/auth/logout').catch(() => {});
+        const activeAdminToken = localStorage.getItem('adminToken');
+        if (activeAdminToken) {
+            void api
+                .post(
+                    '/admin/auth/logout',
+                    {},
+                    { headers: { Authorization: `Bearer ${activeAdminToken}` } },
+                )
+                .catch(() => {});
+        }
         localStorage.removeItem('adminToken');
         navigate('/admin/login', { replace: true });
     };
@@ -307,7 +317,9 @@ export const AdminLayout = () => {
 
                 <main className="flex-1 min-w-0">
                     <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
-                        <Outlet />
+                        <Suspense fallback={<StandalonePageSkeleton />}>
+                            <Outlet />
+                        </Suspense>
                     </div>
                 </main>
             </div>

@@ -1,7 +1,8 @@
 import { Controller, Post, UseInterceptors, UploadedFile, UseGuards, Req, Logger, BadRequestException, HttpException, InternalServerErrorException, Query } from '@nestjs/common';
+import { Throttle } from '@nestjs/throttler';
 import { FastifyFileInterceptor } from '../common/interceptors/fastify-file.interceptor';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
-import { ReportParserService } from './report-parser.service';
+import { ReportParserService, validateImportFileMagicBytes } from './report-parser.service';
 import { Mt5Service } from '../mt5/mt5.service';
 import { ImportMethod } from '../mt5/import-log.entity';
 import { PlanPermissionService, PlanTier } from '../payment/plan-permission.service';
@@ -19,6 +20,7 @@ export class ImportController {
         private readonly planPermissionService: PlanPermissionService
     ) { }
 
+    @Throttle({ default: { limit: 10, ttl: 60000 } })
     @Post('report')
     @UseInterceptors(
         new FastifyFileInterceptor('file', {
@@ -45,10 +47,15 @@ export class ImportController {
         let trades = [];
 
         try {
+            const buffer = file.buffer;
+            const detectedKind = validateImportFileMagicBytes(
+                buffer,
+                file.originalname || '',
+                file.mimetype || '',
+            );
+
             // Detect encoding (UTF-16LE is common for MT5 reports)
             let content: string;
-            const buffer = file.buffer;
-            
             if (buffer[0] === 0xFF && buffer[1] === 0xFE) {
                 content = buffer.toString('utf16le');
                 this.logger.log('Detected UTF-16LE encoding');
@@ -56,38 +63,16 @@ export class ImportController {
                 content = buffer.toString('utf-8');
             }
 
-            const userPlan = await this.planPermissionService.getUserPlan(userId);
-            const fileNameLower = (file.originalname || '').toLowerCase();
-            const mimeLower = (file.mimetype || '').toLowerCase();
+            await this.planPermissionService.getUserPlan(userId);
 
-            if (
-                mimeLower.includes('html') ||
-                fileNameLower.endsWith('.html') ||
-                fileNameLower.endsWith('.htm')
-            ) {
+            if (detectedKind === 'html') {
                 trades = this.reportParser.parseHtml(content);
-            } else if (
-                mimeLower.includes('csv') ||
-                fileNameLower.endsWith('.csv')
-            ) {
+            } else if (detectedKind === 'csv') {
                 trades = this.reportParser.parseCsv(content);
-            } else if (
-                fileNameLower.endsWith('.xls') ||
-                fileNameLower.endsWith('.xlsx') ||
-                fileNameLower.endsWith('.xml') ||
-                mimeLower.includes('excel') ||
-                mimeLower.includes('spreadsheet')
-            ) {
+            } else if (detectedKind === 'xlsx' || detectedKind === 'xls') {
                 trades = this.reportParser.parseExcel(buffer, content);
-            } else if (
-                fileNameLower.endsWith('.pdf') ||
-                mimeLower.includes('pdf')
-            ) {
+            } else if (detectedKind === 'pdf') {
                 trades = this.reportParser.parsePdf(buffer, content);
-            } else {
-                throw new BadRequestException(
-                    'Formato de arquivo não suportado. Envie documentos .csv, .html, .xls, .xlsx ou .pdf'
-                );
             }
 
             if (trades.length === 0) {

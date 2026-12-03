@@ -27,6 +27,7 @@ import { SessionEntity } from '../auth/session.entity';
 import { TelemetryService } from '../common/observability/telemetry.service';
 import { buildSessionCacheKey, getJwtSecret, isCorsOriginAllowed } from '../common/security/security.config';
 import { PlanPermissionService, PlanTier } from '../payment/plan-permission.service';
+import { RedisSecurityService } from '../common/security/redis-security.service';
 
 @WebSocketGateway({
     cors: {
@@ -70,6 +71,7 @@ export class Mt5Gateway implements OnGatewayInit, OnGatewayConnection, OnGateway
         private readonly cacheManager?: Cache,
         @Optional() private readonly telemetry?: TelemetryService,
         @Optional() private readonly planPermissionService?: PlanPermissionService,
+        @Optional() private readonly redisSecurity?: RedisSecurityService,
     ) {}
 
     afterInit() {
@@ -115,6 +117,10 @@ export class Mt5Gateway implements OnGatewayInit, OnGatewayConnection, OnGateway
 
     async onModuleDestroy() {
         this.pubReady = false;
+        for (const meta of this.clients.values()) {
+            if (meta?.timeout) clearTimeout(meta.timeout);
+        }
+        this.clients.clear();
         await Promise.allSettled([
             this.pubRedis ? this.pubRedis.quit().catch(() => this.pubRedis?.disconnect()) : Promise.resolve(),
             this.subRedis ? this.subRedis.quit().catch(() => this.subRedis?.disconnect()) : Promise.resolve(),
@@ -149,6 +155,15 @@ export class Mt5Gateway implements OnGatewayInit, OnGatewayConnection, OnGateway
         const userId = payload?.id || payload?.sub;
         if (!userId || payload?.isTwoFactorPending) {
             throw new Error('Token pendente ou sem utilizador válido');
+        }
+
+        if (payload?.jti && this.redisSecurity) {
+            const revoked = await this.redisSecurity
+                .getValue(`jwt_revoked:${String(payload.jti)}`)
+                .catch(() => null);
+            if (revoked) {
+                throw new Error('Sessão expirada ou revogada');
+            }
         }
 
         // Verify session is active (respects logout/session revocation)
@@ -202,6 +217,7 @@ export class Mt5Gateway implements OnGatewayInit, OnGatewayConnection, OnGateway
         if (!targetUserId) return;
         for (const [client, meta] of this.clients.entries()) {
             if (meta?.userId === targetUserId) {
+                if (meta?.timeout) clearTimeout(meta.timeout);
                 try {
                     if (typeof client.emit === 'function') {
                         client.emit('session_revoked', { reason: event.reason || 'revoked' });

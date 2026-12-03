@@ -241,9 +241,23 @@ export const CloudflareTurnstile: React.FC<CloudflareTurnstileProps> = ({
                     },
                     'expired-callback': () => {
                         onTokenChangeRef.current(null);
+                        if (widgetIdRef.current && window.turnstile) {
+                            try {
+                                window.turnstile.reset(widgetIdRef.current);
+                            } catch {
+                                setRetryNonce((n) => n + 1);
+                            }
+                        }
                     },
                     'timeout-callback': () => {
                         onTokenChangeRef.current(null);
+                        if (widgetIdRef.current && window.turnstile) {
+                            try {
+                                window.turnstile.reset(widgetIdRef.current);
+                            } catch {
+                                setRetryNonce((n) => n + 1);
+                            }
+                        }
                     },
                     'error-callback': () => {
                         setWidgetError(true);
@@ -279,8 +293,12 @@ export const CloudflareTurnstile: React.FC<CloudflareTurnstileProps> = ({
             try {
                 window.turnstile.reset(widgetIdRef.current);
             } catch {
+                cachedConfig = null;
                 setRetryNonce((n) => n + 1);
             }
+        } else {
+            cachedConfig = null;
+            setRetryNonce((n) => n + 1);
         }
     }, [resetTrigger]);
 

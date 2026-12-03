@@ -21,6 +21,7 @@ export class DerivClient {
     private reconnectTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
     private lastActivityAt = 0;
     private reconnectUrlResolver?: () => Promise<string | null>;
+    private nextReqId = 1;
 
     setReconnectUrlResolver(resolver?: () => Promise<string | null>) {
         this.reconnectUrlResolver = resolver;
@@ -77,13 +78,14 @@ export class DerivClient {
                 }
             });
 
-            socket.on('message', (data: string) => {
+            socket.on('message', (data: WebSocket.RawData) => {
                 this.lastActivityAt = Date.now();
                 try {
-                    const message = JSON.parse(data);
+                    const raw = typeof data === 'string' ? data : data.toString('utf8');
+                    const message = JSON.parse(raw);
                     this.messageSubject.next(message);
-                } catch (e) {
-                    this.logger.error('Failed to parse message from Deriv', e.stack);
+                } catch (e: any) {
+                    this.logger.error('Failed to parse message from Deriv', e?.stack || String(e));
                 }
             });
 
@@ -176,12 +178,20 @@ export class DerivClient {
         }
     }
 
-    send(data: any): void {
-        if (this.isConnected) {
-            this.ws.send(JSON.stringify(data));
-        } else {
-            this.logger.error('Cannot send message: Deriv WebSocket is not connected');
+    send(data: any): boolean {
+        if (this.isConnected && this.ws && this.ws.readyState === WebSocket.OPEN) {
+            try {
+                this.ws.send(JSON.stringify(data));
+                return true;
+            } catch (err: any) {
+                this.logger.error(
+                    `Failed sending message over Deriv WebSocket: ${err?.message || err}`,
+                );
+                return false;
+            }
         }
+        this.logger.error('Cannot send message: Deriv WebSocket is not connected');
+        return false;
     }
 
     onMessage<T>(msgType?: string): Observable<T> {
@@ -204,11 +214,12 @@ export class DerivClient {
     }
 
     request<T>(data: any, msgType: string, timeoutMs: number = 30000): Promise<T> {
-        const requestId = Math.floor(Math.random() * 1000000);
+        const requestId = this.nextReqId;
+        this.nextReqId = (this.nextReqId % 999_999_999) + 1;
         const requestData = { ...data, req_id: requestId };
 
         return new Promise((resolve, reject) => {
-            if (!this.isConnected) {
+            if (!this.isConnected || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
                 return reject(new Error(`Cannot send ${msgType}: Deriv WebSocket is not connected`));
             }
 
@@ -216,44 +227,64 @@ export class DerivClient {
                 return reject(new Error(`Cannot send ${msgType}: Client not authorized`));
             }
 
-            const subscription = this.onMessage<any>(msgType).pipe(
-                filter(msg => msg.req_id === requestId)
-            ).subscribe({
-                next: (response) => {
+            let timeoutHandle: ReturnType<typeof setTimeout> | null = null;
+            let settled = false;
+            let subscription: { unsubscribe: () => void } | null = null;
+            let connSub: { unsubscribe: () => void } | null = null;
+
+            const cleanup = () => {
+                if (timeoutHandle) {
                     clearTimeout(timeoutHandle);
-                    connSub.unsubscribe();
-                    subscription.unsubscribe();
-                    if (response.error) {
-                        reject(new Error(response.error.message || `Deriv API Error: ${msgType}`));
-                    } else {
-                        resolve(response);
-                    }
-                },
-                error: (err) => {
-                    clearTimeout(timeoutHandle);
-                    connSub.unsubscribe();
-                    subscription.unsubscribe();
-                    reject(err);
+                    timeoutHandle = null;
                 }
-            });
+                connSub?.unsubscribe();
+                subscription?.unsubscribe();
+            };
+
+            subscription = this.onMessage<any>(msgType)
+                .pipe(filter((msg) => msg.req_id === requestId))
+                .subscribe({
+                    next: (response) => {
+                        if (settled) return;
+                        settled = true;
+                        cleanup();
+                        if (response.error) {
+                            reject(new Error(response.error.message || `Deriv API Error: ${msgType}`));
+                        } else {
+                            resolve(response);
+                        }
+                    },
+                    error: (err) => {
+                        if (settled) return;
+                        settled = true;
+                        cleanup();
+                        reject(err);
+                    },
+                });
 
             // Handle socket closure while request is pending
-            const connSub = this.onConnectionChange().pipe(
-                filter(connected => !connected)
-            ).subscribe(() => {
-                clearTimeout(timeoutHandle);
-                subscription.unsubscribe();
-                connSub.unsubscribe();
-                reject(new Error(`Deriv connection lost while waiting for ${msgType}`));
-            });
+            connSub = this.onConnectionChange()
+                .pipe(filter((connected) => !connected))
+                .subscribe(() => {
+                    if (settled) return;
+                    settled = true;
+                    cleanup();
+                    reject(new Error(`Deriv connection lost while waiting for ${msgType}`));
+                });
 
-            this.send(requestData);
-
-            const timeoutHandle = setTimeout(() => {
-                subscription.unsubscribe();
-                connSub.unsubscribe();
+            timeoutHandle = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                cleanup();
                 reject(new Error(`Deriv request timeout: ${msgType} (${timeoutMs}ms)`));
             }, timeoutMs);
+
+            const sent = this.send(requestData);
+            if (!sent && !settled) {
+                settled = true;
+                cleanup();
+                reject(new Error(`Cannot send ${msgType}: Deriv WebSocket failed to transmit`));
+            }
         });
     }
 

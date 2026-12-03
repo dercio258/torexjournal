@@ -5,6 +5,7 @@ import {
     UnauthorizedException,
     ForbiddenException,
     Optional,
+    Logger,
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
@@ -15,8 +16,73 @@ import {
 import { extractAdminToken } from '../common/security/cookie-security.util';
 import { RedisSecurityService } from '../common/security/redis-security.service';
 
+function normalizeIpString(rawIp?: string): string {
+    const cleaned = String(rawIp || '').trim().toLowerCase();
+    if (!cleaned) return '';
+    return cleaned.startsWith('::ffff:') ? cleaned.slice(7) : cleaned;
+}
+
+function parseIpv4ToUint32(ip: string): number | null {
+    const parts = ip.split('.');
+    if (parts.length !== 4) return null;
+    let out = 0;
+    for (const part of parts) {
+        if (!/^\d{1,3}$/.test(part)) return null;
+        const n = Number(part);
+        if (n < 0 || n > 255) return null;
+        out = ((out << 8) | n) >>> 0;
+    }
+    return out;
+}
+
+function matchesIpv4Cidr(clientIp: string, cidrEntry: string): boolean {
+    const slashIdx = cidrEntry.indexOf('/');
+    if (slashIdx <= 0) return false;
+    const baseIp = cidrEntry.slice(0, slashIdx).trim();
+    const prefixStr = cidrEntry.slice(slashIdx + 1).trim();
+    if (!/^\d{1,2}$/.test(prefixStr)) return false;
+    const prefixLen = Number(prefixStr);
+    if (prefixLen < 0 || prefixLen > 32) return false;
+
+    const clientInt = parseIpv4ToUint32(clientIp);
+    const baseInt = parseIpv4ToUint32(baseIp);
+    if (clientInt === null || baseInt === null) return false;
+
+    const mask = prefixLen === 0 ? 0 : ((~0 << (32 - prefixLen)) >>> 0);
+    return (clientInt & mask) === (baseInt & mask);
+}
+
+/**
+ * Matches a client IP against comma-separated exact IPs, IPv4 CIDR ranges (e.g. `10.20.30.0/24`),
+ * or trailing `*` wildcards, normalizing IPv4-mapped IPv6 addresses (`::ffff:`).
+ */
+export function isIpAllowedByList(rawClientIp: string, allowlistRaw: string): boolean {
+    const clientIp = normalizeIpString(rawClientIp);
+    if (!clientIp) return false;
+
+    const entries = String(allowlistRaw || '')
+        .split(',')
+        .map((e) => normalizeIpString(e))
+        .filter(Boolean);
+
+    if (entries.length === 0) return false;
+
+    return entries.some((entry) => {
+        if (entry.includes('/')) {
+            return matchesIpv4Cidr(clientIp, entry);
+        }
+        if (entry.endsWith('*')) {
+            return clientIp.startsWith(entry.slice(0, -1));
+        }
+        return clientIp === entry;
+    });
+}
+
 @Injectable()
 export class AdminAuthGuard implements CanActivate {
+    private readonly logger = new Logger(AdminAuthGuard.name);
+    private static warnedEmptyAllowlist = false;
+
     constructor(
         private jwtService: JwtService,
         private configService: ConfigService,
@@ -25,17 +91,27 @@ export class AdminAuthGuard implements CanActivate {
 
     private isIpAllowed(request: any): boolean {
         const allowlistRaw = (this.configService.get<string>('ADMIN_IP_ALLOWLIST') || '').trim();
-        if (!allowlistRaw) return true;
+        if (!allowlistRaw) {
+            const required =
+                String(this.configService.get<string>('ADMIN_IP_ALLOWLIST_REQUIRED') || '')
+                    .trim()
+                    .toLowerCase() === 'true';
+            if (required) {
+                return false;
+            }
+            const nodeEnv = String(
+                this.configService.get<string>('NODE_ENV') ?? process.env.NODE_ENV ?? '',
+            ).toLowerCase();
+            if (nodeEnv === 'production' && !AdminAuthGuard.warnedEmptyAllowlist) {
+                AdminAuthGuard.warnedEmptyAllowlist = true;
+                this.logger.warn(
+                    '[AdminAuthGuard] ADMIN_IP_ALLOWLIST não configurado em produção. Recomenda-se restringir o painel a IPs/CIDRs autorizados.',
+                );
+            }
+            return true;
+        }
         const clientIp = extractTrustedClientIp(request);
-        const entries = allowlistRaw
-            .split(',')
-            .map((e) => e.trim())
-            .filter(Boolean);
-        return entries.some((allowed) =>
-            allowed.endsWith('*')
-                ? clientIp.startsWith(allowed.slice(0, -1))
-                : clientIp === allowed,
-        );
+        return isIpAllowedByList(clientIp, allowlistRaw);
     }
 
     async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -73,6 +149,10 @@ export class AdminAuthGuard implements CanActivate {
 
             if (!adminEmail || payload.role !== 'admin' || tokenEmail !== adminEmail || !payload.isAdmin) {
                 throw new UnauthorizedException('Acesso não autorizado para administradores');
+            }
+
+            if (payload.otpVerified !== true) {
+                throw new UnauthorizedException('Sessão administrativa sem verificação OTP válida.');
             }
 
             if (payload?.jti && this.redisSecurity) {

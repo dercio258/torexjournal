@@ -11,7 +11,7 @@ import {
     ActionType,
     YAxisType,
 } from 'klinecharts';
-import { X, Search, Trash2, Download, Share2, BookOpen, Check, Camera } from 'lucide-react';
+import { X, Search, Trash2, Download, Share2, BookOpen, Check, Camera, Scissors } from 'lucide-react';
 import api from '../api';
 import { useTheme } from '../context/ThemeContext';
 import { useLocale } from '../context/LocaleContext';
@@ -58,6 +58,11 @@ import {
     resolveNativeCandleType,
     resolveOverlayPointsAgainstCandles,
 } from './kline-replay/hooks/drawingOverlayUtils';
+import { formatCutPreviewTimestamp, resolveCutTargetCandle } from './kline-replay/hooks/cutPreviewUtils';
+import {
+    buildChartContextOrderAction,
+    resolveQuickTimeframeInput,
+} from './kline-replay/hooks/tradingViewUxUtils';
 import { useDrawingManager } from './kline-replay/hooks/useDrawingManager';
 import { useMultiPaneCharts } from './kline-replay/hooks/useMultiPaneCharts';
 import { useOrderExecution } from './kline-replay/hooks/useOrderExecution';
@@ -222,7 +227,9 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
     const { theme: chartTheme, toggleTheme } = useTheme();
     const ct = useChartTheme();
     const [dataSource, setDataSource] = useState<DataSourceMode>(saved?.dataSource || initialDataSource || 'TRADINGVIEW');
-    const [activeSourceLabel, setActiveSourceLabel] = useState<string>('TradingView');
+    const [activeSourceLabel, setActiveSourceLabel] = useState<string>('MT5 Market Feed');
+    const [availableBrokers, setAvailableBrokers] = useState<string[]>(['canonical']);
+    const [selectedBroker, setSelectedBroker] = useState<string>('canonical');
     const [isSynthetic, setIsSynthetic] = useState<boolean>(false);
     const [batchProgress, setBatchProgress] = useState<BatchLoadProgress | undefined>(undefined);
     const [syncEnabled, setSyncEnabled] = useState<boolean>(saved?.syncEnabled ?? initialSyncEnabled ?? true);
@@ -275,6 +282,14 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
         saved?.activeIndicators || initialActiveIndicators || []
     );
     const [indicatorSearch, setIndicatorSearch] = useState<string>('');
+    const [quickTfInput, setQuickTfInput] = useState<string | null>(null);
+    const [chartContextMenu, setChartContextMenu] = useState<{
+        x: number;
+        y: number;
+        price: number;
+        timestamp: number;
+        cutFullIndex: number | null;
+    } | null>(null);
     const [indicatorParamsByCode, setIndicatorParamsByCode] = useState<Record<string, string>>(() => {
         const initMap: Record<string, string> = {};
         AVAILABLE_INDICATORS.forEach((ind) => {
@@ -301,6 +316,7 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
     // Cross-hook bridge refs to keep hook invocation order strictly acyclic
     const setCutCandleBridgeRef = useRef<(v: boolean) => void>(() => {});
     const cutCandleModeBridgeRef = useRef<boolean>(false);
+    const commitCutAtFullIndexRef = useRef<((fullIndex: number) => void) | null>(null);
     const selectPrimaryPeriodBridgeRef = useRef<(per: Period) => void>(() => {});
     const auxChartsLiveRef = useRef<(Chart | null)[]>([null, null, null]);
 
@@ -766,6 +782,10 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
                     horizontal: { show: true, line: crossLine, text: crossText },
                     vertical: { show: true, line: crossLine, text: crossText },
                 },
+                overlay: {
+                    line: { size: 1, color: '#2962ff' },
+                    point: { radius: 4, activeRadius: 5, borderSize: 1.5, activeBorderSize: 1.5 },
+                } as any,
             });
 
             if (isCustomDrawn) {
@@ -1096,6 +1116,64 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
     setCutCandleBridgeRef.current = setCutCandleMode;
     cutCandleModeBridgeRef.current = cutCandleModeRef.current;
 
+    const [cutHoverPreview, setCutHoverPreview] = useState<{
+        x: number;
+        paneWidth: number;
+        paneHeight: number;
+        timestamp: number;
+        close: number;
+        visibleIndex: number;
+        fullIndex: number;
+        hiddenVisibleCount: number;
+        hiddenFullCount: number;
+    } | null>(null);
+
+    useEffect(() => {
+        if (!cutCandleMode) {
+            setCutHoverPreview(null);
+        }
+    }, [cutCandleMode]);
+
+    const commitCutAtFullIndex = useCallback(
+        (targetFullIdx: number) => {
+            const chart = chartRef.current;
+            const df = datafeedRef.current;
+            if (!chart || !df) return;
+            const full = df.getFullHistory();
+            if (full.length <= 1 || targetFullIdx < 0) return;
+
+            captureCurrentOverlayGeometries();
+            const sliced = df.setReplayIndex(targetFullIdx);
+            chart.applyNewData(sliced);
+            reanchorMountedOverlays(chart);
+            setReplayActive(true);
+            setAutoPlaying(false);
+            setCutCandleMode(false);
+            setCutHoverPreview(null);
+
+            const last = sliced[sliced.length - 1];
+            if (last) {
+                setLatestBar(last);
+                setLimitEntryPrice(String(last.close));
+                legendOverlayRef.current?.updateLegend(last, null, null);
+                const { currentSymbol: sym, currentPeriod: per } = liveRef.current;
+                recomputeOrdersAtCutoff(sym.ticker, per.text, last.timestamp, true);
+                void syncAuxChartsRef.current?.(sym, last.timestamp);
+            }
+        },
+        [
+            captureCurrentOverlayGeometries,
+            reanchorMountedOverlays,
+            setReplayActive,
+            setAutoPlaying,
+            setCutCandleMode,
+            setLatestBar,
+            setLimitEntryPrice,
+            recomputeOrdersAtCutoff,
+        ]
+    );
+    commitCutAtFullIndexRef.current = commitCutAtFullIndex;
+
     liveRef.current = {
         currentSymbol,
         currentPeriod,
@@ -1136,6 +1214,16 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
             void loadChartData(currentSymbol, currentPeriod, mode, replayActive, true);
         },
         [currentSymbol, currentPeriod, replayActive, loadChartData]
+    );
+
+    const handleSelectBroker = useCallback(
+        (nextBroker: string) => {
+            const clean = nextBroker || 'canonical';
+            setSelectedBroker(clean);
+            datafeedRef.current?.setBrokerScope(clean === 'canonical' ? undefined : clean);
+            void loadChartData(currentSymbol, currentPeriod, dataSource, replayActive, true);
+        },
+        [currentSymbol, currentPeriod, dataSource, replayActive, loadChartData]
     );
 
     const handleSelectCandleStyle = useCallback((styleId: ChartCandleStyleId) => {
@@ -1590,7 +1678,7 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
         zustandDismissExecutionEvent,
     } = syncController;
 
-    // Fetch Replay Limits on mount
+    // Fetch Replay Limits & Ingested MT5 Broker Feeds on mount
     useEffect(() => {
         api.get('/tradingview/replay-limits')
             .then((res) => {
@@ -1602,6 +1690,15 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
                             liveRef.current;
                         void loadChartDataRef.current?.(sym, per, mode, rp, true);
                     }
+                }
+            })
+            .catch(() => {});
+
+        api.get('/tradingview/brokers')
+            .then((res) => {
+                const list = Array.isArray(res?.data?.brokers) ? res.data.brokers : [];
+                if (list.length > 0) {
+                    setAvailableBrokers(Array.from(new Set(['canonical', ...list])));
                 }
             })
             .catch(() => {});
@@ -1669,25 +1766,15 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
         });
 
         chart.subscribeAction(ActionType.OnCandleBarClick, (data: any) => {
-            if (cutCandleModeRef.current && typeof data?.dataIndex === 'number' && datafeedRef.current) {
-                const full = datafeedRef.current.getFullHistory();
-                if (full.length > 5) {
-                    captureCurrentOverlayGeometries();
-                    const ratio = Math.max(0.05, Math.min(0.99, (data.dataIndex + 1) / full.length));
-                    const sliced = datafeedRef.current.setReplayMode(true, ratio, false);
-                    chart.applyNewData(sliced);
-                    reanchorMountedOverlays(chart);
-                    setReplayActive(true);
-                    setAutoPlaying(false);
-                    setCutCandleMode(false);
-                    const last = sliced[sliced.length - 1];
-                    if (last) {
-                        setLatestBar(last);
-                        legendOverlayRef.current?.updateLegend(last, null, null);
-                        const { currentSymbol: sym, currentPeriod: per } = liveRef.current;
-                        recomputeOrdersAtCutoff(sym.ticker, per.text, last.timestamp, true);
-                        syncAuxChartsRef.current?.(sym, last.timestamp);
-                    }
+            if (cutCandleModeRef.current && datafeedRef.current) {
+                const resolved = resolveCutTargetCandle(
+                    chart.getDataList() || [],
+                    datafeedRef.current.getFullHistory(),
+                    data?.dataIndex,
+                    data?.kLineData?.timestamp
+                );
+                if (resolved) {
+                    commitCutAtFullIndexRef.current?.(resolved.fullIndex);
                 }
             }
         });
@@ -1999,13 +2086,22 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
         [activeIndicators]
     );
 
-    // Global Keyboard Shortcuts
+    // Close right-click chart context menu on outside click
+    useEffect(() => {
+        if (!chartContextMenu) return;
+        const onPointerDown = () => setChartContextMenu(null);
+        window.addEventListener('pointerdown', onPointerDown);
+        return () => window.removeEventListener('pointerdown', onPointerDown);
+    }, [chartContextMenu]);
+
+    // Global Keyboard Shortcuts (TradingView-aligned)
     useEffect(() => {
         const onKeyDown = (e: KeyboardEvent) => {
             const target = e.target as HTMLElement | null;
-            if (target && ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName)) {
+            if (target && (['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName) || target.isContentEditable)) {
                 if (e.key === 'Escape') {
                     target.blur();
+                    setQuickTfInput(null);
                 }
                 return;
             }
@@ -2022,26 +2118,62 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
             } else if (e.key === 'ArrowLeft') {
                 e.preventDefault();
                 handleStepBackward();
-            } else if (e.altKey && (e.key === 'b' || e.key === 'B')) {
+            } else if (e.altKey && !e.shiftKey && (e.key === 'b' || e.key === 'B')) {
                 e.preventDefault();
                 setOrderSide('BUY');
                 executeOrderWithSide('BUY');
-            } else if (e.altKey && (e.key === 's' || e.key === 'S')) {
+            } else if (e.altKey && !e.shiftKey && (e.key === 's' || e.key === 'S')) {
                 e.preventDefault();
                 setOrderSide('SELL');
                 executeOrderWithSide('SELL');
-            } else if (e.altKey && (e.key === 'h' || e.key === 'H')) {
+            } else if (e.altKey && e.shiftKey && (e.key === 's' || e.key === 'S')) {
+                e.preventDefault();
+                handleSelectDrawingTool('tvShortPosition', undefined, isEn ? 'Short Position (R:R)' : 'Short Position (Venda R:R)', true);
+            } else if (e.altKey && e.shiftKey && (e.key === 'h' || e.key === 'H')) {
                 e.preventDefault();
                 const price = lastCrosshairPriceRef.current ?? latestBar?.close;
                 if (typeof price === 'number' && Number.isFinite(price)) {
                     placeHorizontalLineAtPrice(price, latestBar?.timestamp ?? Date.now(), currentSymbol.pricePrecision ?? 2);
                 }
-            } else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'f' || e.key === 'F')) {
+            } else if (e.altKey && !e.shiftKey && (e.key === 'h' || e.key === 'H')) {
+                e.preventDefault();
+                handleSelectDrawingTool('tvHorizontalSegment', undefined, isEn ? 'Horizontal Line (Point A → B)' : 'Linha Horizontal (Ponto A → B)', true);
+            } else if (e.altKey && (e.key === 't' || e.key === 'T')) {
+                e.preventDefault();
+                handleSelectDrawingTool('segment', undefined, isEn ? 'Trendline (Point A → B)' : 'Trendline (Ponto A → B)', true);
+            } else if (e.altKey && (e.key === 'v' || e.key === 'V')) {
+                e.preventDefault();
+                handleSelectDrawingTool('tvVerticalSegment', undefined, isEn ? 'Vertical Line (Point A → B)' : 'Linha Vertical (Ponto A → B)', true);
+            } else if (e.altKey && (e.key === 'c' || e.key === 'C')) {
+                e.preventDefault();
+                handleSelectDrawingTool('tvCrossline', undefined, isEn ? 'Crossline' : 'Crossline (Linha Cruzada)', true);
+            } else if (e.altKey && (e.key === 'r' || e.key === 'R')) {
+                e.preventDefault();
+                handleSelectDrawingTool('rayLine', undefined, 'Ray', true);
+            } else if (e.altKey && (e.key === 'j' || e.key === 'J')) {
+                e.preventDefault();
+                handleSelectDrawingTool('horizontalRayLine', undefined, 'Horizontal Ray', true);
+            } else if (e.altKey && (e.key === 'f' || e.key === 'F')) {
+                e.preventDefault();
+                handleSelectDrawingTool('fibonacciLine', undefined, isEn ? 'Fib Retracement' : 'Fib retracement (Retração Fib)', true);
+            } else if (e.altKey && (e.key === 'l' || e.key === 'L')) {
+                e.preventDefault();
+                handleSelectDrawingTool('tvLongPosition', undefined, isEn ? 'Long Position (R:R)' : 'Long Position (Compra R:R)', true);
+            } else if (!e.ctrlKey && !e.metaKey && !e.altKey && e.shiftKey && (e.key === 'm' || e.key === 'M')) {
+                e.preventDefault();
+                handleSelectDrawingTool('tvMeasureRuler', undefined, isEn ? 'Measure Ruler' : 'Measure Ruler (Preço, % e Velas)', true);
+            } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === 'm' || e.key === 'M')) {
+                e.preventDefault();
+                setMagnetMode((prev) => !prev);
+            } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === 'f' || e.key === 'F')) {
                 e.preventDefault();
                 setFocusWorkspaceMode((prev) => !prev);
-            } else if (!e.ctrlKey && !e.metaKey && !e.altKey && (e.key === 'c' || e.key === 'C')) {
+            } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && (e.key === 'c' || e.key === 'C')) {
                 e.preventDefault();
                 setCutCandleMode((prev) => !prev);
+            } else if (!e.ctrlKey && !e.metaKey && !e.altKey && /^[1-9]$/.test(e.key) && !indicatorModalOpen && !screenshotModalOpen) {
+                e.preventDefault();
+                setQuickTfInput(e.key);
             } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'z' || e.key === 'Z')) {
                 e.preventDefault();
                 undoStateRef.current();
@@ -2051,13 +2183,20 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
             ) {
                 e.preventDefault();
                 redoStateRef.current();
+            } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && (e.key === 'd' || e.key === 'D') && selectedDrawingId) {
+                e.preventDefault();
+                handleDuplicateDrawing(selectedDrawingId);
             } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedDrawingId) {
                 e.preventDefault();
                 handleRemoveDrawingById(selectedDrawingId);
             } else if (e.key === 'Escape') {
                 setIndicatorModalOpen(false);
+                setQuickTfInput(null);
+                setChartContextMenu(null);
                 setRightDrawer('none');
+                handleCancelPendingTool();
                 setCutCandleMode(false);
+                setCutHoverPreview(null);
                 setZoomAreaMode(false);
                 setZoomBox(null);
                 setIsFullscreen(false);
@@ -2068,6 +2207,9 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
     }, [
+        isEn,
+        indicatorModalOpen,
+        screenshotModalOpen,
         handleTogglePlay,
         handleStepForward,
         handleFastForward,
@@ -2075,11 +2217,15 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
         setOrderSide,
         executeOrderWithSide,
         selectedDrawingId,
+        handleDuplicateDrawing,
         handleRemoveDrawingById,
+        handleSelectDrawingTool,
+        handleCancelPendingTool,
         latestBar?.close,
         latestBar?.timestamp,
         currentSymbol.pricePrecision,
         placeHorizontalLineAtPrice,
+        setMagnetMode,
         setCutCandleMode,
         setZoomAreaMode,
         setZoomBox,
@@ -2217,6 +2363,9 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
                 sessionName={sessionName}
                 strategyName={strategyName}
                 sessionPairs={sessionPairs}
+                availableBrokers={availableBrokers}
+                selectedBroker={selectedBroker}
+                onSelectBroker={handleSelectBroker}
                 onBackToHub={onBackToHub ? handleBackToHubWithFlush : undefined}
                 batchProgress={batchProgress}
                 onLoadEarlierBatch={handleLoadEarlierBatch}
@@ -2263,6 +2412,42 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
                         <div
                             onMouseDownCapture={() => {
                                 if (focusedPaneIndex !== 0) setFocusedPaneIndex(0);
+                            }}
+                            onContextMenu={(e) => {
+                                if (cutCandleMode || zoomAreaMode) return;
+                                const chart = chartRef.current;
+                                const df = datafeedRef.current;
+                                if (!chart) return;
+                                e.preventDefault();
+                                const rect = e.currentTarget.getBoundingClientRect();
+                                const localX = e.clientX - rect.left;
+                                const localY = e.clientY - rect.top;
+                                const pt = chart.convertFromPixel([{ x: localX, y: localY }], {
+                                    paneId: 'candle_pane',
+                                }) as any;
+                                const resolved = Array.isArray(pt) ? pt[0] : pt;
+                                const price =
+                                    typeof resolved?.value === 'number' && Number.isFinite(resolved.value) && resolved.value > 0
+                                        ? resolved.value
+                                        : (lastCrosshairPriceRef.current ?? latestBar?.close ?? 0);
+                                if (!price || !Number.isFinite(price)) return;
+                                const cutTarget = df
+                                    ? resolveCutTargetCandle(
+                                          chart.getDataList() || [],
+                                          df.getFullHistory(),
+                                          resolved?.dataIndex,
+                                          resolved?.timestamp
+                                      )
+                                    : null;
+                                const clampedX = Math.max(8, Math.min(rect.width - 228, localX));
+                                const clampedY = Math.max(8, Math.min(rect.height - 220, localY));
+                                setChartContextMenu({
+                                    x: clampedX,
+                                    y: clampedY,
+                                    price,
+                                    timestamp: cutTarget?.bar?.timestamp ?? resolved?.timestamp ?? latestBar?.timestamp ?? Date.now(),
+                                    cutFullIndex: cutTarget ? cutTarget.fullIndex : null,
+                                });
                             }}
                             className={`relative w-full h-full min-w-0 min-h-0 bg-surface overflow-hidden ${
                                 layoutMode === '1+2' ? 'row-span-2' : ''
@@ -2468,10 +2653,86 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
                                 </div>
                             )}
 
-                            {/* CUT CANDLE INTERACTIVE OVERLAY */}
+                            {/* CUT CANDLE INTERACTIVE OVERLAY (TradingView-style live hover preview) */}
                             {cutCandleMode && (
                                 <div
-                                    className="absolute inset-0 z-30 cursor-crosshair select-none"
+                                    className="absolute inset-0 z-30 cursor-crosshair select-none overflow-hidden"
+                                    onMouseMove={(e) => {
+                                        const chart = chartRef.current;
+                                        const df = datafeedRef.current;
+                                        if (!chart || !df) return;
+                                        const rect = e.currentTarget.getBoundingClientRect();
+                                        const localX = e.clientX - rect.left;
+                                        const localY = e.clientY - rect.top;
+                                        const ctx = getCandlePaneAndYAxis(chart);
+                                        const mainBounding = ctx?.pane?.getMainWidget?.()?.getBounding?.();
+                                        const paneWidth = mainBounding?.width || Math.max(120, rect.width - 68);
+                                        const paneHeight = mainBounding?.height || Math.max(140, rect.height - 28);
+
+                                        if (localX > paneWidth || localY > paneHeight) {
+                                            setCutHoverPreview(null);
+                                            return;
+                                        }
+
+                                        const pt = chart.convertFromPixel([{ x: localX, y: localY }], {
+                                            paneId: 'candle_pane',
+                                        }) as any;
+                                        const resolved = Array.isArray(pt) ? pt[0] : pt;
+                                        const visibleList = chart.getDataList() || [];
+                                        const full = df.getFullHistory();
+                                        const target = resolveCutTargetCandle(
+                                            visibleList,
+                                            full,
+                                            resolved?.dataIndex,
+                                            resolved?.timestamp
+                                        );
+                                        if (!target) {
+                                            setCutHoverPreview(null);
+                                            return;
+                                        }
+
+                                        const pxRaw = chart.convertToPixel(
+                                            [{ dataIndex: target.visibleIndex, value: target.bar.close }],
+                                            { paneId: 'candle_pane' }
+                                        ) as any;
+                                        const pxObj = Array.isArray(pxRaw) ? pxRaw[0] : pxRaw;
+                                        const snappedX =
+                                            typeof pxObj?.x === 'number' && Number.isFinite(pxObj.x)
+                                                ? Math.max(0, Math.min(paneWidth, pxObj.x))
+                                                : Math.max(0, Math.min(paneWidth, localX));
+
+                                        legendOverlayRef.current?.updateLegend(target.bar, localY, target.bar.close);
+                                        setCutHoverPreview({
+                                            x: snappedX,
+                                            paneWidth,
+                                            paneHeight,
+                                            timestamp: target.bar.timestamp,
+                                            close: target.bar.close,
+                                            visibleIndex: target.visibleIndex,
+                                            fullIndex: target.fullIndex,
+                                            hiddenVisibleCount: target.hiddenVisibleCount,
+                                            hiddenFullCount: target.hiddenFullCount,
+                                        });
+                                    }}
+                                    onMouseLeave={() => setCutHoverPreview(null)}
+                                    onContextMenu={(e) => {
+                                        e.preventDefault();
+                                        setCutCandleMode(false);
+                                        setCutHoverPreview(null);
+                                    }}
+                                    onWheel={(e) => {
+                                        const chart = chartRef.current;
+                                        if (!chart) return;
+                                        const rect = e.currentTarget.getBoundingClientRect();
+                                        const localX = e.clientX - rect.left;
+                                        const localY = e.clientY - rect.top;
+                                        if (Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 0) {
+                                            chart.scrollByDistance(-e.deltaX, 0);
+                                        } else if (Math.abs(e.deltaY) > 0) {
+                                            const scale = e.deltaY < 0 ? 1.12 : 0.89;
+                                            chart.zoomAtCoordinate(scale, { x: localX, y: localY });
+                                        }
+                                    }}
                                     onClick={(e) => {
                                         const chart = chartRef.current;
                                         const df = datafeedRef.current;
@@ -2483,53 +2744,232 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
                                             paneId: 'candle_pane',
                                         }) as any;
                                         const resolved = Array.isArray(pt) ? pt[0] : pt;
-                                        const clickedIdx = resolved?.dataIndex;
-                                        const clickedTs = resolved?.timestamp;
-
-                                        const full = df.getFullHistory();
-                                        if (full.length > 5) {
-                                            let targetFullIdx = -1;
-                                            if (typeof clickedTs === 'number' && clickedTs > 0) {
-                                                targetFullIdx = full.findIndex((b) => b.timestamp >= clickedTs);
-                                            }
-                                            if (targetFullIdx < 0 && typeof clickedIdx === 'number') {
-                                                const visibleList = chart.getDataList() || [];
-                                                const targetBar =
-                                                    visibleList[Math.max(0, Math.min(visibleList.length - 1, clickedIdx))];
-                                                if (targetBar) {
-                                                    targetFullIdx = full.findIndex(
-                                                        (b) => b.timestamp >= targetBar.timestamp
-                                                    );
-                                                }
-                                            }
-                                            if (targetFullIdx >= 0) {
-                                                captureCurrentOverlayGeometries();
-                                                const ratio = Math.max(
-                                                    0.05,
-                                                    Math.min(0.99, (targetFullIdx + 1) / full.length)
-                                                );
-                                                const sliced = df.setReplayMode(true, ratio, false);
-                                                chart.applyNewData(sliced);
-                                                reanchorMountedOverlays(chart);
-                                                setReplayActive(true);
-                                                setAutoPlaying(false);
-                                                setCutCandleMode(false);
-                                                const last = sliced[sliced.length - 1];
-                                                if (last) {
-                                                    setLatestBar(last);
-                                                    legendOverlayRef.current?.updateLegend(last, null, null);
-                                                    const { currentSymbol: sym, currentPeriod: per } = liveRef.current;
-                                                    recomputeOrdersAtCutoff(sym.ticker, per.text, last.timestamp, true);
-                                                    void syncAllAuxCharts(sym, last.timestamp);
-                                                }
-                                            }
+                                        const target = resolveCutTargetCandle(
+                                            chart.getDataList() || [],
+                                            df.getFullHistory(),
+                                            resolved?.dataIndex,
+                                            resolved?.timestamp
+                                        );
+                                        if (target) {
+                                            commitCutAtFullIndex(target.fullIndex);
+                                        } else if (cutHoverPreview) {
+                                            commitCutAtFullIndex(cutHoverPreview.fullIndex);
                                         }
                                     }}
-                                />
+                                >
+                                    {cutHoverPreview && (
+                                        <>
+                                            {/* Shaded future candles area to be hidden on cut */}
+                                            <div
+                                                className="pointer-events-none absolute top-0 bg-slate-950/45 dark:bg-slate-950/60 backdrop-blur-[1px] transition-[left,width] duration-75"
+                                                style={{
+                                                    left: cutHoverPreview.x,
+                                                    width: Math.max(0, cutHoverPreview.paneWidth - cutHoverPreview.x),
+                                                    height: cutHoverPreview.paneHeight,
+                                                }}
+                                            />
+                                            {/* Crisp vertical cut line aligned to hovered candle */}
+                                            <div
+                                                className="pointer-events-none absolute top-0 w-[1.5px] -translate-x-1/2 bg-[#2962ff] shadow-[0_0_10px_rgba(41,98,255,0.75)]"
+                                                style={{
+                                                    left: cutHoverPreview.x,
+                                                    height: cutHoverPreview.paneHeight,
+                                                }}
+                                            />
+                                            {/* Floating TradingView-style cut preview badge */}
+                                            <div
+                                                className="pointer-events-none absolute -translate-x-1/2 px-2.5 py-1 rounded-md bg-[#2962ff] text-white text-[11px] font-semibold shadow-xl border border-white/20 flex items-center gap-1.5 whitespace-nowrap"
+                                                style={{
+                                                    left: Math.max(
+                                                        110,
+                                                        Math.min(cutHoverPreview.paneWidth - 110, cutHoverPreview.x)
+                                                    ),
+                                                    top: Math.max(44, cutHoverPreview.paneHeight - 36),
+                                                }}
+                                            >
+                                                <Scissors size={12} className="shrink-0" />
+                                                <span className="font-mono">
+                                                    {formatCutPreviewTimestamp(
+                                                        cutHoverPreview.timestamp,
+                                                        locale,
+                                                        timezone
+                                                    )}
+                                                </span>
+                                                <span className="opacity-75">·</span>
+                                                <span className="font-mono">
+                                                    {cutHoverPreview.close.toFixed(decimals)}
+                                                </span>
+                                                {cutHoverPreview.hiddenVisibleCount > 0 && (
+                                                    <span className="ml-0.5 px-1.5 py-0.2 rounded bg-black/25 font-mono text-[10px]">
+                                                        -{cutHoverPreview.hiddenVisibleCount}{' '}
+                                                        {isEn ? 'bars' : 'velas'}
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </>
+                                    )}
+                                </div>
                             )}
 
                             {/* NATIVE KLINECHARTS PRIMARY CANVAS */}
                             <div ref={chartDivRef} className={`w-full h-full ${zoomAreaMode ? 'cursor-zoom-in' : ''}`} />
+
+                            {/* TRADINGVIEW-STYLE CHART RIGHT-CLICK CONTEXT MENU */}
+                            {chartContextMenu && (
+                                <div
+                                    onPointerDown={(e) => e.stopPropagation()}
+                                    onContextMenu={(e) => e.preventDefault()}
+                                    style={{ left: chartContextMenu.x, top: chartContextMenu.y }}
+                                    className="absolute z-40 w-56 rounded-xl border border-line-strong bg-surface/95 backdrop-blur-md shadow-2xl py-1.5 text-xs text-fg select-none"
+                                >
+                                    {(['BUY', 'SELL'] as const).map((side) => {
+                                        const act = buildChartContextOrderAction(
+                                            side,
+                                            chartContextMenu.price,
+                                            latestBar?.close ?? chartContextMenu.price
+                                        );
+                                        return (
+                                            <button
+                                                key={side}
+                                                type="button"
+                                                onClick={() => {
+                                                    setOrderSide(act.side);
+                                                    setOrderType(act.orderType);
+                                                    setLimitEntryPrice(chartContextMenu.price.toFixed(decimals));
+                                                    setRightDrawer('trade');
+                                                    setChartContextMenu(null);
+                                                }}
+                                                className="w-full px-3 py-1.5 flex items-center justify-between gap-2 hover:bg-surface-2 transition-colors cursor-pointer text-left"
+                                            >
+                                                <span className={`font-semibold ${side === 'BUY' ? 'text-sky-400' : 'text-rose-400'}`}>
+                                                    {isEn ? act.labelEn : act.labelPt}
+                                                </span>
+                                                <span className="font-mono text-[11px] text-fg-muted">
+                                                    @ {chartContextMenu.price.toFixed(decimals)}
+                                                </span>
+                                            </button>
+                                        );
+                                    })}
+                                    <div className="my-1 border-t border-line-subtle" />
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            placeHorizontalLineAtPrice(
+                                                chartContextMenu.price,
+                                                chartContextMenu.timestamp,
+                                                decimals
+                                            );
+                                            setChartContextMenu(null);
+                                        }}
+                                        className="w-full px-3 py-1.5 flex items-center justify-between hover:bg-surface-2 transition-colors cursor-pointer text-left"
+                                    >
+                                        <span>{isEn ? 'Add Horizontal Line' : 'Linha Horizontal no Preço'}</span>
+                                        <span className="font-mono text-[10px] text-fg-subtle">⌥⇧ H</span>
+                                    </button>
+                                    {chartContextMenu.cutFullIndex !== null && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                const idx = chartContextMenu.cutFullIndex!;
+                                                setChartContextMenu(null);
+                                                commitCutAtFullIndex(idx);
+                                            }}
+                                            className="w-full px-3 py-1.5 flex items-center justify-between hover:bg-surface-2 transition-colors cursor-pointer text-left"
+                                        >
+                                            <span className="flex items-center gap-1.5">
+                                                <Scissors size={12} className="text-sky-400" />
+                                                <span>{isEn ? 'Cut Replay Here' : 'Cortar Replay Aqui'}</span>
+                                            </span>
+                                            <span className="font-mono text-[10px] text-fg-subtle">C</span>
+                                        </button>
+                                    )}
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            void navigator.clipboard?.writeText?.(chartContextMenu.price.toFixed(decimals)).catch(() => {});
+                                            setChartContextMenu(null);
+                                        }}
+                                        className="w-full px-3 py-1.5 flex items-center justify-between hover:bg-surface-2 transition-colors cursor-pointer text-left"
+                                    >
+                                        <span>{isEn ? 'Copy Price' : 'Copiar Preço'}</span>
+                                        <span className="font-mono text-[11px] text-fg-muted">
+                                            {chartContextMenu.price.toFixed(decimals)}
+                                        </span>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        onClick={() => {
+                                            handleResetYAxisAutoScale();
+                                            setChartContextMenu(null);
+                                        }}
+                                        className="w-full px-3 py-1.5 flex items-center justify-between hover:bg-surface-2 transition-colors cursor-pointer text-left"
+                                    >
+                                        <span>{isEn ? 'Reset Chart Scale (Auto)' : 'Ajustar Escala (Auto)'}</span>
+                                        <span className="font-mono text-[10px] text-fg-subtle">A</span>
+                                    </button>
+                                </div>
+                            )}
+
+                            {/* TRADINGVIEW-STYLE QUICK TIMEFRAME TYPING MODAL */}
+                            {quickTfInput !== null && (() => {
+                                const resolvedPeriod = resolveQuickTimeframeInput(quickTfInput);
+                                return (
+                                    <div
+                                        onClick={() => setQuickTfInput(null)}
+                                        className="absolute inset-0 z-50 flex items-center justify-center bg-black/25 backdrop-blur-[1px]"
+                                    >
+                                        <div
+                                            onClick={(e) => e.stopPropagation()}
+                                            className="w-72 rounded-xl border border-line-strong bg-surface/95 shadow-2xl p-3.5 space-y-2.5"
+                                        >
+                                            <div className="flex items-center justify-between">
+                                                <span className="text-[11px] font-bold uppercase tracking-wider text-fg-muted">
+                                                    {isEn ? 'Change interval' : 'Alterar intervalo'}
+                                                </span>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => setQuickTfInput(null)}
+                                                    className="text-fg-subtle hover:text-fg cursor-pointer"
+                                                >
+                                                    <X size={13} />
+                                                </button>
+                                            </div>
+                                            <input
+                                                autoFocus
+                                                type="text"
+                                                value={quickTfInput}
+                                                onChange={(e) => setQuickTfInput(e.target.value.slice(0, 8))}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                        e.preventDefault();
+                                                        if (resolvedPeriod) {
+                                                            handleSelectPeriod(resolvedPeriod);
+                                                            setQuickTfInput(null);
+                                                        }
+                                                    } else if (e.key === 'Escape') {
+                                                        e.preventDefault();
+                                                        setQuickTfInput(null);
+                                                    }
+                                                }}
+                                                placeholder={isEn ? '1, 5, 15, 60, 4h, D, W' : '1, 5, 15, 60, 4h, D, W'}
+                                                className="w-full px-3 py-2 rounded-lg bg-surface-2 border border-line text-sm font-mono font-bold text-fg focus:outline-none focus:border-accent"
+                                            />
+                                            <div className="flex items-center justify-between text-[11px]">
+                                                <span className="text-fg-subtle">
+                                                    {resolvedPeriod
+                                                        ? `${isEn ? 'Apply:' : 'Aplicar:'} ${resolvedPeriod.text.toUpperCase()}`
+                                                        : isEn
+                                                          ? 'Supported: 1, 5, 15, 30, 60, 4h, D, W'
+                                                          : 'Suportados: 1, 5, 15, 30, 60, 4h, D, W'}
+                                                </span>
+                                                <span className="font-mono text-[10px] px-1.5 py-0.5 rounded bg-surface-2 text-fg-muted">
+                                                    Enter ↵
+                                                </span>
+                                            </div>
+                                        </div>
+                                    </div>
+                                );
+                            })()}
 
                             {/* Y-AXIS QUICK CONTROLS ([+] [-] [A] [L]) */}
                             <div

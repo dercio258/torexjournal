@@ -159,8 +159,11 @@ export class DashboardController {
         @Query('accountId') queryAccountId?: string
     ) {
         const accountId = this.resolveAccountId(req, queryAccountId || req.body?.accountId);
-        let imageUrl = `/uploads/${file.filename}`;
-        if (this.r2Storage && file?.buffer) {
+        if (!file?.buffer) {
+            throw new BadRequestException('Nenhum arquivo de imagem recebido.');
+        }
+        let imageUrl: string;
+        if (this.r2Storage) {
             const mime = String(file?.mimetype || '').toLowerCase();
             const ext = mime.includes('webp')
                 ? 'webp'
@@ -177,6 +180,8 @@ export class DashboardController {
                 contentType: file.mimetype,
             });
             imageUrl = stored.url;
+        } else {
+            throw new BadRequestException('Armazenamento privado de mídia indisponível.');
         }
         await this.dashboardService.saveMentalLogImage(req.user.id, imageUrl, session, accountId);
         return { imageUrl };

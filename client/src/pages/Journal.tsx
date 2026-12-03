@@ -22,6 +22,7 @@ import {
     updateGeneralNoteOfflineAware,
     uploadJournalImageOfflineAware,
 } from '../services/offlineMutations';
+import { getCurrentUserScope } from '../services/offlineDb';
 import { useAuth } from '../context/AuthContext';
 import { useAccount } from '../context/AccountContext';
 import { useDashboardFilters } from '../context/DashboardFilterContext';
@@ -59,6 +60,12 @@ import {
 
 const FALLBACK_STORAGE_KEY = 'torex_journal_fallback_v2';
 
+function getScopedJournalFallbackKey(): string | null {
+    const scope = getCurrentUserScope();
+    if (!scope || scope === 'anon') return null;
+    return `${FALLBACK_STORAGE_KEY}:${scope}`;
+}
+
 interface FallbackStore {
     dailyNotes: Record<string, DailyNotePayload>;
     tradeNotes: Record<
@@ -78,15 +85,21 @@ interface FallbackStore {
 
 function loadFallbackStore(): FallbackStore {
     try {
-        const raw = localStorage.getItem(FALLBACK_STORAGE_KEY);
-        if (raw) {
-            const parsed = JSON.parse(raw);
-            return {
-                dailyNotes: parsed.dailyNotes || {},
-                tradeNotes: parsed.tradeNotes || {},
-                generalNotes: Array.isArray(parsed.generalNotes) ? parsed.generalNotes : [],
-                templates: Array.isArray(parsed.templates) ? parsed.templates : [],
-            };
+        if (localStorage.getItem(FALLBACK_STORAGE_KEY) !== null) {
+            localStorage.removeItem(FALLBACK_STORAGE_KEY);
+        }
+        const scopedKey = getScopedJournalFallbackKey();
+        if (scopedKey) {
+            const raw = localStorage.getItem(scopedKey);
+            if (raw) {
+                const parsed = JSON.parse(raw);
+                return {
+                    dailyNotes: parsed.dailyNotes || {},
+                    tradeNotes: parsed.tradeNotes || {},
+                    generalNotes: Array.isArray(parsed.generalNotes) ? parsed.generalNotes : [],
+                    templates: Array.isArray(parsed.templates) ? parsed.templates : [],
+                };
+            }
         }
     } catch {
         // ignore storage errors
@@ -101,7 +114,9 @@ function loadFallbackStore(): FallbackStore {
 
 function saveFallbackStore(store: FallbackStore) {
     try {
-        localStorage.setItem(FALLBACK_STORAGE_KEY, JSON.stringify(store));
+        const scopedKey = getScopedJournalFallbackKey();
+        if (!scopedKey) return;
+        localStorage.setItem(scopedKey, JSON.stringify(store));
     } catch {
         // ignore quota errors
     }

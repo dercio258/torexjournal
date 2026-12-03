@@ -10,6 +10,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import { LocaleRouter } from './context/LocaleContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { GuestRoute } from './components/GuestRoute';
+import { AppErrorBoundary } from './components/ui/AppErrorBoundary';
 import {
     AppShellSkeleton,
     PricingSkeleton,
@@ -144,6 +145,7 @@ function App() {
             <ThemeProvider>
                 <AuthProvider>
                     <LocaleRouter>
+                        <AppErrorBoundary>
                         <Routes>
                             {/* Fast Public Marketing Entry (PT on / and /pt, dedicated EN on /en via LocaleRouter) */}
                             <Route path="/" element={<Landing />} />
@@ -416,6 +418,7 @@ function App() {
                             {/* Fallback */}
                             <Route path="*" element={<Navigate to="/dashboard" replace />} />
                         </Routes>
+                        </AppErrorBoundary>
                         <PwaRuntimeBridge />
                         <DevtoolsMount />
                     </LocaleRouter>

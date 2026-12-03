@@ -22,6 +22,7 @@ import {
 } from '../services/backtestSessionSnapshot';
 import { computeStats } from '../components/kline-replay/engine';
 import { computeOrdersSignature, sanitizeValidatedOrders } from '../schemas/backtestContracts';
+import { getCurrentUserScope } from '../services/offlineDb';
 
 export interface ReplayStateSnapshot {
     schemaVersion?: 2;
@@ -154,14 +155,20 @@ export function publishBacktestCrossTabEvent(message: {
     sessionId: string;
     revision: number;
     updatedAtMs: number;
+    userScope?: string;
 }): void {
     try {
-        getBacktestBroadcastChannel()?.postMessage(message);
+        const userScope = message.userScope || getCurrentUserScope();
+        if (!userScope || userScope === 'anon') return;
+        getBacktestBroadcastChannel()?.postMessage({
+            ...message,
+            userScope,
+        });
     } catch (_) {}
 }
 
 export function subscribeBacktestCrossTabEvents(
-    listener: (msg: { type: string; sessionId: string; revision: number; updatedAtMs: number }) => void
+    listener: (msg: { type: string; sessionId: string; revision: number; updatedAtMs: number; userScope?: string }) => void
 ): () => void {
     if (typeof window === 'undefined' || typeof BroadcastChannel === 'undefined') {
         return () => {};
@@ -170,6 +177,10 @@ export function subscribeBacktestCrossTabEvents(
         const ch = new BroadcastChannel(BROADCAST_CHANNEL_NAME);
         const handler = (ev: MessageEvent) => {
             if (ev?.data && typeof ev.data === 'object') {
+                const currentScope = getCurrentUserScope();
+                if (!currentScope || currentScope === 'anon' || ev.data.userScope !== currentScope) {
+                    return;
+                }
                 listener(ev.data);
             }
         };
@@ -417,6 +428,12 @@ function persistUnifiedSnapshotLocalAndIDB(
     v2Snap: BacktestSessionSnapshotV2,
     onDone?: () => void
 ): void {
+    const capturedScope = getCurrentUserScope();
+    const capturedToken = typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null;
+    if (!capturedToken || !capturedScope || capturedScope === 'anon') {
+        return;
+    }
+
     const sid = sessionId || 'default_replay_session';
     writeLocalReplaySnapshot(sid, v2Snap);
     publishBacktestCrossTabEvent({
@@ -424,10 +441,17 @@ function persistUnifiedSnapshotLocalAndIDB(
         sessionId: sid,
         revision: v2Snap.revision,
         updatedAtMs: v2Snap.updatedAtMs,
+        userScope: capturedScope,
     });
 
     if (idbSaveTimer) clearTimeout(idbSaveTimer);
     idbSaveTimer = setTimeout(() => {
+        idbSaveTimer = null;
+        const activeToken = typeof localStorage !== 'undefined' ? localStorage.getItem('token') : null;
+        const activeScope = getCurrentUserScope();
+        if (!activeToken || activeToken !== capturedToken || activeScope !== capturedScope) {
+            return;
+        }
         const snapStats = computeStats(v2Snap.orders || [], 100000);
         saveEncryptedSessionToIDB(sid, {
             schemaVersion: BACKTEST_SNAPSHOT_SCHEMA_VERSION,
@@ -697,9 +721,21 @@ export const useReplaySessionStore = create<ReplaySessionStore>((set, get) => ({
     },
 
     clearSessionMemory: () => {
+        if (idbSaveTimer) {
+            clearTimeout(idbSaveTimer);
+            idbSaveTimer = null;
+        }
+        lastComputedSignature = '';
         set({
+            sessionId: '',
+            revision: 0,
             pastStates: [],
             futureStates: [],
+            currentSnapshot: null,
+            syncStatus: 'idle',
+            offlineOutboxCount: 0,
+            lastSavedAt: null,
+            moveCounter: 0,
             executionFeed: [],
         });
     },

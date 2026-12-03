@@ -229,6 +229,10 @@ export const AccountProvider: React.FC<{ children: React.ReactNode }> = ({ child
         if (!token) {
             setAccounts([]);
             writeCachedAccounts([]);
+            setSelectedAccountId('all');
+            try {
+                localStorage.removeItem('torex_selected_account_id');
+            } catch {}
             setIsLoading(false);
             return;
         }
@@ -281,18 +285,27 @@ export const AccountProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }, [token]);
 
     useEffect(() => {
+        let cancelled = false;
         if (token) {
             const scope = getCurrentUserScope();
-            void listUserAccountsFromIDB(scope).then((stored) => {
-                if (stored.length > 0) {
-                    setAccounts((prev) =>
-                        prev.length === 0 ? (stored as TradingAccount[]) : prev
-                    );
-                    setIsLoading(false);
-                }
-            });
+            if (scope && scope !== 'anon') {
+                void listUserAccountsFromIDB(scope).then((stored) => {
+                    if (cancelled || localStorage.getItem('token') !== token || getCurrentUserScope() !== scope) {
+                        return;
+                    }
+                    if (stored.length > 0) {
+                        setAccounts((prev) =>
+                            prev.length === 0 ? (stored as TradingAccount[]) : prev
+                        );
+                        setIsLoading(false);
+                    }
+                });
+            }
         }
         refreshAccounts();
+        return () => {
+            cancelled = true;
+        };
     }, [token, refreshAccounts]);
 
     useEffect(() => {

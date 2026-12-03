@@ -645,24 +645,44 @@ export function useOrderExecution({
             }
         }
 
-        // 1) Interactive horizontal price lines for currently OPEN or PENDING orders
+        // 1) Interactive TradingView-style price lines & PnL pills for OPEN and PENDING orders
         const activeOrPending = symbolOrders.filter((o) => o.status === 'OPEN' || o.status === 'PENDING');
 
+        const formatMoneyTag = (val: number) => `${val >= 0 ? '+' : '-'}$${Math.abs(val).toFixed(2)}`;
+
         activeOrPending.forEach((ord) => {
+            const lots = Number(ord.lots) || 0.01;
+            const isPending = ord.status === 'PENDING';
+
             if (ord.entryPrice > 0) {
+                const entryColor = isPending ? '#f59e0b' : ord.side === 'BUY' ? '#0ea5e9' : '#f43f5e';
+                const entryLabel = `${isPending ? `${ord.orderType || 'LIMIT'} ` : ''}${ord.side} ${lots.toFixed(2)}L`;
+                const rBadge =
+                    typeof ord.rMultiple === 'number' && Number.isFinite(ord.rMultiple) && ord.rMultiple !== 0
+                        ? ` (${ord.rMultiple >= 0 ? '+' : ''}${ord.rMultiple.toFixed(2)}R)`
+                        : '';
+                const entrySublabel = isPending
+                    ? isEn
+                        ? 'PENDING'
+                        : 'AGUARDANDO'
+                    : `${formatMoneyTag(Number(ord.pnl) || 0)}${rBadge}`;
+
                 const entryId = chart.createOverlay({
-                    name: 'priceLine',
+                    name: 'replayOrderPreviewLine',
                     points: [{ value: ord.entryPrice }],
-                    lock: ord.status !== 'PENDING',
-                    styles: {
-                        line: {
-                            color: ct.label,
-                            size: 1.5,
-                            style: LineType.Solid,
-                        },
+                    lock: !isPending,
+                    extendData: {
+                        role: 'ENTRY',
+                        label: entryLabel,
+                        sublabel: entrySublabel,
+                        color: entryColor,
+                        decimals: dec,
+                        price: ord.entryPrice,
+                        solid: !isPending,
+                        locked: !isPending,
                     },
                     onPressedMoveEnd: (event: any) => {
-                        if (ord.status !== 'PENDING') return false;
+                        if (!isPending) return false;
                         const nextVal = event?.overlay?.points?.[0]?.value;
                         if (typeof nextVal !== 'number' || !Number.isFinite(nextVal) || nextVal <= 0) return false;
                         const nextEntry = roundPrice(nextVal);
@@ -700,17 +720,23 @@ export function useOrderExecution({
             }
 
             if (ord.stopLoss > 0) {
+                const slPnl = calculateLotBasedPnl(ord.symbol, ord.side, ord.entryPrice, ord.stopLoss, lots);
+                const isProtectedSl = slPnl >= -0.01;
+                const slColor = isProtectedSl ? '#10b981' : '#ef4444';
+                const slSublabel =
+                    Math.abs(slPnl) < 0.01 ? 'BE $0.00' : formatMoneyTag(slPnl);
+
                 const slId = chart.createOverlay({
-                    name: 'priceLine',
+                    name: 'replayOrderPreviewLine',
                     points: [{ value: ord.stopLoss }],
                     lock: false,
-                    styles: {
-                        line: {
-                            color: ct.neg,
-                            size: 1.25,
-                            style: LineType.Dashed,
-                            dashedValue: [4, 4],
-                        },
+                    extendData: {
+                        role: 'SL',
+                        label: isProtectedSl ? 'SL/BE' : 'SL',
+                        sublabel: slSublabel,
+                        color: slColor,
+                        decimals: dec,
+                        price: ord.stopLoss,
                     },
                     onPressedMoveEnd: (event: any) => {
                         const nextVal = event?.overlay?.points?.[0]?.value;
@@ -745,17 +771,24 @@ export function useOrderExecution({
             }
 
             if (ord.takeProfit > 0) {
+                const tpPnl = calculateLotBasedPnl(ord.symbol, ord.side, ord.entryPrice, ord.takeProfit, lots);
+                const riskDist = ord.stopLoss > 0 ? Math.abs(ord.entryPrice - ord.stopLoss) : 0;
+                const projRr =
+                    riskDist > 1e-8
+                        ? ` (${(Math.abs(ord.takeProfit - ord.entryPrice) / riskDist).toFixed(2)}R)`
+                        : '';
+
                 const tpId = chart.createOverlay({
-                    name: 'priceLine',
+                    name: 'replayOrderPreviewLine',
                     points: [{ value: ord.takeProfit }],
                     lock: false,
-                    styles: {
-                        line: {
-                            color: ct.pos,
-                            size: 1.25,
-                            style: LineType.Dashed,
-                            dashedValue: [4, 4],
-                        },
+                    extendData: {
+                        role: 'TP',
+                        label: 'TP',
+                        sublabel: `${formatMoneyTag(tpPnl)}${projRr}`,
+                        color: '#10b981',
+                        decimals: dec,
+                        price: ord.takeProfit,
                     },
                     onPressedMoveEnd: (event: any) => {
                         const nextVal = event?.overlay?.points?.[0]?.value;

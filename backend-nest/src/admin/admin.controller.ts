@@ -233,7 +233,7 @@ export class AdminController {
         const secret = getAdminJwtSecret(this.configService);
         const jti = randomUUID();
         const token = this.jwtService.sign(
-            { email: adminEmail, role: 'admin', isAdmin: true, jti },
+            { email: adminEmail, role: 'admin', isAdmin: true, otpVerified: true, jti },
             { secret, expiresIn: '12h' },
         );
 

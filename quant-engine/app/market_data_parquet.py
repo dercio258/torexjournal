@@ -3,11 +3,9 @@ Real Historical Market Data Parquet Lake for Quant Engine (Phase 2).
 
 Fetches, sanitizes (Polars OHLC invariants + deduplication), atomically persists
 (zstd Parquet + .meta.json), catalogs, and resamples real market bars from:
-  - Direct MT5 / TradingView mirror push (`MT5_TV`)
-  - Binance Public REST Klines (`/api/v3/klines`)
-  - Yahoo Finance Chart v8 (`GC=F`, `EURUSD=X`, `NQ=F`, etc.)
-With graceful offline fallback to `ohlcv_polars` synthetic Parquet when network
-providers are unreachable.
+  - Direct MT5 / Market Data Lake mirror push (`MT5_TV`)
+  - Binance Public REST Klines (`/api/v3/klines`) for crypto spot pairs
+With graceful offline fallback to `ohlcv_polars` synthetic Parquet only for DEMO mode.
 """
 
 from __future__ import annotations
@@ -89,31 +87,6 @@ BINANCE_SYMBOL_MAP: dict[str, str] = {
     "BNBUSDT": "BNBUSDT",
     "PAXGUSD": "PAXGUSDT",
     "PAXGUSDT": "PAXGUSDT",
-}
-
-YAHOO_SYMBOL_MAP: dict[str, str] = {
-    "XAUUSD": "GC=F",
-    "GOLD": "GC=F",
-    "XAGUSD": "SI=F",
-    "EURUSD": "EURUSD=X",
-    "GBPUSD": "GBPUSD=X",
-    "USDJPY": "JPY=X",
-    "AUDUSD": "AUDUSD=X",
-    "USDCAD": "CAD=X",
-    "USDCHF": "CHF=X",
-    "NAS100": "NQ=F",
-    "USTEC": "NQ=F",
-    "NQ1": "NQ=F",
-    "NDX": "^NDX",
-    "US30": "YM=F",
-    "DJ30": "YM=F",
-    "SPX500": "ES=F",
-    "US500": "ES=F",
-    "GER40": "^GDAXI",
-    "BTCUSD": "BTC-USD",
-    "BTCUSDT": "BTC-USD",
-    "ETHUSD": "ETH-USD",
-    "SOLUSD": "SOL-USD",
 }
 
 _LOCK_GUARD = threading.Lock()
@@ -354,8 +327,16 @@ def _fetch_binance_klines(symbol: str, timeframe: str, bars_count: int) -> Optio
                 params: dict[str, Any] = {"symbol": pair, "interval": interval, "limit": 1000}
                 if end_time is not None:
                     params["endTime"] = end_time
-                resp = client.get("https://api.binance.com/api/v3/klines", params=params)
-                if resp.status_code != 200:
+                resp = None
+                for host in ("https://data-api.binance.vision", "https://api.binance.com"):
+                    try:
+                        candidate = client.get(f"{host}/api/v3/klines", params=params)
+                        if candidate.status_code == 200:
+                            resp = candidate
+                            break
+                    except Exception:
+                        continue
+                if resp is None or resp.status_code != 200:
                     break
                 rows = resp.json()
                 if not isinstance(rows, list) or not rows:
@@ -392,94 +373,6 @@ def _fetch_binance_klines(symbol: str, timeframe: str, bars_count: int) -> Optio
         return None
 
     df = pl.DataFrame(records).sort("timestamp").unique(subset=["timestamp"], keep="last").tail(target)
-    return df
-
-
-def _yahoo_range_for_tf(tf: str, bars_count: int) -> tuple[str, str, bool]:
-    # Yahoo supports 1m, 5m, 15m, 30m, 1h, 1d natively; resample 1h -> 4h locally in Polars.
-    if tf == "1m":
-        return "1m", "7d", False
-    if tf in ("5m", "15m", "30m"):
-        return tf, "60d", False
-    if tf == "1h":
-        return "1h", "730d", False
-    if tf == "4h":
-        return "1h", "730d", True
-    return "1d", "10y" if bars_count > 1200 else "5y", False
-
-
-def _fetch_yahoo_candles(symbol: str, timeframe: str, bars_count: int) -> Optional[pl.DataFrame]:
-    norm_sym = normalize_symbol(symbol)
-    ticker = YAHOO_SYMBOL_MAP.get(norm_sym)
-    if not ticker:
-        return None
-
-    norm_tf = _norm_tf(timeframe)
-    y_interval, y_range, needs_4h_resample = _yahoo_range_for_tf(norm_tf, bars_count)
-    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{ticker}"
-
-    try:
-        with httpx.Client(
-            timeout=8.0,
-            headers={"User-Agent": "Mozilla/5.0 (compatible; TorexQuantEngine/2.0)"},
-        ) as client:
-            resp = client.get(
-                url,
-                params={"interval": y_interval, "range": y_range, "includePrePost": "false"},
-            )
-            if resp.status_code != 200:
-                return None
-            payload = resp.json()
-    except Exception:
-        return None
-
-    result = (payload.get("chart") or {}).get("result")
-    if not isinstance(result, list) or not result:
-        return None
-
-    entry = result[0]
-    timestamps = entry.get("timestamp") or []
-    quotes = ((entry.get("indicators") or {}).get("quote") or [{}])[0]
-    opens = quotes.get("open") or []
-    highs = quotes.get("high") or []
-    lows = quotes.get("low") or []
-    closes = quotes.get("close") or []
-    volumes = quotes.get("volume") or []
-
-    rows = []
-    for i, ts_sec in enumerate(timestamps):
-        if ts_sec is None:
-            continue
-        try:
-            o = opens[i]
-            h = highs[i]
-            l = lows[i]
-            c = closes[i]
-            if o is None or h is None or l is None or c is None:
-                continue
-            v = volumes[i] if i < len(volumes) and volumes[i] is not None else 0.0
-            rows.append(
-                {
-                    "timestamp": int(ts_sec) * 1000,
-                    "open": float(o),
-                    "high": float(h),
-                    "low": float(l),
-                    "close": float(c),
-                    "volume": float(v),
-                }
-            )
-        except (TypeError, ValueError, IndexError):
-            continue
-
-    if not rows:
-        return None
-
-    df = pl.DataFrame(rows)
-    df, _ = sanitize_ohlcv_polars(df)
-    if needs_4h_resample and not df.is_empty():
-        df = _resample_polars(df, "4h")
-    if df.height > bars_count:
-        df = df.tail(bars_count)
     return df
 
 
@@ -639,11 +532,6 @@ def sync_market_data_parquet(
         fetched_df = _fetch_binance_klines(norm_sym, norm_tf, bars_count)
         if fetched_df is not None and fetched_df.height >= 50:
             provider_label = f"binance-spot-klines:{BINANCE_SYMBOL_MAP.get(norm_sym, norm_sym)}"
-
-    if (fetched_df is None or fetched_df.height < 50) and pref in ("AUTO", "YAHOO"):
-        fetched_df = _fetch_yahoo_candles(norm_sym, norm_tf, bars_count)
-        if fetched_df is not None and fetched_df.height >= 50:
-            provider_label = f"yahoo-chart-v8:{YAHOO_SYMBOL_MAP.get(norm_sym, norm_sym)}"
 
     if fetched_df is not None and fetched_df.height >= 50:
         clean_df, meta, path = _write_real_parquet_atomic(

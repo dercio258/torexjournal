@@ -49,10 +49,12 @@ export class MediaController {
             if (!userId) return null;
 
             if (payload?.jti) {
-                const revokedJti = await this.redisSecurity.getValue(
-                    `revoked_jti:${String(payload.jti)}`,
-                );
-                if (revokedJti) return null;
+                const jtiStr = String(payload.jti);
+                const [revokedLegacy, revokedJwt] = await Promise.all([
+                    this.redisSecurity.getValue(`revoked_jti:${jtiStr}`),
+                    this.redisSecurity.getValue(`jwt_revoked:${jtiStr}`),
+                ]);
+                if (revokedLegacy || revokedJwt) return null;
             }
 
             const revokedAfterRaw = await this.redisSecurity.getValue(
