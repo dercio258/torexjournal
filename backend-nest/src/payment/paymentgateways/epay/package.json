@@ -1,0 +1,20 @@
+{
+  "name": "epay",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "server": "node src/server.js",
+    "automate": "node src/index.js",
+    "webhook": "node src/webhookServer.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "type": "commonjs",
+  "dependencies": {
+    "dotenv": "^18.0.5",
+    "playwright": "^1.63.0"
+  }
+}

@@ -2,7 +2,13 @@ import { Injectable, Logger, NotFoundException } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { UserEntity } from '../users/user.entity';
-import { Subscription, SubscriptionStatus } from '../payment/subscription.entity';
+import { Subscription, SubscriptionCycle, SubscriptionStatus } from '../payment/subscription.entity';
+import {
+    isNonPaidRevenueSubscription,
+    isTrialOrFreeLegacyPayment,
+    isTrialSubscription,
+    resolveSubscriptionPaidAmountUsd,
+} from '../payment/subscription-revenue.util';
 
 export type NetworkGroup =
     | 'social'
@@ -30,12 +36,13 @@ export interface ClassifiedOrigin {
     utmSummary: string | null;
 }
 
-export type AdminPlanStatus = 'ACTIVE' | 'EXPIRED' | 'PENDING' | 'FREE';
+export type AdminPlanStatus = 'ACTIVE' | 'TRIAL' | 'EXPIRED' | 'PENDING' | 'FREE';
 
 export interface PlanClassification {
     planStatus: AdminPlanStatus;
     statusLabel: string;
     isActivePlan: boolean;
+    isTrialPlan: boolean;
     isExpiredPlan: boolean;
     hasEverConverted: boolean;
     planTier: string | null;
@@ -85,7 +92,14 @@ export interface JourneyChecklist {
 
 export interface JourneySummary {
     engagementScore: number;
-    funnelStage: 'REGISTERED' | 'EXPLORING' | 'ACTIVATED' | 'CHECKOUT_INTENT' | 'PAYING' | 'CHURNED';
+    funnelStage:
+        | 'REGISTERED'
+        | 'EXPLORING'
+        | 'ACTIVATED'
+        | 'TRIAL'
+        | 'CHECKOUT_INTENT'
+        | 'PAYING'
+        | 'CHURNED';
     funnelLabel: string;
     checklist: JourneyChecklist;
     recommendations: string[];
@@ -310,7 +324,21 @@ export function classifySubscriptionStatus(
     const nowMs = now.getTime();
     const DAY_MS = 24 * 60 * 60 * 1000;
 
-    const activeCandidates = subs.filter((s) => {
+    const paidSubs = subs.filter((s) => !isTrialSubscription(s));
+    const trialSubs = subs.filter((s) => isTrialSubscription(s));
+
+    const hasPaidHistory =
+        approvedPaymentsCount > 0 ||
+        paidSubs.some(
+            (s) =>
+                !isNonPaidRevenueSubscription(s) &&
+                (s.status === SubscriptionStatus.ACTIVE ||
+                    s.status === SubscriptionStatus.APPROVED ||
+                    s.status === SubscriptionStatus.EXPIRED ||
+                    s.status === SubscriptionStatus.SUSPENDED),
+        );
+
+    const activeCandidates = paidSubs.filter((s) => {
         if (s.status !== SubscriptionStatus.ACTIVE && s.status !== SubscriptionStatus.APPROVED) {
             return false;
         }
@@ -332,6 +360,7 @@ export function classifySubscriptionStatus(
             planStatus: 'ACTIVE',
             statusLabel: 'ATIVO',
             isActivePlan: true,
+            isTrialPlan: false,
             isExpiredPlan: false,
             hasEverConverted: true,
             planTier: bestActive.planConfig?.tier || 'PRO',
@@ -344,7 +373,42 @@ export function classifySubscriptionStatus(
         };
     }
 
-    const pastSubs = subs.filter(
+    const activeTrialCandidates = trialSubs.filter((s) => {
+        if (s.status !== SubscriptionStatus.ACTIVE && s.status !== SubscriptionStatus.APPROVED) {
+            return false;
+        }
+        if (!s.currentPeriodEnd) return true;
+        return new Date(s.currentPeriodEnd).getTime() > nowMs;
+    });
+
+    if (activeTrialCandidates.length > 0) {
+        const bestTrial = [...activeTrialCandidates].sort((a, b) => {
+            const endA = a.currentPeriodEnd ? new Date(a.currentPeriodEnd).getTime() : Number.MAX_SAFE_INTEGER;
+            const endB = b.currentPeriodEnd ? new Date(b.currentPeriodEnd).getTime() : Number.MAX_SAFE_INTEGER;
+            return endB - endA;
+        })[0];
+
+        const endDate = bestTrial.currentPeriodEnd ? new Date(bestTrial.currentPeriodEnd) : null;
+        const daysLeft = endDate ? Math.max(0, Math.ceil((endDate.getTime() - nowMs) / DAY_MS)) : null;
+
+        return {
+            planStatus: 'TRIAL',
+            statusLabel: 'TRIAL GRATUITO',
+            isActivePlan: false,
+            isTrialPlan: true,
+            isExpiredPlan: false,
+            hasEverConverted: hasPaidHistory,
+            planTier: bestTrial.planConfig?.tier || 'PRO',
+            expiresAt: endDate ? endDate.toISOString() : null,
+            daysLeft,
+            expiredDaysAgo: null,
+            cycle: bestTrial.cycle || null,
+            paymentMethod: 'TRIAL',
+            latestSubscriptionId: bestTrial.id || null,
+        };
+    }
+
+    const pastSubs = paidSubs.filter(
         (s) =>
             s.status === SubscriptionStatus.ACTIVE ||
             s.status === SubscriptionStatus.APPROVED ||
@@ -375,6 +439,7 @@ export function classifySubscriptionStatus(
             planStatus: 'EXPIRED',
             statusLabel: 'JÁ EXPIRADO',
             isActivePlan: false,
+            isTrialPlan: false,
             isExpiredPlan: true,
             hasEverConverted: true,
             planTier: latestPast.planConfig?.tier || 'BASIC',
@@ -387,7 +452,7 @@ export function classifySubscriptionStatus(
         };
     }
 
-    const pendingSubs = subs.filter((s) => s.status === SubscriptionStatus.APPROVAL_PENDING);
+    const pendingSubs = paidSubs.filter((s) => s.status === SubscriptionStatus.APPROVAL_PENDING);
     if (pendingSubs.length > 0) {
         const latestPending = [...pendingSubs].sort(
             (a, b) => new Date(b.createdAt || 0).getTime() - new Date(a.createdAt || 0).getTime(),
@@ -397,8 +462,9 @@ export function classifySubscriptionStatus(
             planStatus: 'PENDING',
             statusLabel: 'CHECKOUT PENDENTE',
             isActivePlan: false,
+            isTrialPlan: false,
             isExpiredPlan: false,
-            hasEverConverted: approvedPaymentsCount > 0,
+            hasEverConverted: hasPaidHistory,
             planTier: latestPending.planConfig?.tier || null,
             expiresAt: null,
             daysLeft: null,
@@ -413,8 +479,9 @@ export function classifySubscriptionStatus(
         planStatus: 'FREE',
         statusLabel: 'SEM PLANO (FREE)',
         isActivePlan: false,
+        isTrialPlan: false,
         isExpiredPlan: false,
-        hasEverConverted: approvedPaymentsCount > 0,
+        hasEverConverted: hasPaidHistory,
         planTier: null,
         expiresAt: null,
         daysLeft: null,
@@ -460,6 +527,9 @@ export function computeJourneySummary(input: JourneySignalsInput): JourneySummar
     if (input.planStatus === 'ACTIVE') {
         funnelStage = 'PAYING';
         funnelLabel = 'Assinante Ativo';
+    } else if (input.planStatus === 'TRIAL') {
+        funnelStage = 'TRIAL';
+        funnelLabel = 'Em Trial Gratuito';
     } else if (input.planStatus === 'EXPIRED') {
         funnelStage = 'CHURNED';
         funnelLabel = 'Plano Já Expirado';
@@ -478,6 +548,10 @@ export function computeJourneySummary(input: JourneySignalsInput): JourneySummar
     if (input.planStatus === 'EXPIRED') {
         recommendations.push(
             `Plano expirado há ${input.expiredDaysAgo ?? 0} dia(s) — enviar proposta de renovação via E-mail / Notificação Push.`,
+        );
+    } else if (input.planStatus === 'TRIAL') {
+        recommendations.push(
+            `Em Trial gratuito${input.daysLeft !== null ? ` (${input.daysLeft} dia(s) restantes)` : ''} — incentivar conversão para plano pago ($0 contabilizado até pagar).`,
         );
     } else if (input.planStatus === 'ACTIVE' && input.daysLeft !== null && input.daysLeft <= 7) {
         recommendations.push(`Assinatura vence em ${input.daysLeft} dia(s) — acionar lembrete preventivo de renovação.`);
@@ -530,6 +604,27 @@ export class AdminIntelligenceService {
         }
     }
 
+    private computeSubscriptionUsdFallback(cfg: any, cycle?: SubscriptionCycle | string | null): number {
+        if (!cfg) return 0;
+        const monthly = Number(cfg.monthlyPrice || 0);
+        if (!Number.isFinite(monthly) || monthly <= 0) return 0;
+        const c = String(cycle || 'MONTHLY').toUpperCase();
+        if (c === 'BIENNIAL') {
+            const disc = Number(cfg.biennialDiscountPercent ?? 30);
+            return Number((monthly * 24 * (1 - disc / 100)).toFixed(2));
+        }
+        if (c === 'YEARLY' || c === 'ANNUAL') {
+            const disc = Number(cfg.annualDiscountPercent ?? 25);
+            return Number((monthly * 12 * (1 - disc / 100)).toFixed(2));
+        }
+        if (c === 'QUARTERLY') {
+            const disc = Number(cfg.quarterlyDiscountPercent ?? 10);
+            return Number((monthly * 3 * (1 - disc / 100)).toFixed(2));
+        }
+        const mDisc = Number(cfg.monthlyDiscountPercent ?? 0);
+        return Number((monthly * (1 - mDisc / 100)).toFixed(2));
+    }
+
     private formatActionLabel(raw?: {
         lastActionType?: string | null;
         lastActionLabel?: string | null;
@@ -579,15 +674,11 @@ export class AdminIntelligenceService {
         });
 
         // Batched in 3 waves of 5 concurrent queries to avoid saturating the PostgreSQL connection pool
-        const [paymentsAgg, sessionsAgg, auditLoginAgg, importsAgg, latestImports] = await Promise.all([
+        const [paymentsRaw, sessionsAgg, auditLoginAgg, importsAgg, latestImports] = await Promise.all([
             this.safeQuery(
-                `SELECT LOWER(TRIM("email")) AS email_key,
-                        COUNT(*) FILTER (WHERE LOWER(COALESCE("status", '')) IN ('aprovada', 'approved', 'paid', 'completed', 'active'))::int AS approved_count,
-                        COALESCE(SUM(CASE WHEN LOWER(COALESCE("status", '')) IN ('aprovada', 'approved', 'paid', 'completed', 'active') THEN "preco"::numeric ELSE 0 END), 0)::float8 AS approved_total,
-                        COUNT(*)::int AS attempts_count,
-                        MAX("dataHora") AS last_payment_at
+                `SELECT LOWER(TRIM("email")) AS email_key, "produto", "preco"::float8 AS "preco", "status", "vendaId" AS "venda_id", "dataHora" AS "data_hora"
                  FROM "payments"
-                 GROUP BY LOWER(TRIM("email"))`,
+                 WHERE LOWER(COALESCE("status", '')) IN ('aprovada', 'approved', 'paid', 'completed', 'active')`,
             ),
             this.safeQuery(
                 `SELECT "userId" AS user_id, COUNT(*)::int AS sessions_count, MAX("createdAt") AS last_session_at
@@ -700,7 +791,14 @@ export class AdminIntelligenceService {
             return map;
         };
 
-        const paymentsByEmail = toMap(paymentsAgg, 'email_key');
+        const paymentsByEmail = new Map<string, any[]>();
+        for (const row of paymentsRaw) {
+            if (!row?.email_key) continue;
+            if (isTrialOrFreeLegacyPayment(row)) continue;
+            const arr = paymentsByEmail.get(row.email_key) || [];
+            arr.push(row);
+            paymentsByEmail.set(row.email_key, arr);
+        }
         const sessionsByUser = toMap(sessionsAgg);
         const auditsByUser = toMap(auditLoginAgg);
         const importsByUser = toMap(importsAgg);
@@ -722,9 +820,40 @@ export class AdminIntelligenceService {
         for (const u of usersRaw) {
             const emailKey = (u.email || '').trim().toLowerCase();
             const userSubs = subsByUser.get(u.id) || [];
-            const payStats = paymentsByEmail.get(emailKey);
-            const approvedPaymentsCount = Number(payStats?.approved_count || 0);
-            const totalRevenue = Number(payStats?.approved_total || 0);
+            const knownSubRefs = new Set<string>();
+            for (const s of userSubs) {
+                if (s.paymentReference) knownSubRefs.add(s.paymentReference.trim().toLowerCase());
+                if (s.externalTransactionId) knownSubRefs.add(s.externalTransactionId.trim().toLowerCase());
+            }
+
+            // Compute authoritative paid revenue exclusively in USD from non-trial, paid subscriptions + non-trial deduplicated payments
+            let subRevenueUsd = 0;
+            let subPaidCount = 0;
+            for (const s of userSubs) {
+                if (isNonPaidRevenueSubscription(s)) continue;
+                const isPaidSub =
+                    s.status === SubscriptionStatus.ACTIVE ||
+                    s.status === SubscriptionStatus.APPROVED ||
+                    s.status === SubscriptionStatus.EXPIRED;
+                if (!isPaidSub) continue;
+                const usd = resolveSubscriptionPaidAmountUsd(s, (cfg, cycle) =>
+                    this.computeSubscriptionUsdFallback(cfg, cycle),
+                );
+                if (usd > 0) {
+                    subRevenueUsd += usd;
+                    subPaidCount += 1;
+                }
+            }
+
+            const legacyEmailPayments = (paymentsByEmail.get(emailKey) || []).filter(
+                (p) => !p.venda_id || !knownSubRefs.has(String(p.venda_id).trim().toLowerCase()),
+            );
+            const legacyUsd = legacyEmailPayments.reduce(
+                (sum, p) => sum + Math.max(0, Number(p.preco || 0)),
+                0,
+            );
+            const approvedPaymentsCount = subPaidCount + legacyEmailPayments.length;
+            const totalRevenue = Number((subRevenueUsd + legacyUsd).toFixed(2));
 
             const plan = classifySubscriptionStatus(userSubs, approvedPaymentsCount, now);
             const origin = classifyUserOrigin({
@@ -1023,6 +1152,7 @@ export class AdminIntelligenceService {
 
         const totalUsers = users.length;
         const activeSubscribers = users.filter((u) => u.plan.planStatus === 'ACTIVE').length;
+        const trialUsers = users.filter((u) => u.plan.planStatus === 'TRIAL').length;
         const expiredSubscribers = users.filter((u) => u.plan.planStatus === 'EXPIRED').length;
         const pendingCheckouts = users.filter((u) => u.plan.planStatus === 'PENDING').length;
         const freeUsers = users.filter((u) => u.plan.planStatus === 'FREE').length;
@@ -1126,6 +1256,7 @@ export class AdminIntelligenceService {
                 totalUsers,
                 verifiedUsers,
                 activeSubscribers,
+                trialUsers,
                 expiredSubscribers,
                 pendingCheckouts,
                 freeUsers,
@@ -1391,6 +1522,7 @@ export class AdminIntelligenceService {
             (u) => u.createdAt && nowMs - new Date(u.createdAt).getTime() <= 7 * DAY_MS,
         ).length;
         const activeSubscribers = users.filter((u) => u.plan.planStatus === 'ACTIVE').length;
+        const trialUsers = users.filter((u) => u.plan.planStatus === 'TRIAL').length;
         const expiredSubscribers = users.filter((u) => u.plan.planStatus === 'EXPIRED').length;
         const pendingCheckouts = users.filter((u) => u.plan.planStatus === 'PENDING').length;
         const convertedCount = users.filter((u) => u.plan.hasEverConverted).length;
@@ -1432,6 +1564,7 @@ export class AdminIntelligenceService {
             .filter(
                 (u) =>
                     !u.plan.isActivePlan &&
+                    !u.plan.isTrialPlan &&
                     (u.plan.planStatus === 'PENDING' || u.behavior.visitedPricingOrCheckout),
             )
             .sort(
@@ -1479,13 +1612,20 @@ export class AdminIntelligenceService {
             );
 
         const expiringSoon = users
-            .filter((u) => u.plan.planStatus === 'ACTIVE' && u.plan.daysLeft !== null && u.plan.daysLeft <= 7)
+            .filter(
+                (u) =>
+                    (u.plan.planStatus === 'ACTIVE' || u.plan.planStatus === 'TRIAL') &&
+                    u.plan.daysLeft !== null &&
+                    u.plan.daysLeft <= 7,
+            )
             .sort((a, b) => (a.plan.daysLeft ?? 99) - (b.plan.daysLeft ?? 99))
             .slice(0, 15)
             .map((u) =>
                 toQueueCard(
                     u,
-                    `Vence em ${u.plan.daysLeft} dia(s) (${u.plan.planTier || 'Plano'})`,
+                    u.plan.planStatus === 'TRIAL'
+                        ? `Trial termina em ${u.plan.daysLeft} dia(s) (${u.plan.planTier || 'PRO'})`
+                        : `Vence em ${u.plan.daysLeft} dia(s) (${u.plan.planTier || 'Plano'})`,
                     (u.plan.daysLeft ?? 7) <= 3 ? 'high' : 'medium',
                 ),
             );
@@ -1618,6 +1758,7 @@ export class AdminIntelligenceService {
                 newUsers24h,
                 newUsers7d,
                 activeSubscribers,
+                trialUsers,
                 expiredSubscribers,
                 pendingCheckouts,
                 churnRatePct,

@@ -3,6 +3,12 @@ import {
     classifyUserOrigin,
     computeJourneySummary,
 } from './admin-intelligence.service';
+import {
+    isNonPaidRevenueSubscription,
+    isTrialOrFreeLegacyPayment,
+    isTrialSubscription,
+    resolveSubscriptionPaidAmountUsd,
+} from '../payment/subscription-revenue.util';
 import { SubscriptionStatus, SubscriptionCycle } from '../payment/subscription.entity';
 
 describe('AdminIntelligenceService helpers', () => {
@@ -176,6 +182,70 @@ describe('AdminIntelligenceService helpers', () => {
             expect(free.statusLabel).toBe('SEM PLANO (FREE)');
             expect(free.hasEverConverted).toBe(false);
         });
+
+        it('separates active and expired TRIAL subscriptions cleanly from paid ACTIVE/EXPIRED subscribers', () => {
+            const activeTrial = classifySubscriptionStatus(
+                [
+                    {
+                        id: 'sub-trial-active',
+                        status: SubscriptionStatus.ACTIVE,
+                        cycle: SubscriptionCycle.MONTHLY,
+                        currentPeriodEnd: new Date('2026-11-28T12:00:00.000Z'),
+                        paymentMethod: 'TRIAL',
+                        paymentReference: 'TRIAL_PRO_14D_ABC',
+                        planConfig: { tier: 'PRO' },
+                    },
+                ],
+                0,
+                now,
+            );
+            expect(activeTrial.planStatus).toBe('TRIAL');
+            expect(activeTrial.isActivePlan).toBe(false);
+            expect(activeTrial.isTrialPlan).toBe(true);
+            expect(activeTrial.hasEverConverted).toBe(false);
+
+            const expiredTrial = classifySubscriptionStatus(
+                [
+                    {
+                        id: 'sub-trial-old',
+                        status: SubscriptionStatus.EXPIRED,
+                        cycle: SubscriptionCycle.MONTHLY,
+                        currentPeriodEnd: new Date('2026-11-01T12:00:00.000Z'),
+                        paymentMethod: 'TRIAL',
+                        paymentReference: 'TRIAL_BASIC_30D_XYZ',
+                        planConfig: { tier: 'BASIC' },
+                    },
+                ],
+                0,
+                now,
+            );
+            expect(expiredTrial.planStatus).toBe('FREE');
+            expect(expiredTrial.isExpiredPlan).toBe(false);
+            expect(expiredTrial.hasEverConverted).toBe(false);
+        });
+
+        it('returns $0 paid revenue for trials, referral credits, manual $0 grants, and free legacy rows', () => {
+            const cfg = { monthlyPrice: 19.99 };
+            expect(isTrialSubscription({ paymentMethod: 'TRIAL', paymentReference: 'SUB_1' })).toBe(true);
+            expect(isTrialSubscription({ paymentMethod: 'card', paymentReference: 'TRIAL_PRO_14D' })).toBe(true);
+            expect(isNonPaidRevenueSubscription({ paymentMethod: 'TRIAL' })).toBe(true);
+            expect(isNonPaidRevenueSubscription({ paymentMethod: 'referral_credits' })).toBe(true);
+            expect(isNonPaidRevenueSubscription({ paymentMethod: 'ADMIN_MANUAL', amountUsd: 0 })).toBe(true);
+            expect(
+                resolveSubscriptionPaidAmountUsd(
+                    { paymentMethod: 'TRIAL', cycle: SubscriptionCycle.MONTHLY, planConfig: cfg },
+                    () => 19.99,
+                ),
+            ).toBe(0);
+            expect(
+                resolveSubscriptionPaidAmountUsd(
+                    { paymentMethod: 'stripe', paymentReference: 'SUB-1', amountUsd: 19.99 },
+                    () => 19.99,
+                ),
+            ).toBe(19.99);
+            expect(isTrialOrFreeLegacyPayment({ produto: 'Trial PRO 14D', preco: 1479 })).toBe(true);
+            expect(isTrialOrFreeLegacyPayment({ produto: 'PRO Monthly', preco: 19.99 })).toBe(false);
+        });
     });
 
     describe('computeJourneySummary', () => {
@@ -235,6 +305,32 @@ describe('AdminIntelligenceService helpers', () => {
             expect(churned.checklist.convertedPaid).toBe(true);
             expect(churned.recommendations.some((r) => r.includes('expirado há 4 dia'))).toBe(true);
             expect(churned.recommendations.some((r) => r.includes('falha na importação'))).toBe(true);
+
+            const inTrial = computeJourneySummary({
+                emailVerified: true,
+                hasLoggedIn: true,
+                onboardingCompleted: true,
+                visitedPagesCount: 4,
+                visitedPricingOrCheckout: false,
+                clickedCtaCount: 2,
+                importedTradesCount: 5,
+                importsTotalCount: 1,
+                accountsConnectedCount: 1,
+                journalEntriesCount: 1,
+                backtestSessionsCount: 0,
+                aiSessionsCount: 0,
+                pushSubscribed: false,
+                emailOpensCount: 0,
+                planStatus: 'TRIAL',
+                expiredDaysAgo: null,
+                daysLeft: 6,
+                daysSinceSignup: 8,
+                daysSinceLastActive: 0,
+                failedImportsCount: 0,
+                hasWhatsapp: false,
+            });
+            expect(inTrial.funnelStage).toBe('TRIAL');
+            expect(inTrial.checklist.convertedPaid).toBe(false);
         });
     });
 });

@@ -4,6 +4,7 @@ import { FastifyReply } from 'fastify';
 import { PaymentService } from './payment.service';
 import { SubscriptionService } from './subscription.service';
 import { NowPaymentsService } from './paymentgateways/nowpayment';
+import { EPS_BANKS, StripeService } from './paymentgateways/stripe.service';
 import { CheckoutGeoIpService } from './checkout-geoip.service';
 import { PayRenewalInvoiceDto } from './dto/subscription.dto';
 import { extractTrustedClientIp } from '../common/security/security.config';
@@ -15,6 +16,7 @@ export class PaymentController {
         @Optional() private readonly subscriptionService?: SubscriptionService,
         @Optional() private readonly nowPaymentsService?: NowPaymentsService,
         @Optional() private readonly checkoutGeoIpService?: CheckoutGeoIpService,
+        @Optional() private readonly stripeService?: StripeService,
     ) { }
 
     @Get('pricing-config')
@@ -42,7 +44,7 @@ export class PaymentController {
                 countryCode: 'INTL',
                 countryName: 'Internacional',
                 source: 'fallback',
-                availableMethods: ['card', 'crypto'],
+                availableMethods: ['card', 'amazon_pay', 'crypto'],
                 defaultMethod: 'card',
             };
         }
@@ -73,6 +75,19 @@ export class PaymentController {
         return {
             enabled: Boolean(this.nowPaymentsService?.isConfigured()),
             currencies,
+        };
+    }
+
+    @Get('stripe-config')
+    async getStripePublicConfig() {
+        const eurQuote = this.subscriptionService
+            ? await this.subscriptionService.getUsdToEurQuote().catch(() => null)
+            : null;
+        return {
+            enabled: Boolean(this.stripeService?.isConfigured()),
+            epsBanks: EPS_BANKS,
+            eurRate: eurQuote ? eurQuote.rate : null,
+            eurRateSource: eurQuote ? eurQuote.source : null,
         };
     }
 

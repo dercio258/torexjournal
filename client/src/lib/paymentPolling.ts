@@ -5,6 +5,11 @@ export type PollPaymentMethod =
     | 'payfast'
     | 'pix'
     | 'crypto'
+    | 'mb_way'
+    | 'satispay'
+    | 'bancontact'
+    | 'eps'
+    | 'amazon_pay'
     | string;
 
 export interface AdaptivePollDelayParams {
@@ -57,12 +62,12 @@ export function computeAdaptivePollDelay(params: AdaptivePollDelayParams): numbe
     );
     const m = String(params.method || '').trim().toLowerCase();
 
-    if (m === 'mpesa' || m === 'emola') {
+    if (m === 'mpesa' || m === 'emola' || m === 'mb_way') {
         if (elapsedMs < 45_000) return 3500;
         if (elapsedMs < 120_000) return 5500;
         return 9000;
     }
-    if (m === 'card' || m === 'payfast') {
+    if (['card', 'payfast', 'satispay', 'bancontact', 'eps', 'amazon_pay'].includes(m)) {
         if (elapsedMs < 30_000) return 3000;
         if (elapsedMs < 120_000) return 6000;
         return 10000;

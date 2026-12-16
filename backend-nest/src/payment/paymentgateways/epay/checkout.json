@@ -1,0 +1,9 @@
+{
+  "id": "COLOQUE_O_ID_AQUI",
+  "checkout_url": "https://checkout.epay.co.mz/p/01m41teetdnmth3vb33f90b8se",
+  "payment_type": "M",
+  "buyer_name": "Teste RatixPay",
+  "buyer_phone": "843357697",
+  "buyer_email": "cliente@exemplo.com",
+  "auto_submit": true
+}

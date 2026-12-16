@@ -65,6 +65,7 @@ interface UsersSummary {
     totalUsers: number;
     verifiedUsers: number;
     activeSubscribers: number;
+    trialUsers?: number;
     expiredSubscribers: number;
     pendingCheckouts: number;
     freeUsers: number;
@@ -98,9 +99,10 @@ interface AdminUserRow {
     lastActionLabel: string | null;
     lastActionPath: string | null;
     plan: {
-        planStatus: 'ACTIVE' | 'EXPIRED' | 'PENDING' | 'FREE';
+        planStatus: 'ACTIVE' | 'TRIAL' | 'EXPIRED' | 'PENDING' | 'FREE';
         statusLabel: string;
         isActivePlan: boolean;
+        isTrialPlan?: boolean;
         isExpiredPlan: boolean;
         hasEverConverted: boolean;
         planTier: string | null;
@@ -739,9 +741,9 @@ export const AdminUsers = () => {
                     onClick={() => handleQuickFilterPlan('ALL')}
                 />
                 <AdminStatCard
-                    label="Planos Ativos"
+                    label="Planos Ativos (Pagos)"
                     value={(summary?.activeSubscribers ?? 0).toLocaleString('pt-PT')}
-                    hint="Assinaturas em vigor agora"
+                    hint={`${summary?.trialUsers ?? 0} em trial gratuito ($0)`}
                     icon={<CheckCircle2 className="h-4 w-4" />}
                     tone="accent"
                     onClick={() => handleQuickFilterPlan('ACTIVE')}
@@ -835,8 +837,8 @@ export const AdminUsers = () => {
                                     </div>
                                     <div className="mt-1.5 flex items-center justify-between text-[11px] text-fg-subtle">
                                         <span>Ativ.: {ch.activationRatePct}%</span>
-                                        <span>
-                                            {ch.revenue > 0 ? `${ch.revenue.toLocaleString('pt-MZ')} MT` : `${ch.activePlans} ativos`}
+                                        <span className="font-mono font-semibold text-fg">
+                                            {ch.revenue > 0 ? `$${ch.revenue.toFixed(2)} USD` : `${ch.activePlans} pagantes`}
                                         </span>
                                     </div>
                                 </button>
@@ -875,7 +877,8 @@ export const AdminUsers = () => {
                             className="rounded-xl border border-line bg-surface px-3 py-2 text-xs font-medium text-fg focus:outline-none focus:border-accent"
                         >
                             <option value="ALL">Plano: Todos</option>
-                            <option value="ACTIVE">Plano Ativo</option>
+                            <option value="ACTIVE">Ativo (Pago)</option>
+                            <option value="TRIAL">Trial Gratuito ($0)</option>
                             <option value="EXPIRED">Já Expirado</option>
                             <option value="PENDING">Checkout Pendente</option>
                             <option value="FREE">Gratuito (Free)</option>
@@ -1040,6 +1043,21 @@ export const AdminUsers = () => {
                                                             {u.plan.daysLeft !== null
                                                                 ? `${u.plan.daysLeft}d restantes`
                                                                 : 'Vitalício / Sem termo'}
+                                                        </div>
+                                                    </div>
+                                                )}
+                                                {u.plan.planStatus === 'TRIAL' && (
+                                                    <div className="space-y-1">
+                                                        <AdminBadge tone="info" dot>
+                                                            TRIAL · {u.plan.planTier || 'PRO'} ($0)
+                                                        </AdminBadge>
+                                                        <div className="text-xs text-fg font-medium">
+                                                            Termina {formatDateShort(u.plan.expiresAt)}
+                                                        </div>
+                                                        <div className="text-[11px] text-sky-400 font-medium">
+                                                            {u.plan.daysLeft !== null
+                                                                ? `${u.plan.daysLeft}d restantes (não conta receita)`
+                                                                : 'Período de teste'}
                                                         </div>
                                                     </div>
                                                 )}
@@ -1272,6 +1290,11 @@ export const AdminUsers = () => {
                                             PLANO ATIVO · {intelData.user.plan.planTier} ({intelData.user.plan.daysLeft ?? '∞'}d restantes)
                                         </AdminBadge>
                                     )}
+                                    {intelData.user.plan.planStatus === 'TRIAL' && (
+                                        <AdminBadge tone="info" dot>
+                                            TRIAL GRATUITO ($0) · {intelData.user.plan.planTier} ({intelData.user.plan.daysLeft ?? 0}d restantes)
+                                        </AdminBadge>
+                                    )}
                                     {intelData.user.plan.planStatus === 'EXPIRED' && (
                                         <AdminBadge tone="danger" dot>
                                             PLANO JÁ EXPIRADO · {intelData.user.plan.planTier} (há {intelData.user.plan.expiredDaysAgo}d)
@@ -1311,9 +1334,9 @@ export const AdminUsers = () => {
                                         </strong>
                                     </span>
                                     <span>
-                                        LTV:{' '}
-                                        <strong className="text-accent-fg">
-                                            {intelData.user.behavior.totalRevenue.toLocaleString('pt-MZ')} MZN
+                                        LTV Real (USD):{' '}
+                                        <strong className="text-accent-fg font-mono">
+                                            ${Number(intelData.user.behavior.totalRevenue || 0).toFixed(2)} USD
                                         </strong>
                                     </span>
                                 </div>
@@ -1836,7 +1859,7 @@ export const AdminUsers = () => {
                                                 >
                                                     <div>
                                                         <div className="font-semibold text-fg">
-                                                            {p.produto} · {Number(p.preco || 0).toLocaleString('pt-MZ')} MZN
+                                                            {p.produto} · ${Number(p.preco || 0).toFixed(2)} USD
                                                         </div>
                                                         <div className="text-[11px] text-fg-subtle">
                                                             {p.vendaId} · {formatDateTime(p.dataHora || p.createdAt)}

@@ -178,6 +178,7 @@ describe('SubscriptionService payment webhooks, smart status caching & callbacks
             status: SubscriptionStatus.APPROVAL_PENDING,
             cycle: SubscriptionCycle.MONTHLY,
             paymentMethod: 'mpesa',
+            paymentGateway: 'debitopay',
             createdAt: new Date(),
         };
         const inv = {
@@ -260,6 +261,7 @@ describe('SubscriptionService payment webhooks, smart status caching & callbacks
             status: SubscriptionStatus.APPROVAL_PENDING,
             cycle: SubscriptionCycle.MONTHLY,
             paymentMethod: 'mpesa',
+            paymentGateway: 'debitopay',
             createdAt: new Date(),
         };
 

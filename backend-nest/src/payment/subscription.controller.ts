@@ -10,6 +10,7 @@ import {
     SubscribeCryptoDto,
     SubscribePixDto,
     SubscribePayFastDto,
+    SubscribeStripeMethodDto,
     RedeemReferralCreditsDto,
 } from './dto/subscription.dto';
 import { extractTrustedClientIp } from '../common/security/security.config';
@@ -89,6 +90,26 @@ export class SubscriptionController {
                 ip: extractTrustedClientIp(req),
                 userAgent: req?.headers?.['user-agent'],
                 origin: req?.headers?.origin,
+            },
+        );
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Throttle({ default: { limit: 10, ttl: 60000 } })
+    @Post('subscribe/stripe')
+    async subscribeStripeInternational(@Request() req, @Body() body: SubscribeStripeMethodDto) {
+        return this.subscriptionService.createStripeInternationalSubscription(
+            req.user.id,
+            body.tier,
+            body.cycle as any,
+            body.paymentMethod,
+            {
+                phoneNumber: body.phoneNumber,
+                epsBank: body.epsBank,
+                currency: body.currency,
+                returnUrl: body.returnUrl,
+                cancelUrl: body.cancelUrl,
+                useReferralCredits: body.useReferralCredits,
             },
         );
     }

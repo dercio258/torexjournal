@@ -12,8 +12,11 @@ import { SubscriptionPlanConfig } from './subscription-plan.entity';
 import { CryptoPaymentSession } from './crypto-payment-session.entity';
 import { PixPaymentSession } from './pix-payment-session.entity';
 import { SubscriptionRenewalInvoice } from './subscription-renewal-invoice.entity';
+import { FinanceExchangeRateEntity } from './finance-exchange-rate.entity';
+import { ExchangeRateService } from './exchange-rate.service';
 import { NowPaymentsService } from './paymentgateways/nowpayment';
-import { HubblyService } from './paymentgateways/hubbly';
+import { EPayService } from './paymentgateways/epay.service';
+import { StripeService } from './paymentgateways/stripe.service';
 import { DebitoPayService } from './paymentgateways/debitopay.service';
 import { CheckoutGeoIpService } from './checkout-geoip.service';
 import { UsersModule } from '../users/users.module';
@@ -40,6 +43,7 @@ import { PlanGuard } from './plan.guard';
             CryptoPaymentSession,
             PixPaymentSession,
             SubscriptionRenewalInvoice,
+            FinanceExchangeRateEntity,
             UserEntity,
         ]),
         BullModule.registerQueue(
@@ -62,9 +66,11 @@ import { PlanGuard } from './plan.guard';
     providers: [
         PaymentService,
         NowPaymentsService,
-        HubblyService,
+        EPayService,
+        StripeService,
         DebitoPayService,
         CheckoutGeoIpService,
+        ExchangeRateService,
         SubscriptionService,
         PlanPermissionService,
         ...(process.env.MT5_DEDICATED_SERVER === 'true' ? [] : [SubscriptionProcessor]),
@@ -76,9 +82,11 @@ import { PlanGuard } from './plan.guard';
         PlanPermissionService,
         PlanGuard,
         NowPaymentsService,
-        HubblyService,
+        EPayService,
+        StripeService,
         DebitoPayService,
         CheckoutGeoIpService,
+        ExchangeRateService,
     ],
 })
 export class PaymentModule { }

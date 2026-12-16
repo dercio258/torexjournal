@@ -67,8 +67,12 @@ const AdminMt5Telemetry = lazy(() => import('./pages/admin/AdminMt5Telemetry').t
 const AdminAnalytics = lazy(() => import('./pages/admin/AdminAnalytics').then(m => ({ default: m.AdminAnalytics })));
 const AdminUsers = lazy(() => import('./pages/admin/AdminUsers').then(m => ({ default: m.AdminUsers })));
 const AdminFinance = lazy(() => import('./pages/admin/AdminFinance').then(m => ({ default: m.AdminFinance })));
+const AdminCrm = lazy(() => import('./pages/admin/AdminCrm').then(m => ({ default: m.AdminCrm })));
+const AdminCompany = lazy(() => import('./pages/admin/AdminCompany').then(m => ({ default: m.AdminCompany })));
 const AdminPlans = lazy(() => import('./pages/admin/AdminPlans').then(m => ({ default: m.AdminPlans })));
 const AdminLessons = lazy(() => import('./pages/admin/AdminLessons').then(m => ({ default: m.AdminLessons })));
+const AdminTech = lazy(() => import('./pages/admin/AdminTech').then(m => ({ default: m.AdminTech })));
+const AdminGovernance = lazy(() => import('./pages/admin/AdminGovernance').then(m => ({ default: m.AdminGovernance })));
 
 // Lazy Authenticated Workspace Shell (mounts SocketProvider + AccountProvider + MainLayout ONLY for logged-in workspace)
 const AuthenticatedAppShell = lazy(() =>
@@ -350,8 +354,12 @@ function App() {
                                 <Route path="/admin/analytics" element={<AdminAnalytics />} />
                                 <Route path="/admin/lessons" element={<AdminLessons />} />
                                 <Route path="/admin/users" element={<AdminUsers />} />
+                                <Route path="/admin/crm" element={<AdminCrm />} />
                                 <Route path="/admin/finance" element={<AdminFinance />} />
                                 <Route path="/admin/plans" element={<AdminPlans />} />
+                                <Route path="/admin/company" element={<AdminCompany />} />
+                                <Route path="/admin/tech" element={<AdminTech />} />
+                                <Route path="/admin/governance" element={<AdminGovernance />} />
                                 <Route path="/admin/calendar" element={<Navigate to="/admin/dashboard" replace />} />
                                 <Route path="/admin/*" element={<Navigate to="/admin/dashboard" replace />} />
                             </Route>

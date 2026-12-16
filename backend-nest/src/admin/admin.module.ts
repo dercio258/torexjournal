@@ -1,8 +1,15 @@
 import { BullModule } from '@nestjs/bull';
 import { Module } from '@nestjs/common';
+import { TypeOrmModule } from '@nestjs/typeorm';
 import { AdminController } from './admin.controller';
+import { AdminFinanceController } from './admin-finance.controller';
+import { AdminCrmController } from './admin-crm.controller';
+import { AdminCompanyController } from './admin-company.controller';
 import { AdminIntelligenceService } from './admin-intelligence.service';
 import { AdminAuditService } from './admin-audit.service';
+import { AdminFinanceService } from './admin-finance.service';
+import { AdminCrmService } from './admin-crm.service';
+import { AdminCompanyService } from './admin-company.service';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { UsersModule } from '../users/users.module';
 import { PaymentModule } from '../payment/payment.module';
@@ -11,15 +18,47 @@ import { NetworkModule } from '../network/network.module';
 import { Mt5Module } from '../mt5/mt5.module';
 import { EconomicCalendarModule } from '../economic-calendar/economic-calendar.module';
 import { AiModule } from '../ai/ai.module';
+import { NotificationsModule } from '../notifications/notifications.module';
 import { JwtModule } from '@nestjs/jwt';
 import { getAdminJwtSecret } from '../common/security/security.config';
+import { Subscription } from '../payment/subscription.entity';
+import { SubscriptionPlanConfig } from '../payment/subscription-plan.entity';
+import { SubscriptionRenewalInvoice } from '../payment/subscription-renewal-invoice.entity';
+import { PaymentEntity } from '../payment/payment.entity';
+import { CryptoPaymentSession } from '../payment/crypto-payment-session.entity';
+import { PixPaymentSession } from '../payment/pix-payment-session.entity';
+import { UserEntity } from '../users/user.entity';
+import { FinanceMonthlySettingEntity } from './entities/finance-monthly-setting.entity';
+import { AdminCrmActivityEntity } from './entities/admin-crm-activity.entity';
+import { CompanyMemberEntity } from './entities/company-member.entity';
+import { CompanyProfitAllocationEntity } from './entities/company-profit-allocation.entity';
+import { CompanyExpenseEntity } from './entities/company-expense.entity';
+import { CompanyMonthlyPayoutEntity } from './entities/company-monthly-payout.entity';
+import { CompanyMonthlyLogEntity } from './entities/company-monthly-log.entity';
 
 @Module({
     imports: [
         ConfigModule,
+        TypeOrmModule.forFeature([
+            Subscription,
+            SubscriptionPlanConfig,
+            SubscriptionRenewalInvoice,
+            PaymentEntity,
+            CryptoPaymentSession,
+            PixPaymentSession,
+            UserEntity,
+            FinanceMonthlySettingEntity,
+            AdminCrmActivityEntity,
+            CompanyMemberEntity,
+            CompanyProfitAllocationEntity,
+            CompanyExpenseEntity,
+            CompanyMonthlyPayoutEntity,
+            CompanyMonthlyLogEntity,
+        ]),
         UsersModule,
         PaymentModule,
         EmailModule,
+        NotificationsModule,
         NetworkModule,
         Mt5Module,
         EconomicCalendarModule,
@@ -39,7 +78,18 @@ import { getAdminJwtSecret } from '../common/security/security.config';
             inject: [ConfigService],
         }),
     ],
-    controllers: [AdminController],
-    providers: [AdminIntelligenceService, AdminAuditService],
+    controllers: [
+        AdminController,
+        AdminFinanceController,
+        AdminCrmController,
+        AdminCompanyController,
+    ],
+    providers: [
+        AdminIntelligenceService,
+        AdminAuditService,
+        AdminFinanceService,
+        AdminCrmService,
+        AdminCompanyService,
+    ],
 })
 export class AdminModule {}

@@ -31,6 +31,7 @@ export enum SubscriptionCycle {
 @Index(['userId', 'status', 'currentPeriodEnd'])
 @Index(['paymentReference'])
 @Index(['externalTransactionId'])
+@Index(['paymentGateway', 'status'])
 export class Subscription {
     @PrimaryGeneratedColumn('uuid')
     id: string;
@@ -77,6 +78,24 @@ export class Subscription {
 
     @Column({ nullable: true })
     paymentMethod: string;
+
+    @Column({ name: 'payment_gateway', type: 'varchar', length: 32, nullable: true })
+    paymentGateway: string | null;
+
+    @Column({ name: 'amount_usd', type: 'decimal', precision: 10, scale: 2, nullable: true })
+    amountUsd: number | null;
+
+    @Column({ name: 'charged_amount', type: 'decimal', precision: 14, scale: 4, nullable: true })
+    chargedAmount: number | null;
+
+    @Column({ name: 'charged_currency', type: 'varchar', length: 16, nullable: true })
+    chargedCurrency: string | null;
+
+    @Column({ name: 'fx_rate_used', type: 'decimal', precision: 12, scale: 4, nullable: true })
+    fxRateUsed: number | null;
+
+    @Column({ name: 'gateway_metadata', type: 'jsonb', nullable: true })
+    gatewayMetadata: Record<string, any> | null;
 
     @CreateDateColumn()
     createdAt: Date;

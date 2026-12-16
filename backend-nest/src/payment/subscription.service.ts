@@ -22,14 +22,21 @@ import {
     RenewalInvoiceStatus,
 } from './subscription-renewal-invoice.entity';
 import { NowPaymentsService } from './paymentgateways/nowpayment';
-import { HubblyService, validateCpfOrCnpj } from './paymentgateways/hubbly';
+import { EPayService } from './paymentgateways/epay.service';
+import { StripeService, validateCpfOrCnpj } from './paymentgateways/stripe.service';
 import {
     DebitoPayCustomerContext,
     DebitoPayService,
     DebitoPayStatusResult,
 } from './paymentgateways/debitopay.service';
 import { CheckoutGeoResolution } from './checkout-geoip.service';
+import { ExchangeRateService } from './exchange-rate.service';
 import { PayRenewalInvoiceDto } from './dto/subscription.dto';
+import {
+    isNonPaidRevenueSubscription,
+    isTrialSubscription,
+    resolveSubscriptionPaidAmountUsd,
+} from './subscription-revenue.util';
 import { AlertsService } from '../alerts/alerts.service';
 import { AlertType, AlertSeverity } from '../alerts/alert.entity';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -234,11 +241,13 @@ export class SubscriptionService implements OnModuleInit {
         @Optional()
         @InjectRepository(PixPaymentSession)
         private pixSessionRepo?: Repository<PixPaymentSession>,
-        @Optional() private hubblyService?: HubblyService,
+        @Optional() private stripeService?: StripeService,
         @Optional() private debitoPayService?: DebitoPayService,
         @Optional()
         @InjectRepository(SubscriptionRenewalInvoice)
         private renewalInvoiceRepo?: Repository<SubscriptionRenewalInvoice>,
+        @Optional() private exchangeRateService?: ExchangeRateService,
+        @Optional() private ePayService?: EPayService,
     ) { }
 
     async onModuleInit() {
@@ -337,13 +346,18 @@ export class SubscriptionService implements OnModuleInit {
                 CREATE TABLE IF NOT EXISTS "subscription_renewal_invoices" (
                     "id" uuid NOT NULL DEFAULT uuid_generate_v4(),
                     "token" character varying(96) NOT NULL,
-                    "subscription_id" uuid NOT NULL,
+                    "subscription_id" uuid,
                     "user_id" uuid NOT NULL,
                     "plan_config_id" uuid NOT NULL,
                     "tier" character varying(50) NOT NULL,
                     "cycle" character varying(30) NOT NULL,
                     "amount_usd" numeric(10,2) NOT NULL,
                     "status" character varying(24) NOT NULL DEFAULT 'PENDING',
+                    "source" character varying(24) NOT NULL DEFAULT 'AUTO',
+                    "notes" text,
+                    "created_by_admin" character varying(160),
+                    "last_reminded_at" TIMESTAMPTZ,
+                    "reminder_count" integer NOT NULL DEFAULT 0,
                     "due_date" TIMESTAMPTZ NOT NULL,
                     "expires_at" TIMESTAMPTZ NOT NULL,
                     "paid_at" TIMESTAMPTZ,
@@ -355,6 +369,24 @@ export class SubscriptionService implements OnModuleInit {
                     CONSTRAINT "PK_subscription_renewal_invoices" PRIMARY KEY ("id"),
                     CONSTRAINT "UQ_subscription_renewal_invoices_token" UNIQUE ("token")
                 )
+            `);
+            await this.planConfigRepo.manager.query(`
+                ALTER TABLE "subscriptions"
+                    ADD COLUMN IF NOT EXISTS "payment_gateway" character varying(32),
+                    ADD COLUMN IF NOT EXISTS "amount_usd" numeric(10,2),
+                    ADD COLUMN IF NOT EXISTS "charged_amount" numeric(14,4),
+                    ADD COLUMN IF NOT EXISTS "charged_currency" character varying(16),
+                    ADD COLUMN IF NOT EXISTS "fx_rate_used" numeric(12,4),
+                    ADD COLUMN IF NOT EXISTS "gateway_metadata" jsonb
+            `);
+            await this.planConfigRepo.manager.query(`
+                ALTER TABLE "subscription_renewal_invoices"
+                    ALTER COLUMN "subscription_id" DROP NOT NULL,
+                    ADD COLUMN IF NOT EXISTS "source" character varying(24) NOT NULL DEFAULT 'AUTO',
+                    ADD COLUMN IF NOT EXISTS "notes" text,
+                    ADD COLUMN IF NOT EXISTS "created_by_admin" character varying(160),
+                    ADD COLUMN IF NOT EXISTS "last_reminded_at" TIMESTAMPTZ,
+                    ADD COLUMN IF NOT EXISTS "reminder_count" integer NOT NULL DEFAULT 0
             `);
         } catch (err: any) {
             this.logger.warn(`SubscriptionPlanConfig DDL check warning: ${err?.message || err}`);
@@ -699,12 +731,19 @@ export class SubscriptionService implements OnModuleInit {
     // --- Subscription Creation ---
 
     getUsdToMznRate(config?: SubscriptionPlanConfig): number {
+        const fxRow = this.exchangeRateService?.getCachedRowSync('MZN');
+        if (fxRow && fxRow.isActive && fxRow.mode === 'MANUAL' && Number(fxRow.effectiveRate) > 0) {
+            return Number(fxRow.effectiveRate);
+        }
         const envRaw =
             this.configService.get<string | number>('USD_TO_MZN_RATE') ??
             this.configService.get<string | number>('EXCHANGE_RATE_USD_MZN');
         const envParsed = Number(envRaw);
         if (envRaw !== undefined && envRaw !== null && Number.isFinite(envParsed) && envParsed > 0) {
             return envParsed;
+        }
+        if (fxRow && fxRow.isActive && Number(fxRow.effectiveRate) > 0) {
+            return Number(fxRow.effectiveRate);
         }
         const dbRate = Number(config?.usdToMznRate || 0);
         return Number.isFinite(dbRate) && dbRate > 0 ? dbRate : DEFAULT_USD_TO_MZN_RATE;
@@ -764,6 +803,10 @@ export class SubscriptionService implements OnModuleInit {
 
     private getAmount(config: SubscriptionPlanConfig, cycle: SubscriptionCycle): number {
         return this.getAmountMzn(config, cycle);
+    }
+
+    async invalidateFinancialStatsCache(): Promise<void> {
+        await this.cacheManager.del('admin:financial_stats').catch(() => {});
     }
 
     private async invalidateUserPlanCaches(userId: string): Promise<void> {
@@ -1029,39 +1072,35 @@ export class SubscriptionService implements OnModuleInit {
                 });
             }
 
-            // Dispatch C2B push via Debito Pay Orchestrator (popup flow — NO hosted checkout)
-            let externalTransactionId: string | null = null;
-            let isImmediateSuccess = false;
-            if (this.debitoPayService?.isMethodConfigured(paymentMethod)) {
-                const debitoRes =
-                    paymentMethod === 'mpesa'
-                        ? await this.debitoPayService.processMpesa({
-                              reference,
-                              amountMzn: amount,
-                              phoneNumber,
-                              customerContext,
-                          })
-                        : await this.debitoPayService.processEmola({
-                              reference,
-                              amountMzn: amount,
-                              phoneNumber,
-                              customerContext,
-                          });
+            const usdToMznRate = this.getUsdToMznRate(config);
+            const userForMobile = await this.userRepo.findOne({ where: { id: userId } });
 
-                externalTransactionId = debitoRes.paymentId;
-                if (debitoRes.status === 'failed' || debitoRes.status === 'expired') {
-                    throw new BadRequestException(
-                        debitoRes.message ||
-                            `A transação ${paymentMethod.toUpperCase()} não foi autorizada pela operadora.`,
-                    );
-                }
-                if (paymentMethod === 'mpesa' && debitoRes.status === 'success') {
-                    isImmediateSuccess = true;
-                }
+            // Dispatch M-Pesa / e-Mola via ePay (Playwright local microservice + direct API fallback)
+            let externalTransactionId: string | null = null;
+            let epayChannel: string | null = null;
+            let epayPaymentType: string = paymentMethod === 'emola' ? 'E' : 'M';
+            if (this.ePayService?.isConfigured()) {
+                const epayRes = await this.ePayService.createPayment({
+                    amountMzn: amount,
+                    currency: 'MZN',
+                    reference,
+                    phoneNumber,
+                    method: paymentMethod,
+                    customerName: userForMobile?.name || userForMobile?.username || 'Cliente Torex Journal',
+                    customerEmail: userForMobile?.email || '',
+                    description: `Torex Journal ${config.tier} (${this.formatCycleLabelPt(cycle)})`,
+                    callbackUrl: buildAppUrl('/api/webhooks/epay'),
+                });
+                externalTransactionId = epayRes.transactionId;
+                epayChannel = epayRes.channel;
+                epayPaymentType = epayRes.paymentType;
+            } else {
+                throw new BadRequestException('Gateway ePay indisponível para pagamentos M-Pesa / e-Mola.');
             }
 
-            this.logger.log(`Creating ${paymentMethod} subscription for reference ${reference} (extId=${externalTransactionId || 'none'}).`);
+            this.logger.log(`Creating ${paymentMethod} subscription via ePay for reference ${reference} (extId=${externalTransactionId || 'none'}).`);
 
+            const maskedPhone = phoneNumber.length >= 4 ? `***${phoneNumber.slice(-4)}` : phoneNumber;
             const sub = this.subscriptionRepo.create({
                 userId,
                 planConfigId: config.id,
@@ -1070,22 +1109,23 @@ export class SubscriptionService implements OnModuleInit {
                 status: SubscriptionStatus.APPROVAL_PENDING,
                 cycle,
                 paymentMethod,
+                paymentGateway: 'epay',
+                amountUsd: netUsd,
+                chargedAmount: amount,
+                chargedCurrency: 'MZN',
+                fxRateUsed: usdToMznRate,
+                gatewayMetadata: {
+                    gateway: 'epay',
+                    channel: epayChannel,
+                    paymentType: epayPaymentType,
+                    epayTransactionId: externalTransactionId,
+                    phoneMasked: maskedPhone,
+                    amountMzn: amount,
+                    fxRate: usdToMznRate,
+                },
             });
             sub.planConfig = config; // Attach config to avoid 500 error in activateSubscription
             await this.subscriptionRepo.save(sub);
-
-            if (isImmediateSuccess) {
-                await this.activateSubscription(sub, reference);
-                return {
-                    success: true,
-                    status: 'ACTIVE',
-                    reference,
-                    paymentId: externalTransactionId,
-                    amountUsd: netUsd,
-                    currency: 'USD',
-                    paymentMethod,
-                };
-            }
 
             // Set active polling state in Redis with 3 minutes TTL (in ms)
             await this.cacheManager.set(`payment_polling:${reference}`, 'active', 3 * 60 * 1000);
@@ -1206,21 +1246,29 @@ export class SubscriptionService implements OnModuleInit {
             const sep = safeReturnBase.includes('?') ? '&' : '?';
             const finalReturnUrl = `${safeReturnBase}${sep}subscription_id=${encodeURIComponent(reference)}&method=card&tier=${encodeURIComponent(config.tier)}&cycle=${encodeURIComponent(cycle)}`;
 
-            if (this.debitoPayService?.isMethodConfigured('visa_mastercard')) {
-                const debitoRes = await this.debitoPayService.processVisaMastercard({
-                    reference,
-                    amountMzn,
-                    customerEmail: user.email,
-                    customerName: user.name || user.username || 'Cliente TorexJournal',
-                    customerPhone: phoneNumber || user.whatsapp || undefined,
-                    returnUrl: finalReturnUrl,
-                    customerContext,
-                });
-                externalTransactionId = debitoRes.paymentId;
-                checkoutUrl = debitoRes.checkoutUrl;
+            if (!this.stripeService?.isConfigured()) {
+                throw new BadRequestException('Gateway Stripe indisponível para pagamentos com cartão.');
             }
 
-            this.logger.log(`Creating card subscription for reference ${reference} (extId=${externalTransactionId || 'none'}).`);
+            const safeCancelBase = buildAppUrl('/checkout');
+            const finalCancelUrl = `${safeCancelBase}?payment_status=failed&method=card&tier=${encodeURIComponent(config.tier)}&cycle=${encodeURIComponent(cycle)}&reason=cancelled&reference=${encodeURIComponent(reference)}`;
+
+            const stripeRes = await this.stripeService.createCheckoutSession({
+                amount: amountUsd,
+                currency: 'USD',
+                paymentMethod: 'card',
+                reference,
+                publicId: user.id,
+                productName: `Torex Journal ${config.tier} (${this.formatCycleLabelPt(cycle)})`,
+                customerEmail: user.email,
+                customerName: user.name || user.username || 'Cliente Torex Journal',
+                successUrl: finalReturnUrl,
+                cancelUrl: finalCancelUrl,
+            });
+            externalTransactionId = stripeRes.sessionId;
+            checkoutUrl = stripeRes.checkoutUrl;
+
+            this.logger.log(`Creating card subscription via Stripe for reference ${reference} (sessionId=${externalTransactionId || 'none'}).`);
 
             const sub = this.subscriptionRepo.create({
                 userId,
@@ -1230,6 +1278,20 @@ export class SubscriptionService implements OnModuleInit {
                 status: SubscriptionStatus.APPROVAL_PENDING,
                 cycle,
                 paymentMethod: 'card',
+                paymentGateway: 'stripe',
+                amountUsd,
+                chargedAmount: amountUsd,
+                chargedCurrency: 'USD',
+                fxRateUsed: 1,
+                gatewayMetadata: {
+                    gateway: 'stripe',
+                    stripeMode: 'checkout_session',
+                    stripeMethod: 'card',
+                    sessionId: stripeRes.sessionId,
+                    paymentIntentId: stripeRes.paymentIntentId,
+                    amountCents: stripeRes.amountCents,
+                    currency: 'USD',
+                },
             });
             sub.planConfig = config;
             await this.subscriptionRepo.save(sub);
@@ -1290,6 +1352,15 @@ export class SubscriptionService implements OnModuleInit {
     }
 
     async getUsdToZarQuote(): Promise<UsdToBrlQuote> {
+        const adminQuote = await this.exchangeRateService?.getRateQuote('ZAR', DEFAULT_USD_TO_ZAR_RATE);
+        if (adminQuote && (adminQuote.mode === 'MANUAL' || adminQuote.source === 'live_market')) {
+            return {
+                rate: adminQuote.rate,
+                source: adminQuote.source,
+                updatedAt: adminQuote.updatedAt,
+            };
+        }
+
         const envRaw =
             this.configService.get<string | number>('USD_TO_ZAR_RATE') ??
             this.configService.get<string | number>('EXCHANGE_RATE_USD_ZAR');
@@ -1436,6 +1507,18 @@ export class SubscriptionService implements OnModuleInit {
             status: SubscriptionStatus.APPROVAL_PENDING,
             cycle,
             paymentMethod: 'payfast',
+            paymentGateway: 'debitopay',
+            amountUsd,
+            chargedAmount: amountZar,
+            chargedCurrency: 'ZAR',
+            fxRateUsed: zarFx.rate,
+            gatewayMetadata: {
+                gateway: 'debitopay',
+                provider: 'payfast',
+                paymentId: debitoRes.paymentId,
+                amountZar,
+                fxRate: zarFx.rate,
+            },
         });
         sub.planConfig = config;
         await this.subscriptionRepo.save(sub);
@@ -1490,6 +1573,262 @@ export class SubscriptionService implements OnModuleInit {
             checkoutUrl: debitoRes.checkoutUrl,
             amountUsd,
             paymentMethod: 'payfast',
+        };
+    }
+
+    async getUsdToEurQuote(): Promise<UsdToBrlQuote> {
+        const adminQuote = await this.exchangeRateService?.getRateQuote('EUR', 0.92);
+        if (adminQuote) {
+            return {
+                rate: adminQuote.rate,
+                source: adminQuote.source,
+                updatedAt: adminQuote.updatedAt,
+            };
+        }
+        return {
+            rate: 0.92,
+            source: 'fallback',
+            updatedAt: new Date().toISOString(),
+        };
+    }
+
+    async createStripeInternationalSubscription(
+        userId: string,
+        tier: string,
+        cycle: SubscriptionCycle,
+        paymentMethod: 'mb_way' | 'satispay' | 'bancontact' | 'eps' | 'amazon_pay',
+        options: {
+            phoneNumber?: string;
+            epsBank?: string;
+            returnUrl?: string;
+            cancelUrl?: string;
+            currency?: 'EUR' | 'USD';
+            useReferralCredits?: boolean;
+        } = {},
+    ) {
+        if (!this.stripeService?.isConfigured()) {
+            throw new BadRequestException('Gateway Stripe indisponível para pagamentos internacionais.');
+        }
+
+        const config = await this.findCanonicalPlanConfig(tier);
+        if (!config) {
+            throw new BadRequestException(`Plano "${tier}" não encontrado ou inativo.`);
+        }
+
+        const user = await this.userRepo.findOne({ where: { id: userId } });
+        if (!user) {
+            throw new NotFoundException('Usuário não encontrado.');
+        }
+
+        const baseUsd = this.getAmountUsd(config, cycle);
+        let appliedCreditUsd = 0;
+        if (options.useReferralCredits && this.referralService) {
+            const available = Math.max(0, Number(user.referralCreditsUsd || 0));
+            const candidate = Number(Math.min(available, Math.max(0, baseUsd - 0.5)).toFixed(2));
+            if (candidate > 0) {
+                const consumed = await this.referralService.consumeReferralCredits(userId, candidate);
+                if (consumed) appliedCreditUsd = candidate;
+            }
+        }
+        const amountUsd = Math.max(0.5, Number((baseUsd - appliedCreditUsd).toFixed(2)));
+        const reference = this.generateReference();
+        const normalizedMethod = this.stripeService.normalizeStripeMethod(paymentMethod) as
+            | 'mb_way'
+            | 'satispay'
+            | 'bancontact'
+            | 'eps'
+            | 'amazon_pay';
+
+        const useUsdCurrency = normalizedMethod === 'amazon_pay' && options.currency === 'USD';
+        const eurFx = await this.getUsdToEurQuote();
+        const fxRate = useUsdCurrency ? 1 : eurFx.rate;
+        const chargedCurrency = useUsdCurrency ? 'USD' : 'EUR';
+        const chargedAmount = useUsdCurrency
+            ? amountUsd
+            : Math.max(0.5, Math.round(amountUsd * eurFx.rate * 100) / 100);
+
+        if (normalizedMethod === 'mb_way') {
+            if (!options.phoneNumber) {
+                throw new BadRequestException('Informe o número de telemóvel português (+351 9XXXXXXXX) para MB WAY.');
+            }
+            const mbRes = await this.stripeService.createMbWayPaymentIntent({
+                amountEur: chargedAmount,
+                phone: options.phoneNumber,
+                reference,
+                publicId: user.id,
+                productName: `Torex Journal ${config.tier} (${this.formatCycleLabelPt(cycle)})`,
+                customerEmail: user.email,
+                customerName: user.name || user.username || 'Cliente Torex Journal',
+            });
+
+            const sub = this.subscriptionRepo.create({
+                userId,
+                planConfigId: config.id,
+                paymentReference: reference,
+                externalTransactionId: mbRes.paymentIntentId,
+                status: SubscriptionStatus.APPROVAL_PENDING,
+                cycle,
+                paymentMethod: 'mb_way',
+                paymentGateway: 'stripe',
+                amountUsd,
+                chargedAmount,
+                chargedCurrency: 'EUR',
+                fxRateUsed: fxRate,
+                gatewayMetadata: {
+                    gateway: 'stripe',
+                    stripeMode: 'mb_way_push',
+                    stripeMethod: 'mb_way',
+                    paymentIntentId: mbRes.paymentIntentId,
+                    phoneMasked: mbRes.phone.slice(0, 7) + '****',
+                    amountEur: chargedAmount,
+                    amountCents: mbRes.amountCents,
+                    fxRate,
+                },
+            });
+            sub.planConfig = config;
+            await this.subscriptionRepo.save(sub);
+
+            await this.cacheManager.set(`payment_polling:${reference}`, 'active', 5 * 60 * 1000);
+            await this.subscriptionQueue.add(
+                'check-pending',
+                {
+                    subscriptionId: sub.id,
+                    reference,
+                    pollType: 'mobile',
+                    startTime: Date.now(),
+                    timeoutMs: 5 * 60 * 1000,
+                },
+                { delay: 8000 },
+            );
+
+            if (user.email) {
+                await this.emailProducer
+                    .enqueue(
+                        user.email,
+                        'PAYMENT_INITIATED',
+                        {
+                            userName: user.name || undefined,
+                            plan: config.tier,
+                            amount: amountUsd,
+                            currency: 'USD',
+                            method: 'MB WAY',
+                            reference,
+                        },
+                        { jobId: `payment-initiated:${sub.id}` },
+                    )
+                    .catch(() => {});
+            }
+
+            return {
+                success: true,
+                mode: 'mb_way_push',
+                status: 'PENDING',
+                reference,
+                paymentId: mbRes.paymentIntentId,
+                amountUsd,
+                amountEur: chargedAmount,
+                chargedAmount,
+                currency: 'EUR',
+                paymentMethod: 'mb_way',
+            };
+        }
+
+        const safeReturnBase =
+            options.returnUrl && /^https?:\/\//i.test(options.returnUrl)
+                ? options.returnUrl
+                : buildAppUrl('/subscription/success');
+        const sep = safeReturnBase.includes('?') ? '&' : '?';
+        const finalReturnUrl = `${safeReturnBase}${sep}subscription_id=${encodeURIComponent(reference)}&method=${encodeURIComponent(normalizedMethod)}&tier=${encodeURIComponent(config.tier)}&cycle=${encodeURIComponent(cycle)}`;
+        const finalCancelUrl =
+            options.cancelUrl && /^https?:\/\//i.test(options.cancelUrl)
+                ? options.cancelUrl
+                : buildAppUrl(`/checkout?payment_status=failed&method=${encodeURIComponent(normalizedMethod)}&reason=cancelled&reference=${encodeURIComponent(reference)}`);
+
+        const stripeRes = await this.stripeService.createDirectRedirectPaymentIntent({
+            amount: chargedAmount,
+            currency: chargedCurrency,
+            paymentMethod: normalizedMethod,
+            epsBank: options.epsBank,
+            reference,
+            publicId: user.id,
+            productName: `Torex Journal ${config.tier} (${this.formatCycleLabelPt(cycle)})`,
+            customerEmail: user.email,
+            customerName: user.name || user.username || 'Cliente Torex Journal',
+            returnUrl: finalReturnUrl,
+            cancelUrl: finalCancelUrl,
+        });
+
+        const externalId = stripeRes.sessionId || stripeRes.paymentIntentId;
+        const sub = this.subscriptionRepo.create({
+            userId,
+            planConfigId: config.id,
+            paymentReference: reference,
+            externalTransactionId: externalId,
+            status: SubscriptionStatus.APPROVAL_PENDING,
+            cycle,
+            paymentMethod: normalizedMethod,
+            paymentGateway: 'stripe',
+            amountUsd,
+            chargedAmount,
+            chargedCurrency,
+            fxRateUsed: fxRate,
+            gatewayMetadata: {
+                gateway: 'stripe',
+                stripeMode: stripeRes.sessionId ? 'checkout_session' : 'direct_redirect',
+                stripeMethod: normalizedMethod,
+                sessionId: stripeRes.sessionId || null,
+                paymentIntentId: stripeRes.paymentIntentId || null,
+                epsBank: (stripeRes as any).epsBank || null,
+                amountCents: stripeRes.amountCents,
+                currency: chargedCurrency,
+                fxRate,
+            },
+        });
+        sub.planConfig = config;
+        await this.subscriptionRepo.save(sub);
+
+        await this.cacheManager.set(`payment_polling:${reference}`, 'active', 30 * 60 * 1000);
+        await this.subscriptionQueue.add(
+            'check-pending',
+            {
+                subscriptionId: sub.id,
+                reference,
+                pollType: 'card',
+                startTime: Date.now(),
+                timeoutMs: 30 * 60 * 1000,
+            },
+            { delay: 20000 },
+        );
+
+        if (user.email) {
+            await this.emailProducer
+                .enqueue(
+                    user.email,
+                    'PAYMENT_INITIATED',
+                    {
+                        userName: user.name || undefined,
+                        plan: config.tier,
+                        amount: amountUsd,
+                        currency: 'USD',
+                        method: normalizedMethod.toUpperCase(),
+                        reference,
+                    },
+                    { jobId: `payment-initiated:${sub.id}` },
+                )
+                .catch(() => {});
+        }
+
+        return {
+            success: true,
+            mode: 'redirect',
+            status: 'PENDING',
+            reference,
+            paymentId: externalId,
+            checkoutUrl: stripeRes.checkoutUrl,
+            amountUsd,
+            chargedAmount,
+            currency: chargedCurrency,
+            paymentMethod: normalizedMethod,
         };
     }
 
@@ -1703,6 +2042,19 @@ export class SubscriptionService implements OnModuleInit {
                 status: SubscriptionStatus.APPROVAL_PENDING,
                 cycle,
                 paymentMethod: 'crypto',
+                paymentGateway: 'nowpayments',
+                amountUsd: finalUsd,
+                chargedAmount: Number(npResult.cryptoAmount || 0) || null,
+                chargedCurrency: npResult.cryptoCurrency,
+                fxRateUsed: null,
+                gatewayMetadata: {
+                    gateway: 'nowpayments',
+                    providerPaymentId: npResult.paymentId,
+                    cryptoCurrency: npResult.cryptoCurrency,
+                    network: npResult.network,
+                    walletAddress: npResult.walletAddress,
+                    cryptoAmount: npResult.cryptoAmount,
+                },
             });
             sub.planConfig = config;
             const savedSub = await manager.save(Subscription, sub);
@@ -2157,10 +2509,19 @@ export class SubscriptionService implements OnModuleInit {
     }
 
     // =========================================================================
-    // PIX (HUBBLY v2) — Authoritative USD -> BRL Conversion & Payment Lifecycle
+    // PIX (STRIPE) — Authoritative USD -> BRL Conversion & Payment Lifecycle
     // =========================================================================
 
     async getUsdToBrlQuote(): Promise<UsdToBrlQuote> {
+        const adminQuote = await this.exchangeRateService?.getRateQuote('BRL', DEFAULT_USD_TO_BRL_RATE);
+        if (adminQuote && (adminQuote.mode === 'MANUAL' || adminQuote.source === 'live_market')) {
+            return {
+                rate: adminQuote.rate,
+                source: adminQuote.source,
+                updatedAt: adminQuote.updatedAt,
+            };
+        }
+
         const rawSpread = Number(this.configService.get<string | number>('PIX_FX_SPREAD_PERCENT') ?? 0);
         const spreadMultiplier =
             Number.isFinite(rawSpread) && rawSpread >= 0 && rawSpread <= 15
@@ -2302,7 +2663,7 @@ export class SubscriptionService implements OnModuleInit {
             amountBrl: pricing.amountBrl,
             rateSource: pricing.rateSource,
             rateUpdatedAt: pricing.rateUpdatedAt,
-            pixEnabled: Boolean(this.hubblyService?.isConfigured()),
+            pixEnabled: Boolean(this.stripeService?.isConfigured()),
         };
     }
 
@@ -2325,6 +2686,18 @@ export class SubscriptionService implements OnModuleInit {
         };
     }
 
+    private isPixPaidStatus(status?: string | null): boolean {
+        return ['paid', 'approved', 'succeeded', 'completed'].includes(
+            String(status || '').trim().toLowerCase(),
+        );
+    }
+
+    private isPixFailedOrExpiredStatus(status?: string | null): boolean {
+        return ['failed', 'expired', 'cancelled', 'canceled', 'superseded', 'requires_payment_method'].includes(
+            String(status || '').trim().toLowerCase(),
+        );
+    }
+
     async createPixSubscription(
         userId: string,
         tier: string,
@@ -2334,7 +2707,7 @@ export class SubscriptionService implements OnModuleInit {
         useReferralCredits?: boolean,
         forceNew?: boolean,
     ) {
-        if (!this.hubblyService || !this.pixSessionRepo) {
+        if (!this.stripeService || !this.pixSessionRepo) {
             throw new BadRequestException('Serviço de pagamento PIX indisponível no momento.');
         }
 
@@ -2392,7 +2765,7 @@ export class SubscriptionService implements OnModuleInit {
                     if (
                         synced.subscriptionStatus !== SubscriptionStatus.CANCELLED &&
                         synced.subscriptionStatus !== SubscriptionStatus.EXPIRED &&
-                        !this.hubblyService.isFailedOrExpiredStatus(synced.session.providerStatus)
+                        !this.isPixFailedOrExpiredStatus(synced.session.providerStatus)
                     ) {
                         return {
                             success: true,
@@ -2408,12 +2781,15 @@ export class SubscriptionService implements OnModuleInit {
 
         const reference = this.generateReference();
 
-        const hubblyRes = await this.hubblyService.createTransaction({
+        const stripePixRes = await this.stripeService.createPixPaymentIntent({
             amountBrl: pricing.amountBrl,
-            description: `Torex Journal ${config.tier} (${this.formatCycleLabelPt(cycle)}) - ${reference}`,
             reference,
-            payerName: resolvedPayerName,
-            payerDocument: docCheck.digits,
+            publicId: userId,
+            productName: `Torex Journal ${config.tier} (${this.formatCycleLabelPt(cycle)})`,
+            customerEmail: user.email,
+            customerName: resolvedPayerName,
+            taxId: docCheck.digits,
+            returnUrl: buildAppUrl(`/subscription/success?reference=${encodeURIComponent(reference)}`),
         });
 
         if (pricing.candidateCreditUsd > 0 && this.referralService) {
@@ -2428,7 +2804,7 @@ export class SubscriptionService implements OnModuleInit {
             }
         }
 
-        const parsedExp = hubblyRes.expiresAt ? new Date(hubblyRes.expiresAt) : null;
+        const parsedExp = stripePixRes.expiresAt ? new Date(stripePixRes.expiresAt) : null;
         const expiresAt =
             parsedExp && !Number.isNaN(parsedExp.getTime()) && parsedExp.getTime() > Date.now()
                 ? parsedExp
@@ -2457,10 +2833,26 @@ export class SubscriptionService implements OnModuleInit {
                 userId,
                 planConfigId: config.id,
                 paymentReference: reference,
-                externalTransactionId: hubblyRes.transactionId,
+                externalTransactionId: stripePixRes.paymentIntentId,
                 status: SubscriptionStatus.APPROVAL_PENDING,
                 cycle,
                 paymentMethod: 'pix',
+                paymentGateway: 'stripe',
+                amountUsd: pricing.netUsd,
+                chargedAmount: pricing.amountBrl,
+                chargedCurrency: 'BRL',
+                fxRateUsed: pricing.usdToBrlRate,
+                gatewayMetadata: {
+                    gateway: 'stripe',
+                    stripeMode: 'pix',
+                    stripeMethod: 'pix',
+                    paymentIntentId: stripePixRes.paymentIntentId,
+                    amountBrl: pricing.amountBrl,
+                    usdToBrlRate: pricing.usdToBrlRate,
+                    rateSource: pricing.rateSource,
+                    payerDocumentMasked: docCheck.masked,
+                    hostedInstructionsUrl: stripePixRes.hostedInstructionsUrl || null,
+                },
             });
             sub.planConfig = config;
             const savedSub = await manager.save(Subscription, sub);
@@ -2469,7 +2861,7 @@ export class SubscriptionService implements OnModuleInit {
                 userId,
                 subscriptionId: savedSub.id,
                 paymentReference: reference,
-                providerTransactionId: hubblyRes.transactionId,
+                providerTransactionId: stripePixRes.paymentIntentId,
                 tier: config.tier,
                 cycle,
                 amountUsd: pricing.netUsd,
@@ -2479,9 +2871,9 @@ export class SubscriptionService implements OnModuleInit {
                 payerName: resolvedPayerName,
                 payerDocumentType: docCheck.type,
                 payerDocumentMasked: docCheck.masked,
-                emvCode: hubblyRes.emvCode,
-                qrCodeDataUrl: hubblyRes.qrCodeDataUrl,
-                providerStatus: hubblyRes.status || 'pending',
+                emvCode: stripePixRes.emvCode,
+                qrCodeDataUrl: stripePixRes.qrCodeDataUrl,
+                providerStatus: stripePixRes.status || 'pending',
                 expiresAt,
             });
             const savedSession = await manager.save(PixPaymentSession, session);
@@ -2584,7 +2976,7 @@ export class SubscriptionService implements OnModuleInit {
             sub &&
             (sub.status === SubscriptionStatus.ACTIVE || sub.status === SubscriptionStatus.APPROVED)
         ) {
-            if (!this.hubblyService?.isPaidStatus(session.providerStatus)) {
+            if (!this.isPixPaidStatus(session.providerStatus)) {
                 session.providerStatus = 'paid';
                 await this.pixSessionRepo?.save(session);
             }
@@ -2598,59 +2990,63 @@ export class SubscriptionService implements OnModuleInit {
         const shouldQueryRemote =
             Boolean(options.allowRefundCheck) ||
             (await this.shouldSyncRemoteWithThrottle(
-                `hubbly_status_sync:${session.paymentReference}`,
+                `stripe_pix_sync:${session.paymentReference}`,
                 6000,
                 Boolean(options.forceRemote),
-                `hubbly_force_cd:${session.paymentReference}`,
+                `stripe_pix_force_cd:${session.paymentReference}`,
             ));
 
-        if (shouldQueryRemote && this.hubblyService?.isConfigured()) {
+        if (shouldQueryRemote && this.stripeService?.isConfigured() && session.providerTransactionId) {
             try {
-                const remote = await this.hubblyService.getTransactionByExternalId(
-                    session.paymentReference,
+                const remote = await this.stripeService.retrievePaymentIntent(
+                    session.providerTransactionId,
                 );
-                if (remote) {
-                    const remoteExternalId = String(
-                        remote.externalId || remote.external_id || remote.reference || '',
-                    ).trim();
+                if (remote?.success) {
+                    const remoteExternalId = String(remote.reference || '').trim();
                     if (remoteExternalId && remoteExternalId !== session.paymentReference) {
                         this.logger.error(
-                            `CRITICAL SECURITY: Hubbly externalId mismatch: expected=${session.paymentReference}, got=${remoteExternalId}`,
+                            `CRITICAL SECURITY: Stripe PIX reference mismatch: expected=${session.paymentReference}, got=${remoteExternalId}`,
                         );
                         return { session, subscriptionStatus: sub?.status || null };
                     }
 
-                    const nextStatus = String(remote.status || session.providerStatus || 'pending')
-                        .trim()
-                        .toLowerCase();
-                    if (nextStatus && nextStatus !== session.providerStatus) {
-                        session.providerStatus = nextStatus;
+                    const mappedStatus =
+                        remote.status === 'APPROVED'
+                            ? 'paid'
+                            : remote.status === 'FAILED'
+                              ? 'failed'
+                              : remote.status === 'CANCELLED'
+                                ? 'cancelled'
+                                : String(remote.stripeStatus || session.providerStatus || 'pending')
+                                      .trim()
+                                      .toLowerCase();
+
+                    if (mappedStatus && mappedStatus !== session.providerStatus) {
+                        session.providerStatus = mappedStatus;
                         await this.pixSessionRepo?.save(session);
                     }
 
-                    if (this.classifyWebhookStatus(nextStatus) === 'refunded' && sub) {
+                    if (
+                        (this.classifyWebhookStatus(mappedStatus) === 'refunded' ||
+                            Boolean((remote.data as any)?.charges?.data?.[0]?.refunded)) &&
+                        sub
+                    ) {
                         await this.cancelSubscriptionForRefund(
                             sub,
                             session.paymentReference,
-                            nextStatus,
+                            mappedStatus || 'refunded',
                             session.providerTransactionId,
                         );
                         return { session, subscriptionStatus: SubscriptionStatus.CANCELLED };
                     }
 
                     if (
-                        this.hubblyService.isPaidStatus(nextStatus) &&
+                        remote.status === 'APPROVED' &&
                         sub &&
                         sub.status !== SubscriptionStatus.ACTIVE &&
                         sub.status !== SubscriptionStatus.APPROVED
                     ) {
-                        const hasRemoteAmount =
-                            remote.amount !== undefined && remote.amount !== null
-                                ? true
-                                : remote.paidAmount !== undefined && remote.paidAmount !== null;
-                        const remoteAmount = hasRemoteAmount
-                            ? Number(remote.amount ?? remote.paidAmount)
-                            : Number(session.amountBrl);
+                        const remoteAmount = Number(remote.amount || 0);
                         const expectedAmount = Number(session.amountBrl);
                         if (
                             Number.isFinite(expectedAmount) &&
@@ -2658,7 +3054,7 @@ export class SubscriptionService implements OnModuleInit {
                             (!Number.isFinite(remoteAmount) || remoteAmount < expectedAmount - 0.05)
                         ) {
                             this.logger.warn(
-                                `PIX payment ${session.paymentReference} reported paid but amount ${remoteAmount} BRL < expected ${expectedAmount} BRL. Holding activation.`,
+                                `Stripe PIX payment ${session.paymentReference} reported paid but amount ${remoteAmount} BRL < expected ${expectedAmount} BRL. Holding activation.`,
                             );
                         } else {
                             await this.cacheManager
@@ -2668,7 +3064,7 @@ export class SubscriptionService implements OnModuleInit {
                             return { session, subscriptionStatus: SubscriptionStatus.ACTIVE };
                         }
                     } else if (
-                        this.hubblyService.isFailedOrExpiredStatus(nextStatus) &&
+                        (remote.status === 'FAILED' || remote.status === 'CANCELLED') &&
                         sub &&
                         sub.status === SubscriptionStatus.APPROVAL_PENDING
                     ) {
@@ -2683,7 +3079,7 @@ export class SubscriptionService implements OnModuleInit {
                 }
             } catch (err: any) {
                 this.logger.warn(
-                    `Could not sync Hubbly PIX status for ${session.paymentReference}: ${err?.message || err}`,
+                    `Could not sync Stripe PIX status for ${session.paymentReference}: ${err?.message || err}`,
                 );
             }
         }
@@ -2771,7 +3167,7 @@ export class SubscriptionService implements OnModuleInit {
             throw new NotFoundException('Sessão de pagamento PIX não encontrada.');
         }
 
-        if (this.hubblyService?.isPaidStatus(session.providerStatus)) {
+        if (this.isPixPaidStatus(session.providerStatus)) {
             throw new BadRequestException('Este pagamento PIX já foi confirmado.');
         }
 
@@ -2792,43 +3188,236 @@ export class SubscriptionService implements OnModuleInit {
         return { success: true, reference: cleanRef, status: 'cancelled' };
     }
 
-    async processHubblyWebhook(payload: Record<string, any>) {
-        if (!this.pixSessionRepo) return;
-
-        const externalId = String(
-            payload?.data?.externalId ||
-                payload?.externalId ||
-                payload?.data?.reference ||
+    async processEpayWebhook(payload: Record<string, any>) {
+        const dataObj =
+            payload?.data && typeof payload.data === 'object' ? payload.data : payload || {};
+        const eventName = String(payload?.event || '').trim().toLowerCase();
+        const paymentId = String(
+            dataObj?.payment_id || dataObj?.transaction_id || dataObj?.id || payload?.payment_id || '',
+        ).trim();
+        const externalRef = String(
+            dataObj?.external_reference ||
+                dataObj?.reference ||
+                payload?.external_reference ||
                 payload?.reference ||
                 '',
         ).trim();
-        const txId = String(
-            payload?.data?.transactionId || payload?.data?.id || payload?.transactionId || payload?.id || '',
-        ).trim();
 
-        if (!externalId && !txId) {
-            this.logger.warn('Hubbly webhook received without externalId or transactionId.');
+        if (!paymentId && !externalRef) {
+            this.logger.warn('[ePay Webhook] Payload sem payment_id e sem external_reference.');
             return;
         }
 
-        const session = await this.pixSessionRepo.findOne({
+        const subscription = await this.subscriptionRepo.findOne({
             where: [
-                ...(externalId ? [{ paymentReference: externalId }] : []),
-                ...(txId ? [{ providerTransactionId: txId }] : []),
+                ...(externalRef ? [{ paymentReference: externalRef }] : []),
+                ...(paymentId ? [{ externalTransactionId: paymentId }] : []),
             ],
+            relations: ['planConfig'],
         });
 
-        if (!session) {
+        if (!subscription) {
             this.logger.warn(
-                `PixPaymentSession not found for Hubbly webhook (externalId=${externalId}, txId=${txId}).`,
+                `[ePay Webhook] Assinatura não encontrada (ref=${externalRef}, paymentId=${paymentId}).`,
             );
             return;
         }
 
-        // Defense-in-depth: always confirm authoritative status directly against Hubbly API
-        const rawStatus = payload?.data?.status || payload?.status || payload?.event;
-        const allowRefundCheck = this.classifyWebhookStatus(rawStatus) === 'refunded';
-        await this.syncPixPaymentSession(session, { forceRemote: true, allowRefundCheck });
+        const resolvedRef = externalRef || subscription.paymentReference;
+        const rawStatus = String(dataObj?.status || payload?.status || '').trim().toLowerCase();
+
+        await this.invalidateResolvedStatusCache(
+            resolvedRef,
+            paymentId,
+            subscription.paymentReference,
+            subscription.externalTransactionId,
+        );
+
+        const isPaid =
+            this.ePayService?.isPaymentApproved(payload) ||
+            eventName === 'payment.paid' ||
+            ['paid', 'pago', 'approved', 'completed', 'success'].includes(rawStatus);
+        const isRefunded =
+            this.ePayService?.isRefundApproved(payload) ||
+            eventName === 'refund.approved' ||
+            this.classifyWebhookStatus(rawStatus) === 'refunded';
+        const isFailed =
+            this.ePayService?.isPaymentFailed(payload) ||
+            eventName === 'payment.failed' ||
+            ['failed', 'falhou', 'canceled', 'cancelled', 'rejected', 'expired'].includes(rawStatus);
+
+        if (isRefunded) {
+            await this.cancelSubscriptionForRefund(
+                subscription,
+                resolvedRef,
+                rawStatus || eventName || 'refunded',
+                paymentId || subscription.externalTransactionId,
+            );
+            return;
+        }
+
+        if (isPaid) {
+            if (paymentId && subscription.externalTransactionId !== paymentId) {
+                subscription.externalTransactionId = paymentId;
+                await this.subscriptionRepo.save(subscription);
+            }
+            await this.activateSubscription(subscription, resolvedRef);
+            return;
+        }
+
+        if (isFailed) {
+            if (
+                subscription.status === SubscriptionStatus.ACTIVE ||
+                subscription.status === SubscriptionStatus.APPROVED ||
+                subscription.status === SubscriptionStatus.CANCELLED ||
+                subscription.status === SubscriptionStatus.EXPIRED
+            ) {
+                return;
+            }
+            await this.markSubscriptionFailedOrExpired(
+                subscription,
+                rawStatus === 'expired' ? SubscriptionStatus.EXPIRED : SubscriptionStatus.CANCELLED,
+                String(dataObj?.reason || dataObj?.message || 'Pagamento não concluído via ePay.'),
+                resolvedRef,
+                true,
+            );
+        }
+    }
+
+    async processStripeWebhook(event: Record<string, any>) {
+        const eventType = String(event?.type || '').trim().toLowerCase();
+        const obj = event?.data?.object && typeof event.data.object === 'object' ? event.data.object : null;
+        if (!obj) {
+            this.logger.warn('[Stripe Webhook] Evento sem data.object.');
+            return;
+        }
+
+        const metadata = (obj.metadata && typeof obj.metadata === 'object' ? obj.metadata : {}) as Record<
+            string,
+            any
+        >;
+        const reference = String(
+            obj.client_reference_id || metadata.reference || metadata.external_reference || '',
+        ).trim();
+        const sessionId = obj.object === 'checkout.session' ? String(obj.id || '').trim() : '';
+        const paymentIntentId =
+            obj.object === 'payment_intent'
+                ? String(obj.id || '').trim()
+                : typeof obj.payment_intent === 'string'
+                  ? obj.payment_intent.trim()
+                  : String(obj.payment_intent?.id || '').trim();
+
+        const pixSession =
+            this.pixSessionRepo && (reference || paymentIntentId)
+                ? await this.pixSessionRepo.findOne({
+                      where: [
+                          ...(reference ? [{ paymentReference: reference }] : []),
+                          ...(paymentIntentId ? [{ providerTransactionId: paymentIntentId }] : []),
+                      ],
+                  })
+                : null;
+
+        if (pixSession) {
+            const allowRefundCheck =
+                eventType === 'charge.refunded' || eventType === 'charge.dispute.created';
+            await this.syncPixPaymentSession(pixSession, { forceRemote: true, allowRefundCheck });
+            return;
+        }
+
+        const lookupIds = [sessionId, paymentIntentId].filter(Boolean);
+        const subscription = await this.subscriptionRepo.findOne({
+            where: [
+                ...(reference ? [{ paymentReference: reference }] : []),
+                ...lookupIds.map((id) => ({ externalTransactionId: id })),
+            ],
+            relations: ['planConfig'],
+        });
+
+        if (!subscription) {
+            this.logger.warn(
+                `[Stripe Webhook] Assinatura não encontrada (event=${eventType}, ref=${reference}, pi=${paymentIntentId}, cs=${sessionId}).`,
+            );
+            return;
+        }
+
+        const resolvedRef = reference || subscription.paymentReference;
+        await this.invalidateResolvedStatusCache(
+            resolvedRef,
+            sessionId,
+            paymentIntentId,
+            subscription.paymentReference,
+            subscription.externalTransactionId,
+        );
+
+        if (eventType === 'charge.refunded' || eventType === 'charge.dispute.created') {
+            await this.cancelSubscriptionForRefund(
+                subscription,
+                resolvedRef,
+                eventType,
+                paymentIntentId || sessionId || subscription.externalTransactionId,
+            );
+            return;
+        }
+
+        const isSucceeded =
+            eventType === 'payment_intent.succeeded' ||
+            (eventType === 'checkout.session.completed' && obj.payment_status === 'paid') ||
+            eventType === 'checkout.session.async_payment_succeeded';
+
+        const isFailed =
+            eventType === 'payment_intent.payment_failed' ||
+            eventType === 'payment_intent.canceled' ||
+            eventType === 'checkout.session.expired' ||
+            eventType === 'checkout.session.async_payment_failed';
+
+        if (isSucceeded) {
+            // Confirm against Stripe API when available
+            let confirmed = true;
+            if (this.stripeService?.isConfigured()) {
+                if (paymentIntentId) {
+                    const pi = await this.stripeService.retrievePaymentIntent(paymentIntentId);
+                    if (pi.success && pi.status !== 'APPROVED') confirmed = false;
+                } else if (sessionId) {
+                    const cs = await this.stripeService.retrieveCheckoutSession(sessionId);
+                    if (cs.success && cs.status !== 'APPROVED') confirmed = false;
+                }
+            }
+            if (confirmed) {
+                if (paymentIntentId && subscription.paymentMethod !== 'card') {
+                    subscription.gatewayMetadata = {
+                        ...(subscription.gatewayMetadata || {}),
+                        paymentIntentId,
+                    };
+                }
+                await this.activateSubscription(subscription, resolvedRef);
+            }
+            return;
+        }
+
+        if (isFailed) {
+            if (
+                subscription.status === SubscriptionStatus.ACTIVE ||
+                subscription.status === SubscriptionStatus.APPROVED ||
+                subscription.status === SubscriptionStatus.CANCELLED ||
+                subscription.status === SubscriptionStatus.EXPIRED
+            ) {
+                return;
+            }
+            const reason =
+                String(obj.last_payment_error?.message || '').trim() ||
+                (eventType.includes('expired')
+                    ? 'O tempo limite da sessão Stripe expirou.'
+                    : 'Pagamento Stripe não autorizado ou cancelado.');
+            await this.markSubscriptionFailedOrExpired(
+                subscription,
+                eventType.includes('expired')
+                    ? SubscriptionStatus.EXPIRED
+                    : SubscriptionStatus.CANCELLED,
+                reason,
+                resolvedRef,
+                true,
+            );
+        }
     }
 
 
@@ -3509,7 +4098,7 @@ export class SubscriptionService implements OnModuleInit {
             subscription.paymentMethod === 'pix' &&
             subscription.status === SubscriptionStatus.APPROVAL_PENDING &&
             this.pixSessionRepo &&
-            this.hubblyService
+            this.stripeService
         ) {
             const pixSession = await this.pixSessionRepo.findOne({
                 where: [
@@ -3542,8 +4131,144 @@ export class SubscriptionService implements OnModuleInit {
         }
 
         const methodLower = String(subscription.paymentMethod || '').toLowerCase();
+        const gatewayLower = String(subscription.paymentGateway || '').toLowerCase();
+
+        // ePay status check for M-Pesa / e-Mola
         if (
-            ['mpesa', 'emola', 'card', 'payfast'].includes(methodLower) &&
+            (methodLower === 'mpesa' || methodLower === 'emola') &&
+            gatewayLower !== 'debitopay' &&
+            subscription.status === SubscriptionStatus.APPROVAL_PENDING &&
+            (subscription.externalTransactionId || subscription.paymentReference) &&
+            this.ePayService
+        ) {
+            const targetId = subscription.externalTransactionId || subscription.paymentReference;
+            const shouldQueryRemote = await this.shouldSyncRemoteWithThrottle(
+                `epay_status_sync:${targetId}`,
+                3500,
+                forceRequested,
+                `epay_force_cd:${targetId}`,
+            );
+
+            if (shouldQueryRemote) {
+                const remote = await this.ePayService.checkStatus(targetId);
+                if (remote.success) {
+                    if (remote.isPaid) {
+                        await this.activateSubscription(subscription, subscription.paymentReference);
+                        subscription.status = SubscriptionStatus.ACTIVE;
+                        const outcome = this.buildPaymentCheckOutcome(subscription, null);
+                        await this.cacheResolvedStatusOutcome(
+                            { userId: subscription.userId, outcome },
+                            cleanRef,
+                            subscription.paymentReference,
+                            subscription.externalTransactionId,
+                        );
+                        return { userId: subscription.userId, outcome };
+                    }
+                    if (remote.isFailed) {
+                        const isExpired = remote.rawStatus === 'expired';
+                        const targetStatus = isExpired
+                            ? SubscriptionStatus.EXPIRED
+                            : SubscriptionStatus.CANCELLED;
+                        const reasonMsg =
+                            String(remote.message || '').trim() ||
+                            (isExpired
+                                ? 'O tempo limite de confirmação da transação expirou.'
+                                : 'A transação foi cancelada ou não autorizada pela operadora.');
+                        await this.markSubscriptionFailedOrExpired(
+                            subscription,
+                            targetStatus,
+                            reasonMsg,
+                            subscription.paymentReference,
+                            false,
+                        );
+                        const outcome = this.buildPaymentCheckOutcome(
+                            subscription,
+                            isExpired ? 'expired' : reasonMsg,
+                        );
+                        await this.cacheResolvedStatusOutcome(
+                            { userId: subscription.userId, outcome },
+                            cleanRef,
+                            subscription.paymentReference,
+                            subscription.externalTransactionId,
+                        );
+                        return { userId: subscription.userId, outcome };
+                    }
+                }
+            }
+        }
+
+        // Stripe status check for Card and international methods (MB WAY, Satispay, Bancontact, EPS, Amazon Pay)
+        if (
+            ['card', 'mb_way', 'satispay', 'bancontact', 'eps', 'amazon_pay'].includes(methodLower) &&
+            gatewayLower !== 'debitopay' &&
+            subscription.status === SubscriptionStatus.APPROVAL_PENDING &&
+            subscription.externalTransactionId &&
+            this.stripeService?.isConfigured()
+        ) {
+            const shouldQueryRemote = await this.shouldSyncRemoteWithThrottle(
+                `stripe_status_sync:${subscription.externalTransactionId}`,
+                4000,
+                forceRequested,
+                `stripe_force_cd:${subscription.externalTransactionId}`,
+            );
+
+            if (shouldQueryRemote) {
+                const extId = subscription.externalTransactionId;
+                const remote = extId.startsWith('cs_')
+                    ? await this.stripeService.retrieveCheckoutSession(extId)
+                    : await this.stripeService.retrievePaymentIntent(extId);
+
+                if (remote.success) {
+                    if (remote.status === 'APPROVED') {
+                        await this.activateSubscription(subscription, subscription.paymentReference);
+                        subscription.status = SubscriptionStatus.ACTIVE;
+                        const outcome = this.buildPaymentCheckOutcome(subscription, null);
+                        await this.cacheResolvedStatusOutcome(
+                            { userId: subscription.userId, outcome },
+                            cleanRef,
+                            subscription.paymentReference,
+                            subscription.externalTransactionId,
+                        );
+                        return { userId: subscription.userId, outcome };
+                    }
+                    if (remote.status === 'FAILED' || remote.status === 'CANCELLED') {
+                        const isExpired =
+                            (remote as any).sessionStatus === 'expired' ||
+                            remote.status === 'CANCELLED';
+                        const targetStatus = isExpired
+                            ? SubscriptionStatus.EXPIRED
+                            : SubscriptionStatus.CANCELLED;
+                        const reasonMsg =
+                            String((remote as any).failureReason || remote.message || '').trim() ||
+                            (isExpired
+                                ? 'A sessão Stripe expirou ou foi cancelada.'
+                                : 'O pagamento Stripe não foi autorizado.');
+                        await this.markSubscriptionFailedOrExpired(
+                            subscription,
+                            targetStatus,
+                            reasonMsg,
+                            subscription.paymentReference,
+                            false,
+                        );
+                        const outcome = this.buildPaymentCheckOutcome(
+                            subscription,
+                            isExpired ? 'expired' : reasonMsg,
+                        );
+                        await this.cacheResolvedStatusOutcome(
+                            { userId: subscription.userId, outcome },
+                            cleanRef,
+                            subscription.paymentReference,
+                            subscription.externalTransactionId,
+                        );
+                        return { userId: subscription.userId, outcome };
+                    }
+                }
+            }
+        }
+
+        // DebitoPay status check — retained exclusively for PayFast (and any legacy DebitoPay transactions)
+        if (
+            (methodLower === 'payfast' || gatewayLower === 'debitopay') &&
             subscription.status === SubscriptionStatus.APPROVAL_PENDING &&
             subscription.externalTransactionId &&
             this.debitoPayService
@@ -3924,6 +4649,20 @@ export class SubscriptionService implements OnModuleInit {
                 false,
                 false,
             );
+        } else if (
+            ['mb_way', 'satispay', 'bancontact', 'eps', 'amazon_pay'].includes(dto.paymentMethod)
+        ) {
+            result = await this.createStripeInternationalSubscription(
+                invoice.userId,
+                invoice.tier,
+                cycle,
+                dto.paymentMethod as any,
+                {
+                    phoneNumber: dto.phoneNumber,
+                    epsBank: dto.epsBank,
+                    returnUrl: dto.returnUrl,
+                },
+            );
         } else {
             throw new BadRequestException('Método de pagamento inválido.');
         }
@@ -4170,6 +4909,10 @@ export class SubscriptionService implements OnModuleInit {
                 status: SubscriptionStatus.ACTIVE,
                 cycle: SubscriptionCycle.MONTHLY,
                 paymentMethod: 'TRIAL',
+                paymentGateway: 'internal',
+                amountUsd: 0,
+                chargedAmount: 0,
+                chargedCurrency: 'USD',
                 paymentReference: `TRIAL_${normalizedTier}_${trialDays}D_${Date.now()}_${randomBytes(3).toString('hex').toUpperCase()}`,
                 currentPeriodEnd: expiryDate,
             });
@@ -4564,7 +5307,10 @@ export class SubscriptionService implements OnModuleInit {
                     's.status',
                     's.cycle',
                     's.paymentMethod',
+                    's.paymentGateway',
+                    's.amountUsd',
                     's.paymentReference',
+                    's.currentPeriodEnd',
                     's.createdAt',
                     'pc.id',
                     'pc.tier',
@@ -4583,15 +5329,27 @@ export class SubscriptionService implements OnModuleInit {
             this.userRepo.count(),
         ]);
 
+        const nowMs = Date.now();
         const totalUsers = totalUsersCount;
-        const activeSubs = subscriptions.filter(s => s.status === SubscriptionStatus.ACTIVE);
-        const activeSubscribers = activeSubs.length;
+        const activeSubsAll = subscriptions.filter(
+            (s) =>
+                (s.status === SubscriptionStatus.ACTIVE || s.status === SubscriptionStatus.APPROVED) &&
+                (!s.currentPeriodEnd || new Date(s.currentPeriodEnd).getTime() > nowMs),
+        );
+        const activePaidSubs = activeSubsAll.filter((s) => !isNonPaidRevenueSubscription(s));
+        const activeTrialSubs = activeSubsAll.filter((s) => isTrialSubscription(s));
+        const activeSubscribers = activePaidSubs.length;
+        const activeTrialSubscribers = activeTrialSubs.length;
 
+        let estimatedMonthlyRevenueUSD = 0;
         let estimatedMonthlyRevenueMZN = 0;
 
-        for (const sub of activeSubs) {
+        for (const sub of activePaidSubs) {
             if (!sub.planConfig) continue;
-            const cycleUsd = this.getAmountUsd(sub.planConfig, sub.cycle);
+            const cycleUsd = resolveSubscriptionPaidAmountUsd(sub, (cfg, cycle) =>
+                this.getAmountUsd(cfg, cycle),
+            );
+            if (cycleUsd <= 0) continue;
             const months =
                 sub.cycle === SubscriptionCycle.BIENNIAL
                     ? 24
@@ -4601,29 +5359,40 @@ export class SubscriptionService implements OnModuleInit {
                         ? 3
                         : 1;
             const subMonthlyRevenueUsd = cycleUsd / months;
-            const subMonthlyRevenueMzn = subMonthlyRevenueUsd * this.getUsdToMznRate(sub.planConfig);
-            estimatedMonthlyRevenueMZN += subMonthlyRevenueMzn;
+            estimatedMonthlyRevenueUSD += subMonthlyRevenueUsd;
+            estimatedMonthlyRevenueMZN += subMonthlyRevenueUsd * this.getUsdToMznRate(sub.planConfig);
         }
+        estimatedMonthlyRevenueUSD = Number(estimatedMonthlyRevenueUSD.toFixed(2));
+        estimatedMonthlyRevenueMZN = Number(estimatedMonthlyRevenueMZN.toFixed(2));
 
+        const paidSubscriptions = subscriptions.filter((s) => !isNonPaidRevenueSubscription(s));
         const statuses = {
-            active: subscriptions.filter(s => s.status === SubscriptionStatus.ACTIVE || s.status === SubscriptionStatus.APPROVED).length,
-            pending: subscriptions.filter(s => s.status === SubscriptionStatus.APPROVAL_PENDING).length,
-            cancelled: subscriptions.filter(s => s.status === SubscriptionStatus.CANCELLED || s.status === SubscriptionStatus.EXPIRED).length
+            active: activePaidSubs.length,
+            activeTrials: activeTrialSubscribers,
+            pending: paidSubscriptions.filter((s) => s.status === SubscriptionStatus.APPROVAL_PENDING).length,
+            cancelled: paidSubscriptions.filter(
+                (s) => s.status === SubscriptionStatus.CANCELLED || s.status === SubscriptionStatus.EXPIRED,
+            ).length,
         };
 
-        const paymentMethods = {
+        const paymentMethods: Record<string, number> = {
             mpesa: 0,
             emola: 0,
             card: 0,
             payfast: 0,
             pix: 0,
             crypto: 0,
+            mb_way: 0,
+            satispay: 0,
+            bancontact: 0,
+            eps: 0,
+            amazon_pay: 0,
         };
-        for (const sub of subscriptions) {
+        for (const sub of paidSubscriptions) {
             let method = sub.paymentMethod?.toLowerCase() || 'card';
             if (
                 sub.paymentReference &&
-                !['mpesa', 'emola', 'card', 'payfast', 'crypto', 'pix'].includes(method)
+                !(method in paymentMethods)
             ) {
                 const ref = sub.paymentReference.toLowerCase();
                 if (ref.includes('mpesa')) method = 'mpesa';
@@ -4634,7 +5403,7 @@ export class SubscriptionService implements OnModuleInit {
                 else method = 'card';
             }
             if (method in paymentMethods) {
-                paymentMethods[method as keyof typeof paymentMethods]++;
+                paymentMethods[method]++;
             } else {
                 paymentMethods.card++;
             }
@@ -4642,7 +5411,7 @@ export class SubscriptionService implements OnModuleInit {
 
         const dailyMetrics: Record<string, { newSubscriptions: number; renewals: number; upgrades: number; totalUsers: number }> = {};
         const userSubMap: Record<string, Subscription[]> = {};
-        for (const sub of subscriptions) {
+        for (const sub of paidSubscriptions) {
             if (!userSubMap[sub.userId]) {
                 userSubMap[sub.userId] = [];
             }
@@ -4678,7 +5447,7 @@ export class SubscriptionService implements OnModuleInit {
 
         const formatDate = (date: Date) => date.toISOString().split('T')[0];
 
-        for (const sub of subscriptions) {
+        for (const sub of paidSubscriptions) {
             const dateStr = formatDate(sub.createdAt);
             if (!dailyMetrics[dateStr]) {
                 dailyMetrics[dateStr] = { newSubscriptions: 0, renewals: 0, upgrades: 0, totalUsers: 0 };
@@ -4699,7 +5468,7 @@ export class SubscriptionService implements OnModuleInit {
 
         const allDates = Array.from(new Set([
             ...Object.keys(userGroups),
-            ...subscriptions.map(s => formatDate(s.createdAt))
+            ...paidSubscriptions.map(s => formatDate(s.createdAt))
         ])).sort();
 
         for (const dateStr of allDates) {
@@ -4714,7 +5483,9 @@ export class SubscriptionService implements OnModuleInit {
         const result = {
             totalUsers,
             activeSubscribers,
-            estimatedMonthlyRevenue: estimatedMonthlyRevenueMZN,
+            activeTrialSubscribers,
+            estimatedMonthlyRevenue: estimatedMonthlyRevenueUSD,
+            estimatedMonthlyRevenueUSD,
             estimatedMonthlyRevenueMZN,
             paymentMethods,
             statuses,
@@ -4847,6 +5618,10 @@ export class SubscriptionService implements OnModuleInit {
                 status: SubscriptionStatus.ACTIVE,
                 cycle: SubscriptionCycle.MONTHLY,
                 paymentMethod: 'TRIAL',
+                paymentGateway: 'internal',
+                amountUsd: 0,
+                chargedAmount: 0,
+                chargedCurrency: 'USD',
                 paymentReference: `TRIAL_${trialDays}D_${Date.now()}_${randomBytes(3).toString('hex').toUpperCase()}`,
                 currentPeriodEnd: expiryDate,
             });
@@ -5079,6 +5854,10 @@ export class SubscriptionService implements OnModuleInit {
                 status: SubscriptionStatus.ACTIVE,
                 cycle,
                 paymentMethod: 'ADMIN_MANUAL',
+                paymentGateway: 'internal',
+                amountUsd: 0,
+                chargedAmount: 0,
+                chargedCurrency: 'USD',
                 paymentReference: `ADMIN_${planConfig.tier}_${Date.now()}`,
                 currentPeriodEnd: expiryDate,
             });
@@ -5163,16 +5942,16 @@ export class SubscriptionService implements OnModuleInit {
             const tierRaw = String(sub.planConfig?.tier || 'BASIC').trim().toUpperCase();
             const tierKey: TrialPlanTier =
                 tierRaw === 'PREMIUM' ? 'PREMIUM' : tierRaw === 'PRO' ? 'PRO' : 'BASIC';
-            const isTrial = sub.paymentMethod === 'TRIAL';
-            const isPaid = !isTrial && sub.paymentMethod !== 'ADMIN_MANUAL' && sub.status !== SubscriptionStatus.APPROVAL_PENDING;
+            const isTrial = isTrialSubscription(sub);
+            const isPaid = !isNonPaidRevenueSubscription(sub) && sub.status !== SubscriptionStatus.APPROVAL_PENDING && sub.status !== SubscriptionStatus.CANCELLED;
             const endAt = sub.currentPeriodEnd ? new Date(sub.currentPeriodEnd) : null;
-            const isCurrentlyValid = sub.status === SubscriptionStatus.ACTIVE && (!endAt || endAt > now);
+            const isCurrentlyValid = (sub.status === SubscriptionStatus.ACTIVE || sub.status === SubscriptionStatus.APPROVED) && (!endAt || endAt > now);
 
             if (isTrial && sub.createdAt && new Date(sub.createdAt) >= since) {
                 trialUserSetByTier[tierKey].add(sub.userId);
             }
 
-            if (isPaid) {
+            if (isPaid && (sub.status === SubscriptionStatus.ACTIVE || sub.status === SubscriptionStatus.APPROVED || sub.status === SubscriptionStatus.EXPIRED)) {
                 paidUsersSet.add(sub.userId);
                 userPaidSubCounts.set(sub.userId, (userPaidSubCounts.get(sub.userId) || 0) + 1);
             }
@@ -5181,10 +5960,13 @@ export class SubscriptionService implements OnModuleInit {
                 if (isTrial) {
                     activeTrialSubs += 1;
                     if (endAt && endAt <= fiveDaysAhead) expiringSoonTrial += 1;
-                } else {
+                } else if (!isNonPaidRevenueSubscription(sub)) {
                     activePaidSubs += 1;
                     if (endAt && endAt <= fiveDaysAhead) expiringSoonPaid += 1;
-                    if (sub.planConfig) {
+                    const paidUsd = resolveSubscriptionPaidAmountUsd(sub, (cfg, cycle) =>
+                        this.getAmountUsd(cfg, cycle),
+                    );
+                    if (paidUsd > 0) {
                         const months =
                             sub.cycle === SubscriptionCycle.BIENNIAL
                                 ? 24
@@ -5193,7 +5975,7 @@ export class SubscriptionService implements OnModuleInit {
                                   : sub.cycle === SubscriptionCycle.QUARTERLY
                                     ? 3
                                     : 1;
-                        const monthlyVal = this.getAmountUsd(sub.planConfig, sub.cycle) / months;
+                        const monthlyVal = paidUsd / months;
                         if (Number.isFinite(monthlyVal)) estimatedMrrUsd += monthlyVal;
                     }
                 }

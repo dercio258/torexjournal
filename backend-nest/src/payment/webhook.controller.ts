@@ -12,7 +12,8 @@ import {
 import { Throttle } from '@nestjs/throttler';
 import { SubscriptionService } from './subscription.service';
 import { NowPaymentsService } from './paymentgateways/nowpayment';
-import { HubblyService } from './paymentgateways/hubbly';
+import { EPayService } from './paymentgateways/epay.service';
+import { StripeService } from './paymentgateways/stripe.service';
 import { DebitoPayService } from './paymentgateways/debitopay.service';
 import { ConfigService } from '@nestjs/config';
 import * as crypto from 'crypto';
@@ -31,8 +32,9 @@ export class WebhookController {
         private readonly configService: ConfigService,
         @Optional() private readonly redisSecurity?: RedisSecurityService,
         @Optional() private readonly nowPaymentsService?: NowPaymentsService,
-        @Optional() private readonly hubblyService?: HubblyService,
+        @Optional() private readonly stripeService?: StripeService,
         @Optional() private readonly debitoPayService?: DebitoPayService,
+        @Optional() private readonly ePayService?: EPayService,
     ) {}
 
     private verifySignature(req: any, signature: string) {
@@ -227,64 +229,131 @@ export class WebhookController {
         );
     }
 
-    @Post('hubbly')
+    @Post('epay')
     @Throttle({ default: { limit: 120, ttl: 60000 } })
-    async handleHubblyWebhook(
+    async handleEpayWebhook(
         @Req() req: any,
         @Body() body: Record<string, any>,
         @Headers() headers: Record<string, any>,
     ) {
-        this.logger.log('Received Hubbly PIX webhook.');
+        this.logger.log('Received ePay webhook.');
 
         if (!body || typeof body !== 'object' || Array.isArray(body)) {
-            throw new BadRequestException('Invalid Hubbly webhook payload');
-        }
-
-        if (!this.hubblyService) {
-            throw new UnauthorizedException('Hubbly PIX gateway service unavailable');
+            throw new BadRequestException('Invalid ePay webhook payload');
         }
 
         const isProd = this.configService.get<string>('NODE_ENV') === 'production';
         const rawBody = req?.rawBody || JSON.stringify(body);
-        const verification = this.hubblyService.verifyWebhookSignature(rawBody, headers);
-
-        if (!verification.valid) {
-            if (verification.reason === 'missing_secret') {
-                if (isProd) {
-                    this.logger.error(
-                        'CRITICAL: HUBBLY_WEBHOOK_SECRET is not configured in production. Rejecting webhook.',
+        if (this.ePayService) {
+            const verification = this.ePayService.verifySignature(headers || {}, rawBody);
+            if (!verification.valid) {
+                if (verification.reason === 'missing_secret') {
+                    if (isProd) {
+                        this.logger.error(
+                            'CRITICAL: EPAY_WEBHOOK_SECRET is not configured in production. Rejecting webhook.',
+                        );
+                        throw new UnauthorizedException('ePay webhook signature verification not configured');
+                    }
+                    this.logger.warn(
+                        'EPAY_WEBHOOK_SECRET not set in non-production. Proceeding with ePay webhook.',
                     );
-                    throw new UnauthorizedException('Hubbly webhook signature verification not configured');
+                } else {
+                    this.logger.error(
+                        `Rejected ePay webhook (${verification.reason || 'invalid_signature'}).`,
+                    );
+                    throw new UnauthorizedException('Invalid ePay webhook signature');
                 }
-                this.logger.warn(
-                    'HUBBLY_WEBHOOK_SECRET not set in non-production. Proceeding ONLY via server-to-server Hubbly API verification.',
-                );
             } else {
-                this.logger.error(
-                    `Rejected Hubbly PIX webhook (${verification.reason || 'invalid_signature'}).`,
-                );
-                throw new UnauthorizedException('Invalid Hubbly webhook signature');
+                this.logger.log('ePay HMAC-SHA256 webhook signature verified.');
             }
-        } else {
-            this.logger.log('Hubbly PIX HMAC-SHA256 webhook signature verified.');
         }
 
-        const externalId = String(
-            body?.data?.externalId || body?.externalId || body?.data?.reference || body?.reference || '',
+        const dataObj = body?.data && typeof body.data === 'object' ? body.data : body;
+        const externalRef = String(
+            dataObj?.external_reference ||
+                dataObj?.reference ||
+                body?.external_reference ||
+                body?.reference ||
+                dataObj?.payment_id ||
+                '',
         ).trim();
-        const status = String(body?.data?.status || body?.status || body?.event || '').trim().toLowerCase();
+        const eventStatus = String(
+            body?.event || dataObj?.status || body?.status || 'unknown',
+        )
+            .trim()
+            .toLowerCase();
+
         const dedupKey =
-            this.redisSecurity && externalId && status
-                ? `hubbly_webhook_dedup:${crypto
+            this.redisSecurity && externalRef && eventStatus
+                ? `epay_webhook_dedup:${crypto
                       .createHash('sha256')
-                      .update(`hubbly:${externalId}:${status}`)
+                      .update(`epay:${externalRef}:${eventStatus}`)
                       .digest('hex')}`
                 : null;
 
         return this.executeWithDedup(
             dedupKey,
-            () => this.subscriptionService.processHubblyWebhook(body),
-            `Duplicate Hubbly PIX webhook ignored safely (${externalId}:${status})`,
+            () => this.subscriptionService.processEpayWebhook(body),
+            `Duplicate ePay webhook ignored safely (${externalRef}:${eventStatus})`,
+        );
+    }
+
+    @Post('stripe')
+    @Throttle({ default: { limit: 120, ttl: 60000 } })
+    async handleStripeWebhook(
+        @Req() req: any,
+        @Body() body: Record<string, any>,
+        @Headers('stripe-signature') stripeSignature?: string,
+    ) {
+        this.logger.log('Received Stripe webhook.');
+
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            throw new BadRequestException('Invalid Stripe webhook payload');
+        }
+
+        if (!this.stripeService) {
+            throw new UnauthorizedException('Stripe gateway service unavailable');
+        }
+
+        const isProd = this.configService.get<string>('NODE_ENV') === 'production';
+        const rawBody = req?.rawBody || JSON.stringify(body);
+        const verification = this.stripeService.verifyWebhookSignature(rawBody, stripeSignature);
+
+        if (!verification.valid) {
+            if (verification.reason === 'missing_secret') {
+                if (isProd) {
+                    this.logger.error(
+                        'CRITICAL: STRIPE_WEBHOOK_SECRET is not configured in production. Rejecting webhook.',
+                    );
+                    throw new UnauthorizedException('Stripe webhook signature verification not configured');
+                }
+                this.logger.warn(
+                    'STRIPE_WEBHOOK_SECRET not set in non-production. Proceeding via server-to-server Stripe API verification.',
+                );
+            } else {
+                this.logger.error(
+                    `Rejected Stripe webhook (${verification.reason || 'invalid_signature'}).`,
+                );
+                throw new UnauthorizedException('Invalid Stripe webhook signature');
+            }
+        } else {
+            this.logger.log('Stripe webhook HMAC-SHA256 signature verified.');
+        }
+
+        const eventId = String(body?.id || '').trim();
+        const eventType = String(body?.type || '').trim().toLowerCase();
+        const dedupKey =
+            this.redisSecurity && eventId
+                ? `stripe_webhook_dedup:${crypto
+                      .createHash('sha256')
+                      .update(`stripe:${eventId}:${eventType}`)
+                      .digest('hex')}`
+                : null;
+
+        return this.executeWithDedup(
+            dedupKey,
+            () => this.subscriptionService.processStripeWebhook(body),
+            `Duplicate Stripe webhook ignored safely (${eventId}:${eventType})`,
         );
     }
 

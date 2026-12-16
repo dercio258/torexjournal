@@ -40,7 +40,36 @@ import {
 
 // --- Shared Types ---
 
-export type CheckoutMethodId = 'mpesa' | 'emola' | 'card' | 'payfast' | 'pix' | 'crypto';
+export type CheckoutMethodId =
+    | 'mpesa'
+    | 'emola'
+    | 'card'
+    | 'payfast'
+    | 'pix'
+    | 'crypto'
+    | 'mb_way'
+    | 'satispay'
+    | 'bancontact'
+    | 'eps'
+    | 'amazon_pay';
+
+export interface EpsBankOption {
+    code: string;
+    label: string;
+}
+
+export const DEFAULT_EPS_BANKS: EpsBankOption[] = [
+    { code: 'erste_bank_und_sparkassen', label: 'Erste Bank und Sparkassen' },
+    { code: 'raiffeisen_bankengruppe_osterreich', label: 'Raiffeisen Bankengruppe Österreich' },
+    { code: 'bank_austria', label: 'Bank Austria' },
+    { code: 'bawag_psk_ag', label: 'BAWAG P.S.K. AG' },
+    { code: 'volksbank_gruppe', label: 'Volksbank Gruppe' },
+    { code: 'easybank_ag', label: 'Easybank AG' },
+    { code: 'oberbank_ag', label: 'Oberbank AG' },
+    { code: 'hypo_tirol_bank_ag', label: 'Hypo Tirol Bank AG' },
+    { code: 'hypo_vorarlberg_bank_ag', label: 'Hypo Vorarlberg Bank AG' },
+    { code: 'schoellerbank_ag', label: 'Schoellerbank AG' },
+];
 
 export interface CheckoutLocationOption {
     code: string;
@@ -55,7 +84,7 @@ export interface CheckoutLocationOption {
 }
 
 const LUSOPHONE_ISO2 = new Set(['MZ', 'BR', 'PT', 'AO', 'CV', 'GW', 'ST', 'TL']);
-const PRIORITY_CHECKOUT_ISO2 = ['MZ', 'BR', 'ZA', 'PT', 'AO', 'US', 'GB'];
+const PRIORITY_CHECKOUT_ISO2 = ['MZ', 'BR', 'ZA', 'PT', 'IT', 'BE', 'AT', 'US', 'GB', 'AO'];
 
 export const CHECKOUT_LOCATIONS: CheckoutLocationOption[] = [
     {
@@ -81,6 +110,50 @@ export const CHECKOUT_LOCATIONS: CheckoutLocationOption[] = [
         defaultMethod: 'pix',
     },
     {
+        code: 'PT',
+        flag: '🇵🇹',
+        flagUrl: 'https://flagcdn.com/pt.svg',
+        dialCode: '+351',
+        label: 'Portugal',
+        shortLabel: 'PT',
+        locale: 'pt',
+        methods: ['mb_way', 'card', 'amazon_pay', 'crypto'],
+        defaultMethod: 'mb_way',
+    },
+    {
+        code: 'IT',
+        flag: '🇮🇹',
+        flagUrl: 'https://flagcdn.com/it.svg',
+        dialCode: '+39',
+        label: 'Itália',
+        shortLabel: 'IT',
+        locale: 'en',
+        methods: ['satispay', 'card', 'amazon_pay', 'crypto'],
+        defaultMethod: 'satispay',
+    },
+    {
+        code: 'BE',
+        flag: '🇧🇪',
+        flagUrl: 'https://flagcdn.com/be.svg',
+        dialCode: '+32',
+        label: 'Bélgica',
+        shortLabel: 'BE',
+        locale: 'en',
+        methods: ['bancontact', 'card', 'amazon_pay', 'crypto'],
+        defaultMethod: 'bancontact',
+    },
+    {
+        code: 'AT',
+        flag: '🇦🇹',
+        flagUrl: 'https://flagcdn.com/at.svg',
+        dialCode: '+43',
+        label: 'Áustria',
+        shortLabel: 'AT',
+        locale: 'en',
+        methods: ['eps', 'card', 'amazon_pay', 'crypto'],
+        defaultMethod: 'eps',
+    },
+    {
         code: 'ZA',
         flag: '🇿🇦',
         flagUrl: 'https://flagcdn.com/za.svg',
@@ -97,7 +170,7 @@ export const CHECKOUT_LOCATIONS: CheckoutLocationOption[] = [
         label: 'Global',
         shortLabel: 'Global',
         locale: 'en',
-        methods: ['card', 'crypto'],
+        methods: ['card', 'amazon_pay', 'crypto'],
         defaultMethod: 'card',
     },
 ];
@@ -126,7 +199,7 @@ export function resolveLocationOption(
             label: getLocalizedCountryName(catalogMatch.iso2, isEn),
             shortLabel: catalogMatch.iso2,
             locale: LUSOPHONE_ISO2.has(catalogMatch.iso2) ? 'pt' : 'en',
-            methods: ['card', 'crypto'],
+            methods: ['card', 'amazon_pay', 'crypto'],
             defaultMethod: 'card',
         };
     }
@@ -529,6 +602,52 @@ export const PayFastIcon = ({ className = '' }: { size?: number; className?: str
             </div>
         ))}
     </div>
+);
+
+export const MbWayIcon = ({ size = 28, className = '' }: { size?: number; className?: string }) => (
+    <svg width={Math.max(size, 40)} height={size} viewBox="0 0 48 28" fill="none" className={className} aria-hidden="true">
+        <rect x="1" y="2" width="46" height="24" rx="6" fill="#E11D48" />
+        <text x="24" y="13" textAnchor="middle" fill="#FFFFFF" fontSize="8" fontWeight="900" fontFamily="sans-serif">
+            MB
+        </text>
+        <text x="24" y="22" textAnchor="middle" fill="#FFE4E6" fontSize="7" fontWeight="800" fontFamily="sans-serif">
+            WAY
+        </text>
+    </svg>
+);
+
+export const SatispayIcon = ({ size = 28, className = '' }: { size?: number; className?: string }) => (
+    <svg width={size} height={size} viewBox="0 0 28 28" fill="none" className={className} aria-hidden="true">
+        <rect x="2" y="2" width="24" height="24" rx="7" fill="#EA4335" />
+        <path d="M9.5 14L14 9.5L18.5 14L14 18.5L9.5 14Z" stroke="#FFFFFF" strokeWidth="2.2" strokeLinejoin="round" />
+    </svg>
+);
+
+export const BancontactIcon = ({ size = 28, className = '' }: { size?: number; className?: string }) => (
+    <svg width={Math.max(size, 36)} height={size} viewBox="0 0 40 28" fill="none" className={className} aria-hidden="true">
+        <rect x="1" y="2" width="38" height="24" rx="6" fill="#005498" />
+        <path d="M6 17C11 17 15 11 20 11H34" stroke="#FFD800" strokeWidth="3" strokeLinecap="round" />
+        <path d="M6 11H20C25 11 29 17 34 17" stroke="#FFFFFF" strokeWidth="2.5" strokeLinecap="round" />
+    </svg>
+);
+
+export const EpsIcon = ({ size = 28, className = '' }: { size?: number; className?: string }) => (
+    <svg width={Math.max(size, 38)} height={size} viewBox="0 0 44 28" fill="none" className={className} aria-hidden="true">
+        <rect x="1" y="2" width="42" height="24" rx="6" fill="#C8102E" />
+        <text x="22" y="18" textAnchor="middle" fill="#FFFFFF" fontSize="12" fontWeight="900" fontFamily="sans-serif">
+            eps
+        </text>
+    </svg>
+);
+
+export const AmazonPayIcon = ({ size = 28, className = '' }: { size?: number; className?: string }) => (
+    <svg width={Math.max(size, 42)} height={size} viewBox="0 0 48 28" fill="none" className={className} aria-hidden="true">
+        <rect x="1" y="2" width="46" height="24" rx="6" fill="#232F3E" />
+        <text x="24" y="14" textAnchor="middle" fill="#FFFFFF" fontSize="8" fontWeight="800" fontFamily="sans-serif">
+            amazon
+        </text>
+        <path d="M12 18.5C18 22 30 22 36 18.5" stroke="#FF9900" strokeWidth="2" strokeLinecap="round" />
+    </svg>
 );
 
 const COIN_BADGE_COLORS: Record<string, string> = {
@@ -1006,46 +1125,62 @@ export const PaymentMethodBadge = ({
                 ? 'Instantâneo'
                 : id === 'payfast'
                   ? 'EFT · Card'
-                  : 'Mobile Money';
+                  : id === 'mb_way'
+                    ? 'PT · Push'
+                    : id === 'satispay'
+                      ? 'IT · App'
+                      : id === 'bancontact'
+                        ? 'BE · Banco'
+                        : id === 'eps'
+                          ? 'AT · Banco'
+                          : id === 'amazon_pay'
+                            ? 'Express'
+                            : 'Mobile Money';
 
     const activeCardClass =
         id === 'pix'
             ? 'border-2 border-teal-600 bg-teal-50/70 shadow-[0_6px_20px_-4px_rgba(13,148,136,0.2)] text-teal-950'
-            : id === 'payfast'
+            : id === 'payfast' || id === 'mb_way' || id === 'satispay' || id === 'eps'
               ? 'border-2 border-rose-600 bg-rose-50/70 shadow-[0_6px_20px_-4px_rgba(225,29,72,0.18)] text-rose-950'
               : id === 'mpesa'
                 ? 'border-2 border-red-600 bg-red-50/60 shadow-[0_6px_20px_-4px_rgba(220,38,38,0.18)] text-slate-900'
-                : id === 'emola'
+                : id === 'emola' || id === 'amazon_pay'
                   ? 'border-2 border-orange-500 bg-orange-50/70 shadow-[0_6px_20px_-4px_rgba(234,88,12,0.18)] text-slate-900'
                   : id === 'crypto'
                     ? 'border-2 border-amber-500 bg-amber-50/70 shadow-[0_6px_20px_-4px_rgba(245,158,11,0.18)] text-slate-900'
-                    : 'border-2 border-indigo-600 bg-indigo-50/70 shadow-[0_6px_20px_-4px_rgba(79,70,229,0.2)] text-indigo-950';
+                    : id === 'bancontact'
+                      ? 'border-2 border-sky-600 bg-sky-50/70 shadow-[0_6px_20px_-4px_rgba(2,132,199,0.2)] text-sky-950'
+                      : 'border-2 border-indigo-600 bg-indigo-50/70 shadow-[0_6px_20px_-4px_rgba(79,70,229,0.2)] text-indigo-950';
 
     const activeLabelClass =
         id === 'pix'
             ? 'text-teal-800'
-            : id === 'payfast'
+            : id === 'payfast' || id === 'mb_way' || id === 'satispay' || id === 'eps'
               ? 'text-rose-800'
               : id === 'mpesa'
                 ? 'text-red-700'
-                : id === 'emola'
+                : id === 'emola' || id === 'amazon_pay'
                   ? 'text-orange-700'
                   : id === 'crypto'
                     ? 'text-amber-800'
-                    : 'text-indigo-800';
+                    : id === 'bancontact'
+                      ? 'text-sky-800'
+                      : 'text-indigo-800';
 
     const activeDotClass =
         id === 'pix'
             ? 'bg-teal-600'
-            : id === 'payfast'
+            : id === 'payfast' || id === 'mb_way' || id === 'satispay' || id === 'eps'
               ? 'bg-rose-600'
               : id === 'mpesa'
                 ? 'bg-red-600'
-                : id === 'emola'
+                : id === 'emola' || id === 'amazon_pay'
                   ? 'bg-orange-500'
                   : id === 'crypto'
                     ? 'bg-amber-500'
-                    : 'bg-indigo-600';
+                    : id === 'bancontact'
+                      ? 'bg-sky-600'
+                      : 'bg-indigo-600';
 
     return (
         <motion.button
@@ -2530,5 +2665,236 @@ export const PaymentFailedModal = ({
                 </div>
             </motion.div>
         </div>
+    );
+};
+
+// --- 7. MB WAY Form (Portugal — Stripe push payment to Portuguese +351 mobile) ---
+
+export const MbWayPaymentForm = ({
+    phoneNumber,
+    setPhoneNumber,
+    selectedIso2 = 'PT',
+    onCountryChange,
+    onSubmit,
+    processing,
+    payableTotalUSD,
+    eurRate,
+    errorMessage,
+    isEn = false,
+}: {
+    phoneNumber: string;
+    setPhoneNumber: (v: string) => void;
+    selectedIso2?: string;
+    onCountryChange?: (iso2: string) => void;
+    onSubmit: () => void;
+    processing: boolean;
+    payableTotalUSD: number;
+    eurRate?: number | null;
+    errorMessage?: string | null;
+    isEn?: boolean;
+}) => {
+    const cleanDigits = phoneNumber.replace(/\D/g, '');
+    const isValidPt = /^9\d{8}$/.test(cleanDigits);
+    const estEur = eurRate ? (payableTotalUSD * eurRate).toFixed(2) : null;
+
+    return (
+        <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-4 pt-1"
+        >
+            {errorMessage && (
+                <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3 flex items-start gap-2.5 text-xs text-rose-700">
+                    <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                    <span>{errorMessage}</span>
+                </div>
+            )}
+
+            <div className="space-y-2">
+                <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block">
+                    {isEn ? 'MB WAY Phone Number (+351)' : 'Telemóvel MB WAY (+351)'}
+                </label>
+                <CountryPhoneInput
+                    hideLabel
+                    value={phoneNumber}
+                    onNationalChange={setPhoneNumber}
+                    onChange={() => {}}
+                    selectedIso2={selectedIso2}
+                    onCountryChange={(c) => onCountryChange?.(c.iso2)}
+                    maxLength={9}
+                    disabled={processing}
+                    placeholder="912 345 678"
+                    focusClassName="focus-within:border-rose-500 focus-within:ring-4 focus-within:ring-rose-500/10"
+                />
+                <p className="text-[11px] text-slate-500">
+                    {isEn
+                        ? 'You will receive an instant push notification in your MB WAY app to authorize in EUR.'
+                        : 'Receberá uma notificação push imediata na app MB WAY para aprovar o pagamento em EUR.'}
+                </p>
+            </div>
+
+            {estEur && (
+                <div className="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs">
+                    <span className="text-slate-600 font-medium">
+                        {isEn ? 'Estimated charge (EUR):' : 'Cobrança estimada (EUR):'}
+                    </span>
+                    <span className="font-mono font-bold text-slate-900">€ {estEur} EUR</span>
+                </div>
+            )}
+
+            <motion.button
+                type="button"
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.99 }}
+                onClick={onSubmit}
+                disabled={processing || !isValidPt}
+                className="group relative w-full min-h-[52px] h-[52px] px-6 bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white rounded-2xl font-black text-sm uppercase tracking-wider transition-all duration-200 disabled:opacity-55 disabled:shadow-none shadow-[0_14px_30px_-6px_rgba(225,29,72,0.48)] ring-2 ring-rose-500/20 cursor-pointer flex items-center justify-center"
+            >
+                <span className="relative z-10 flex items-center justify-center gap-2.5">
+                    {processing ? <Loader2 className="animate-spin" size={18} /> : <Check size={17} />}
+                    <span>
+                        {processing
+                            ? isEn
+                                ? 'Sending MB WAY...'
+                                : 'A enviar MB WAY...'
+                            : isEn
+                              ? `Pay $${payableTotalUSD.toFixed(2)} USD via MB WAY`
+                              : `Pagar $${payableTotalUSD.toFixed(2)} USD via MB WAY`}
+                    </span>
+                </span>
+            </motion.button>
+        </motion.div>
+    );
+};
+
+// --- 8. Stripe International Redirect View (Satispay, Bancontact, EPS, Amazon Pay) ---
+
+export const StripeRedirectMethodView = ({
+    method,
+    epsBank,
+    setEpsBank,
+    epsBanks = DEFAULT_EPS_BANKS,
+    eurRate,
+    onSubmit,
+    processing,
+    payableTotalUSD,
+    errorMessage,
+    isEn = false,
+}: {
+    method: 'satispay' | 'bancontact' | 'eps' | 'amazon_pay';
+    epsBank?: string;
+    setEpsBank?: (v: string) => void;
+    epsBanks?: EpsBankOption[];
+    eurRate?: number | null;
+    onSubmit: () => void;
+    processing: boolean;
+    payableTotalUSD: number;
+    errorMessage?: string | null;
+    isEn?: boolean;
+}) => {
+    const labelMap: Record<string, { name: string; descPt: string; descEn: string; btnClass: string }> = {
+        satispay: {
+            name: 'Satispay',
+            descPt: 'Autorize o pagamento em EUR diretamente através da sua conta Satispay (Itália).',
+            descEn: 'Authorize your EUR payment securely with your Satispay account (Italy).',
+            btnClass: 'from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500',
+        },
+        bancontact: {
+            name: 'Bancontact',
+            descPt: 'Pague em EUR com autenticação imediata do seu banco na Bélgica via Bancontact.',
+            descEn: 'Pay in EUR using instant Belgian bank authorization via Bancontact.',
+            btnClass: 'from-sky-600 to-blue-700 hover:from-sky-500 hover:to-blue-600',
+        },
+        eps: {
+            name: 'EPS',
+            descPt: 'Selecione o seu banco austríaco para concluir a transferência EPS em EUR.',
+            descEn: 'Select your Austrian bank to complete the EUR transfer via EPS.',
+            btnClass: 'from-red-600 to-rose-700 hover:from-red-500 hover:to-rose-600',
+        },
+        amazon_pay: {
+            name: 'Amazon Pay',
+            descPt: 'Use os cartões e endereço salvos na sua conta Amazon Pay com segurança Stripe.',
+            descEn: 'Check out fast using the cards stored in your Amazon Pay account.',
+            btnClass: 'from-slate-800 to-slate-900 hover:from-slate-700 hover:to-slate-800',
+        },
+    };
+    const meta = labelMap[method] || labelMap.amazon_pay;
+    const estEur = method !== 'amazon_pay' && eurRate ? (payableTotalUSD * eurRate).toFixed(2) : null;
+
+    return (
+        <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-4 pt-1"
+        >
+            {errorMessage && (
+                <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3 flex items-start gap-2.5 text-xs text-rose-700">
+                    <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                    <span>{errorMessage}</span>
+                </div>
+            )}
+
+            {method === 'eps' && setEpsBank && (
+                <div className="space-y-1.5">
+                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block">
+                        {isEn ? 'Austrian Bank (EPS)' : 'Banco Austríaco (EPS)'}
+                    </label>
+                    <select
+                        value={epsBank || ''}
+                        onChange={(e) => setEpsBank(e.target.value)}
+                        disabled={processing}
+                        className="w-full h-11 rounded-2xl border border-slate-200 bg-white px-3.5 text-xs font-semibold text-slate-800 focus:outline-none focus:border-rose-500"
+                    >
+                        <option value="">
+                            {isEn ? 'Choose bank on Stripe page (optional)' : 'Escolher banco na página segura (opcional)'}
+                        </option>
+                        {epsBanks.map((b) => (
+                            <option key={b.code} value={b.code}>
+                                {b.label}
+                            </option>
+                        ))}
+                    </select>
+                </div>
+            )}
+
+            {estEur && (
+                <div className="flex items-center justify-between px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-xs">
+                    <span className="text-slate-600 font-medium">
+                        {isEn ? 'Estimated charge (EUR):' : 'Cobrança estimada (EUR):'}
+                    </span>
+                    <span className="font-mono font-bold text-slate-900">€ {estEur} EUR</span>
+                </div>
+            )}
+
+            <div className="flex items-start gap-2.5 px-3.5 py-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
+                <ExternalLink size={15} className="text-indigo-600 shrink-0 mt-0.5" />
+                <span>{isEn ? meta.descEn : meta.descPt}</span>
+            </div>
+
+            <motion.button
+                type="button"
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.99 }}
+                onClick={onSubmit}
+                disabled={processing}
+                className={`group relative w-full min-h-[52px] h-[52px] px-6 bg-gradient-to-r ${meta.btnClass} text-white rounded-2xl font-black text-sm uppercase tracking-wider transition-all duration-200 disabled:opacity-55 shadow-lg cursor-pointer flex items-center justify-center`}
+            >
+                <span className="relative z-10 flex items-center justify-center gap-2.5">
+                    {processing ? <Loader2 className="animate-spin" size={18} /> : <ExternalLink size={17} />}
+                    <span>
+                        {processing
+                            ? isEn
+                                ? 'Redirecting...'
+                                : 'Redirecionando...'
+                            : isEn
+                              ? `Pay $${payableTotalUSD.toFixed(2)} USD via ${meta.name}`
+                              : `Pagar $${payableTotalUSD.toFixed(2)} USD via ${meta.name}`}
+                    </span>
+                    {!processing && (
+                        <ArrowRight size={17} className="transition-transform group-hover:translate-x-0.5" />
+                    )}
+                </span>
+            </motion.button>
+        </motion.div>
     );
 };

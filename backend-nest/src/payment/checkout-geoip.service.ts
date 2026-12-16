@@ -6,7 +6,18 @@ import axios from 'axios';
 import * as crypto from 'crypto';
 import { extractTrustedClientIp } from '../common/security/security.config';
 
-export type CheckoutPaymentMethodKey = 'mpesa' | 'emola' | 'card' | 'payfast' | 'pix' | 'crypto';
+export type CheckoutPaymentMethodKey =
+    | 'mpesa'
+    | 'emola'
+    | 'card'
+    | 'payfast'
+    | 'pix'
+    | 'crypto'
+    | 'mb_way'
+    | 'satispay'
+    | 'bancontact'
+    | 'eps'
+    | 'amazon_pay';
 
 export interface CheckoutGeoResolution {
     countryCode: string; // ISO-2 e.g. 'MZ', 'BR', 'ZA', or 'INTL'
@@ -21,9 +32,18 @@ const COUNTRY_NAMES: Record<string, string> = {
     BR: 'Brasil',
     ZA: 'África do Sul',
     PT: 'Portugal',
+    IT: 'Itália',
+    BE: 'Bélgica',
+    AT: 'Áustria',
+    ES: 'Espanha',
+    FR: 'França',
+    DE: 'Alemanha',
+    NL: 'Países Baixos',
+    LU: 'Luxemburgo',
+    IE: 'Irlanda',
     AO: 'Angola',
-    US: 'United States',
-    GB: 'United Kingdom',
+    US: 'Estados Unidos',
+    GB: 'Reino Unido',
     INTL: 'Internacional',
 };
 
@@ -78,10 +98,34 @@ export class CheckoutGeoIpService {
                 defaultMethod: 'payfast',
             };
         }
+        if (cc === 'PT') {
+            return {
+                availableMethods: ['mb_way', 'card', 'amazon_pay', 'crypto'],
+                defaultMethod: 'mb_way',
+            };
+        }
+        if (cc === 'IT') {
+            return {
+                availableMethods: ['satispay', 'card', 'amazon_pay', 'crypto'],
+                defaultMethod: 'satispay',
+            };
+        }
+        if (cc === 'BE') {
+            return {
+                availableMethods: ['bancontact', 'card', 'amazon_pay', 'crypto'],
+                defaultMethod: 'bancontact',
+            };
+        }
+        if (cc === 'AT') {
+            return {
+                availableMethods: ['eps', 'card', 'amazon_pay', 'crypto'],
+                defaultMethod: 'eps',
+            };
+        }
 
-        // Universal methods for all other regions
+        // Universal international methods (Card, Amazon Pay, Crypto via Stripe & NOWPayments)
         return {
-            availableMethods: ['card', 'crypto'],
+            availableMethods: ['card', 'amazon_pay', 'crypto'],
             defaultMethod: 'card',
         };
     }

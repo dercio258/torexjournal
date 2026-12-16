@@ -146,15 +146,88 @@ export class SubscribePayFastDto {
     useReferralCredits?: boolean;
 }
 
-export class PayRenewalInvoiceDto {
+export class SubscribeStripeMethodDto {
     @IsString()
-    @IsIn(['mpesa', 'emola', 'card', 'payfast', 'pix', 'crypto'])
-    paymentMethod: 'mpesa' | 'emola' | 'card' | 'payfast' | 'pix' | 'crypto';
+    @MaxLength(30)
+    tier: string;
+
+    @IsString()
+    @IsIn(['MONTHLY', 'QUARTERLY', 'YEARLY', 'BIENNIAL'])
+    cycle: string;
+
+    @IsString()
+    @IsIn(['mb_way', 'satispay', 'bancontact', 'eps', 'amazon_pay'])
+    paymentMethod: 'mb_way' | 'satispay' | 'bancontact' | 'eps' | 'amazon_pay';
 
     @IsOptional()
     @IsString()
     @MaxLength(30)
     phoneNumber?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(80)
+    epsBank?: string;
+
+    @IsOptional()
+    @IsString()
+    @IsIn(['EUR', 'USD'])
+    currency?: 'EUR' | 'USD';
+
+    @IsOptional()
+    @IsString()
+    @IsUrl({ require_tld: false })
+    @MaxLength(500)
+    returnUrl?: string;
+
+    @IsOptional()
+    @IsString()
+    @IsUrl({ require_tld: false })
+    @MaxLength(500)
+    cancelUrl?: string;
+
+    @IsOptional()
+    @IsBoolean()
+    useReferralCredits?: boolean;
+}
+
+export class PayRenewalInvoiceDto {
+    @IsString()
+    @IsIn([
+        'mpesa',
+        'emola',
+        'card',
+        'payfast',
+        'pix',
+        'crypto',
+        'mb_way',
+        'satispay',
+        'bancontact',
+        'eps',
+        'amazon_pay',
+    ])
+    paymentMethod:
+        | 'mpesa'
+        | 'emola'
+        | 'card'
+        | 'payfast'
+        | 'pix'
+        | 'crypto'
+        | 'mb_way'
+        | 'satispay'
+        | 'bancontact'
+        | 'eps'
+        | 'amazon_pay';
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(30)
+    phoneNumber?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(80)
+    epsBank?: string;
 
     @IsOptional()
     @IsString()

@@ -80,8 +80,35 @@ describe('DebitoPayService & CheckoutGeoIpService', () => {
             'card',
             'crypto',
         ]);
-        expect(geo.buildMethodsForCountry('US').availableMethods).toEqual(['card', 'crypto']);
-        expect(geo.buildMethodsForCountry('PT').availableMethods).toEqual(['card', 'crypto']);
+        expect(geo.buildMethodsForCountry('US').availableMethods).toEqual([
+            'card',
+            'amazon_pay',
+            'crypto',
+        ]);
+        expect(geo.buildMethodsForCountry('PT').availableMethods).toEqual([
+            'mb_way',
+            'card',
+            'amazon_pay',
+            'crypto',
+        ]);
+        expect(geo.buildMethodsForCountry('IT').availableMethods).toEqual([
+            'satispay',
+            'card',
+            'amazon_pay',
+            'crypto',
+        ]);
+        expect(geo.buildMethodsForCountry('BE').availableMethods).toEqual([
+            'bancontact',
+            'card',
+            'amazon_pay',
+            'crypto',
+        ]);
+        expect(geo.buildMethodsForCountry('AT').availableMethods).toEqual([
+            'eps',
+            'card',
+            'amazon_pay',
+            'crypto',
+        ]);
     });
 
     it('resolves checkout GeoIP from trusted CDN headers without relying on user profile', async () => {

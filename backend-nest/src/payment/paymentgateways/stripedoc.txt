@@ -1,0 +1,926 @@
+const axios = require('axios');
+const crypto = require('crypto');
+const config = require('../config/config');
+const { logger } = require('./logger');
+
+/**
+ * StripeService - Integração Direta com Stripe REST API v1 para Carteira EURO (EUR)
+ *
+ * Métodos suportados em EUR:
+ *  - Redirect (Checkout Session): mb_way, bancontact, satispay, eps, amazon_pay
+ *  - Inline (PaymentIntent + Payment Element): card_eur (card)
+ */
+class StripeService {
+    constructor() {
+        this.baseUrl = (config.stripe?.apiUrl || process.env.STRIPE_API_URL || 'https://api.stripe.com/v1').replace(/\/$/, '');
+        this.secretKey = (config.stripe?.secretKey || process.env.STRIPE_SECRET_KEY || '').trim();
+        this.publishableKey = (
+            config.stripe?.publishableKey ||
+            process.env.STRIPE_EUR_PUBLISHABLE_KEY ||
+            process.env.STRIPE_PUBLISHABLE_KEY ||
+            ''
+        ).trim();
+        this.webhookSecret = (config.stripe?.webhookSecret || process.env.STRIPE_WEBHOOK_SECRET || '').trim();
+        this.timeoutMs = 30000;
+
+        this.EURO_REDIRECT_METHODS = ['bancontact', 'satispay', 'eps', 'amazon_pay'];
+        this.EURO_PUSH_METHODS = ['mb_way'];
+        this.EURO_INLINE_METHODS = ['card_eur'];
+        this.ALL_EURO_METHODS = [...this.EURO_REDIRECT_METHODS, ...this.EURO_PUSH_METHODS, ...this.EURO_INLINE_METHODS];
+        this.PIX_METHOD = 'pix';
+        this.SUPPORTED_CARD_CURRENCIES = ['USD', 'EUR', 'AOA', 'BRL', 'MZN', 'ZAR'];
+        this.EPS_BANKS = [
+            { code: 'erste_bank_und_sparkassen', label: 'Erste Bank und Sparkassen' },
+            { code: 'raiffeisen_bankengruppe_osterreich', label: 'Raiffeisen Bankengruppe Österreich' },
+            { code: 'bank_austria', label: 'Bank Austria' },
+            { code: 'bawag_psk_ag', label: 'BAWAG P.S.K. AG' },
+            { code: 'volksbank_gruppe', label: 'Volksbank Gruppe' },
+            { code: 'easybank_ag', label: 'Easybank AG' },
+            { code: 'oberbank_ag', label: 'Oberbank AG' },
+            { code: 'bks_bank_ag', label: 'BKS Bank AG' },
+            { code: 'btv_vier_lander_bank', label: 'BTV Vier Länder Bank' },
+            { code: 'arzte_und_apotheker_bank', label: 'Ärzte- und Apothekerbank' },
+            { code: 'austrian_anadi_bank_ag', label: 'Austrian Anadi Bank AG' },
+            { code: 'bankhaus_carl_spangler', label: 'Bankhaus Carl Spängler' },
+            { code: 'bankhaus_schelhammer_und_schattera_ag', label: 'Bankhaus Schelhammer & Schattera AG' },
+            { code: 'brull_kallmus_bank_ag', label: 'Brüll Kallmus Bank AG' },
+            { code: 'capital_bank_grawe_gruppe_ag', label: 'Capital Bank Grawe Gruppe AG' },
+            { code: 'deutsche_bank_ag', label: 'Deutsche Bank AG' },
+            { code: 'dolomitenbank', label: 'Dolomitenbank' },
+            { code: 'hypo_alpeadriabank_international_ag', label: 'Hypo Alpe-Adria-Bank International AG' },
+            { code: 'hypo_bank_burgenland_aktiengesellschaft', label: 'Hypo-Bank Burgenland AG' },
+            { code: 'hypo_noe_lb_fur_niederosterreich_u_wien', label: 'HYPO NOE Landesbank für NÖ und Wien' },
+            { code: 'hypo_oberosterreich_salzburg_steiermark', label: 'HYPO Oberösterreich, Salzburg, Steiermark' },
+            { code: 'hypo_tirol_bank_ag', label: 'Hypo Tirol Bank AG' },
+            { code: 'hypo_vorarlberg_bank_ag', label: 'Hypo Vorarlberg Bank AG' },
+            { code: 'marchfelder_bank', label: 'Marchfelder Bank' },
+            { code: 'schoellerbank_ag', label: 'Schoellerbank AG' },
+            { code: 'sparda_bank_wien', label: 'Sparda-Bank Wien' },
+            { code: 'volkskreditbank_ag', label: 'Volkskreditbank AG' },
+            { code: 'vr_bank_braunau', label: 'VR-Bank Braunau' }
+        ];
+
+        if (!this.secretKey) {
+            logger.warn('⚠️ [StripeService] STRIPE_SECRET_KEY não configurada no ambiente');
+        } else {
+            logger.info('✅ [StripeService] Serviço Stripe Direto (Multi-moeda / EUR / PIX) inicializado');
+        }
+    }
+
+    /**
+     * Normaliza o nome do método para o identificador oficial da Stripe API
+     * @param {string} method
+     * @returns {string}
+     */
+    normalizeStripeMethod(method) {
+        const m = String(method || '').trim().toLowerCase();
+        if (m === 'mbway' || m === 'mb_way') return 'mb_way';
+        if (m === 'bancontact') return 'bancontact';
+        if (m === 'satispay') return 'satispay';
+        if (m === 'eps') return 'eps';
+        if (m === 'amazonpay' || m === 'amazon_pay') return 'amazon_pay';
+        if (m === 'pix') return 'pix';
+        if (['card_eur', 'stripe_card_eur', 'stripe_eur', 'card'].includes(m)) return 'card';
+        return m;
+    }
+
+    /**
+     * Verifica se o método EUR usa redirecionamento para página segura Stripe
+     * @param {string} method
+     * @returns {boolean}
+     */
+    isRedirectMethod(method) {
+        const normalized = this.normalizeStripeMethod(method);
+        return this.EURO_REDIRECT_METHODS.includes(normalized);
+    }
+
+    /**
+     * Verifica se o método EUR usa aprovação direta por notificação na app (sem redirecionamento)
+     * @param {string} method
+     * @returns {boolean}
+     */
+    isPushMethod(method) {
+        const normalized = this.normalizeStripeMethod(method);
+        return this.EURO_PUSH_METHODS.includes(normalized);
+    }
+
+    /**
+     * Normaliza número de telemóvel português para formato E.164 (+3519xxxxxxxx)
+     * @param {string} phone
+     * @returns {string|null}
+     */
+    normalizePortuguesePhone(phone) {
+        let digits = String(phone || '').replace(/\D/g, '');
+        if (digits.startsWith('00351')) {
+            digits = digits.substring(5);
+        } else if (digits.startsWith('351') && digits.length > 9) {
+            digits = digits.substring(3);
+        }
+        if (!/^9\d{8}$/.test(digits)) {
+            return null;
+        }
+        return `+351${digits}`;
+    }
+
+    /**
+     * Normaliza CPF (11 dígitos) ou CNPJ (14 dígitos) brasileiro para billing_details.tax_id da Stripe.
+     * Permite sequências de teste da Stripe (ex: 00000000000 / 000.000.000-00).
+     * @param {string} taxId
+     * @returns {string|null}
+     */
+    normalizeBrazilianTaxId(taxId) {
+        const digits = String(taxId || '').replace(/\D/g, '');
+        if (digits.length === 11 || digits.length === 14) {
+            return digits;
+        }
+        return null;
+    }
+
+    /**
+     * Converte objeto aninhado/arrays em URLSearchParams compatível com x-www-form-urlencoded da Stripe
+     * @param {Object} obj
+     * @param {string} [prefix]
+     * @param {URLSearchParams} [params]
+     * @returns {URLSearchParams}
+     */
+    toFormEncoded(obj, prefix = '', params = new URLSearchParams()) {
+        if (obj === undefined || obj === null) return params;
+
+        if (Array.isArray(obj)) {
+            obj.forEach((val, idx) => {
+                const key = prefix ? `${prefix}[${idx}]` : String(idx);
+                if (val !== undefined && val !== null) {
+                    if (typeof val === 'object') {
+                        this.toFormEncoded(val, key, params);
+                    } else {
+                        params.append(key, String(val));
+                    }
+                }
+            });
+            return params;
+        }
+
+        if (typeof obj === 'object') {
+            Object.entries(obj).forEach(([k, val]) => {
+                if (val === undefined || val === null) return;
+                const key = prefix ? `${prefix}[${k}]` : k;
+                if (typeof val === 'object') {
+                    this.toFormEncoded(val, key, params);
+                } else {
+                    params.append(key, String(val));
+                }
+            });
+            return params;
+        }
+
+        if (prefix) {
+            params.append(prefix, String(obj));
+        }
+        return params;
+    }
+
+    getHeaders() {
+        return {
+            'Authorization': `Bearer ${this.secretKey}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            'Accept': 'application/json'
+        };
+    }
+
+    /**
+     * Constrói metadata estritamente público para a API da Stripe (sem UUIDs internos)
+     * @param {Object} params
+     * @returns {Object}
+     */
+    buildPublicMetadata({ reference, publicId, customerName, timestamp } = {}) {
+        const meta = {};
+        if (reference) meta.reference = String(reference).trim().slice(0, 120);
+        if (publicId) meta.public_id = String(publicId).trim().slice(0, 120);
+        if (customerName) meta.customer_name = String(customerName).trim().slice(0, 160);
+        meta.timestamp = timestamp || new Date().toISOString();
+        return meta;
+    }
+
+    /**
+     * Cria uma Stripe Checkout Session para métodos com redirecionamento seguro
+     * (Bancontact, Satispay, EPS, Amazon Pay)
+     */
+    async createCheckoutSession({
+        amount,
+        currency = 'EUR',
+        paymentMethod,
+        reference,
+        publicId,
+        productName = 'Produto Digital',
+        productDescription = '',
+        customerEmail,
+        customerName,
+        successUrl,
+        cancelUrl
+    }) {
+        try {
+            if (!this.secretKey) {
+                throw new Error('STRIPE_SECRET_KEY não configurada no servidor.');
+            }
+
+            const stripeMethod = this.normalizeStripeMethod(paymentMethod);
+            if (!this.EURO_REDIRECT_METHODS.includes(stripeMethod)) {
+                throw new Error(`Método "${paymentMethod}" não suportado para Stripe Checkout Session em EUR.`);
+            }
+
+            const numAmount = parseFloat(amount);
+            if (isNaN(numAmount) || numAmount < 0.5) {
+                throw new Error('O valor mínimo para pagamento em Euro (EUR) na Stripe é €0.50.');
+            }
+
+            const cleanEmail = String(customerEmail || '').trim();
+            if (!cleanEmail || !cleanEmail.includes('@')) {
+                throw new Error('E-mail válido do cliente é obrigatório para iniciar o pagamento.');
+            }
+
+            const amountCents = Math.round(numAmount * 100);
+            const cleanCurrency = String(currency || 'EUR').toLowerCase();
+
+            const sessionMetadata = this.buildPublicMetadata({
+                reference,
+                publicId,
+                customerName
+            });
+
+            const payload = {
+                mode: 'payment',
+                payment_method_types: [stripeMethod],
+                customer_email: cleanEmail,
+                client_reference_id: String(reference || publicId || ''),
+                line_items: [
+                    {
+                        price_data: {
+                            currency: cleanCurrency,
+                            unit_amount: amountCents,
+                            product_data: {
+                                name: String(productName || 'Produto Digital').slice(0, 120),
+                                ...(productDescription ? { description: String(productDescription).slice(0, 240) } : {})
+                            }
+                        },
+                        quantity: 1
+                    }
+                ],
+                metadata: sessionMetadata,
+                payment_intent_data: {
+                    metadata: sessionMetadata
+                },
+                success_url: successUrl,
+                cancel_url: cancelUrl
+            };
+
+            logger.paymentsInfo(`🚀 [StripeService] Criando Checkout Session EUR (${stripeMethod}) para ref: ${reference} | €${numAmount.toFixed(2)}`);
+
+            const formBody = this.toFormEncoded(payload).toString();
+            const response = await axios.post(`${this.baseUrl}/checkout/sessions`, formBody, {
+                headers: this.getHeaders(),
+                timeout: this.timeoutMs
+            });
+
+            const data = response.data || {};
+            const paymentIntentId = typeof data.payment_intent === 'string'
+                ? data.payment_intent
+                : (data.payment_intent?.id || null);
+
+            logger.paymentsInfo(`✅ [StripeService] Checkout Session criada: ${data.id} | URL: ${data.url ? 'OK' : 'MISSING'}`);
+
+            return {
+                success: true,
+                mode: 'redirect',
+                gateway: 'Stripe',
+                session_id: data.id,
+                checkout_url: data.url,
+                redirectUrl: data.url,
+                payment_intent_id: paymentIntentId,
+                amount: numAmount,
+                amount_cents: amountCents,
+                currency: 'EUR',
+                payment_method: stripeMethod
+            };
+        } catch (error) {
+            const stripeErr = error.response?.data?.error;
+            const errMsg = stripeErr?.message || error.message || 'Erro ao criar sessão Stripe.';
+            logger.paymentsError(`❌ [StripeService] Falha createCheckoutSession (${paymentMethod}, ref=${reference}): ${errMsg}`, stripeErr || error.response?.data);
+            return {
+                success: false,
+                message: errMsg,
+                error: stripeErr || error.message
+            };
+        }
+    }
+
+    /**
+     * Cria um PaymentIntent em EUR para Cartão (Stripe Card) renderizado inline via Stripe Elements
+     * (NÃO redireciona para página externa)
+     */
+    async createCardPaymentIntent({
+        amount,
+        currency = 'EUR',
+        reference,
+        publicId,
+        productName = 'Produto Digital',
+        customerEmail,
+        customerName
+    }) {
+        try {
+            if (!this.secretKey) {
+                throw new Error('STRIPE_SECRET_KEY não configurada no servidor.');
+            }
+            if (!this.publishableKey) {
+                throw new Error('STRIPE_PUBLISHABLE_KEY não configurada no servidor.');
+            }
+
+            let upperCurrency = String(currency || 'EUR').trim().toUpperCase();
+            if (upperCurrency === 'KZ' || upperCurrency === 'KWANZA') upperCurrency = 'AOA';
+            if (upperCurrency === 'R$' || upperCurrency === 'REAL') upperCurrency = 'BRL';
+            if (!this.SUPPORTED_CARD_CURRENCIES.includes(upperCurrency)) {
+                throw new Error(`Moeda não suportada para pagamento com cartão Stripe: ${upperCurrency}.`);
+            }
+
+            const numAmount = parseFloat(amount);
+            const minAmount = (upperCurrency === 'EUR' || upperCurrency === 'USD' || upperCurrency === 'BRL') ? 0.5 : 1;
+            if (isNaN(numAmount) || numAmount < minAmount) {
+                throw new Error(`O valor mínimo para pagamento com cartão em ${upperCurrency} é ${minAmount.toFixed(2)}.`);
+            }
+
+            const cleanEmail = String(customerEmail || '').trim();
+            if (!cleanEmail || !cleanEmail.includes('@')) {
+                throw new Error('E-mail válido do cliente é obrigatório para iniciar o pagamento.');
+            }
+
+            const amountCents = Math.round(numAmount * 100);
+            const cleanCurrency = upperCurrency.toLowerCase();
+
+            const piMetadata = this.buildPublicMetadata({
+                reference,
+                publicId,
+                customerName
+            });
+
+            const payload = {
+                amount: amountCents,
+                currency: cleanCurrency,
+                payment_method_types: ['card'],
+                receipt_email: cleanEmail,
+                description: `${String(productName || 'Pedido RatixPay').slice(0, 120)} (${reference})`,
+                metadata: piMetadata
+            };
+
+            logger.paymentsInfo(`🚀 [StripeService] Criando PaymentIntent Cartão (${upperCurrency}) para ref: ${reference} | ${numAmount.toFixed(2)} ${upperCurrency}`);
+
+            const formBody = this.toFormEncoded(payload).toString();
+            const response = await axios.post(`${this.baseUrl}/payment_intents`, formBody, {
+                headers: this.getHeaders(),
+                timeout: this.timeoutMs
+            });
+
+            const data = response.data || {};
+            logger.paymentsInfo(`✅ [StripeService] PaymentIntent Cartão (${upperCurrency}) criado: ${data.id}`);
+
+            return {
+                success: true,
+                mode: 'inline_elements',
+                gateway: 'Stripe',
+                payment_id: data.id,
+                payment_intent_id: data.id,
+                client_secret: data.client_secret,
+                publishable_key: this.publishableKey,
+                publishableKey: this.publishableKey,
+                amount: numAmount,
+                ...(upperCurrency === 'EUR' ? { amount_eur: numAmount } : {}),
+                ...(upperCurrency === 'USD' ? { amount_usd: numAmount } : {}),
+                amount_cents: amountCents,
+                currency: upperCurrency,
+                payment_method: 'card_eur'
+            };
+        } catch (error) {
+            const stripeErr = error.response?.data?.error;
+            const errMsg = stripeErr?.message || error.message || 'Erro ao iniciar pagamento com cartão Stripe.';
+            logger.paymentsError(`❌ [StripeService] Falha createCardPaymentIntent (ref=${reference}): ${errMsg}`, stripeErr || error.response?.data);
+            return {
+                success: false,
+                message: errMsg,
+                error: stripeErr || error.message
+            };
+        }
+    }
+
+    /**
+     * Cria e confirma um PaymentIntent para PIX (BRL) via Stripe Direct
+     */
+    async createPixPaymentIntent({
+        amount,
+        reference,
+        publicId,
+        productName = 'Produto Digital',
+        customerEmail,
+        customerName,
+        taxId,
+        returnUrl,
+        expiresAfterSeconds = 900
+    }) {
+        try {
+            if (!this.secretKey) {
+                throw new Error('STRIPE_SECRET_KEY não configurada no servidor.');
+            }
+
+            const numAmount = parseFloat(amount);
+            if (isNaN(numAmount) || numAmount < 0.5) {
+                throw new Error('O valor mínimo para pagamento via PIX em Real (BRL) é R$ 0,50.');
+            }
+
+            const cleanEmail = String(customerEmail || '').trim();
+            if (!cleanEmail || !cleanEmail.includes('@')) {
+                throw new Error('E-mail válido do cliente é obrigatório para gerar o PIX.');
+            }
+
+            const cleanTaxId = this.normalizeBrazilianTaxId(taxId);
+            if (!cleanTaxId) {
+                throw new Error('Para pagar com PIX, informe um CPF (11 dígitos) ou CNPJ (14 dígitos) válido.');
+            }
+
+            const cleanName = String(customerName || 'Cliente').trim() || 'Cliente';
+            const amountCents = Math.round(numAmount * 100);
+            const ttlSeconds = Math.max(60, Math.min(Number(expiresAfterSeconds) || 900, 3600));
+
+            const piMetadata = this.buildPublicMetadata({
+                reference,
+                publicId,
+                customerName: cleanName
+            });
+
+            const payload = {
+                amount: amountCents,
+                currency: 'brl',
+                payment_method_types: ['pix'],
+                payment_method_data: {
+                    type: 'pix',
+                    billing_details: {
+                        name: cleanName,
+                        email: cleanEmail,
+                        tax_id: cleanTaxId
+                    }
+                },
+                payment_method_options: {
+                    pix: {
+                        expires_after_seconds: ttlSeconds
+                    }
+                },
+                confirm: 'true',
+                ...(returnUrl ? { return_url: String(returnUrl).trim() } : {}),
+                receipt_email: cleanEmail,
+                description: `${String(productName || 'Pedido RatixPay').slice(0, 120)} (${reference})`,
+                metadata: piMetadata
+            };
+
+            logger.paymentsInfo(`🚀 [StripeService] Criando PaymentIntent PIX (BRL) para ref: ${reference} | R$ ${numAmount.toFixed(2)}`);
+
+            const formBody = this.toFormEncoded(payload).toString();
+            const response = await axios.post(`${this.baseUrl}/payment_intents`, formBody, {
+                headers: this.getHeaders(),
+                timeout: this.timeoutMs
+            });
+
+            const data = response.data || {};
+            const pixAction = data.next_action?.pix_display_qr_code || {};
+            const pixCode = pixAction.data || null;
+            const qrCodeUrl = pixAction.image_url_png || pixAction.image_url_svg || null;
+            const expiresAtIso = pixAction.expires_at
+                ? new Date(pixAction.expires_at * 1000).toISOString()
+                : new Date(Date.now() + ttlSeconds * 1000).toISOString();
+
+            if (!pixCode && !qrCodeUrl) {
+                logger.paymentsError(`⚠️ [StripeService] Resposta PIX sem pix_display_qr_code (ref=${reference})`, {
+                    payment_intent_id: data.id || null,
+                    status: data.status || null,
+                    next_action_type: data.next_action?.type || null
+                });
+                throw new Error('Stripe não retornou os dados do QR Code PIX para esta transação.');
+            }
+
+            logger.paymentsInfo(`✅ [StripeService] PaymentIntent PIX criado: ${data.id}`);
+
+            return {
+                success: true,
+                mode: 'pix',
+                gateway: 'Stripe',
+                payment_id: data.id,
+                payment_intent_id: data.id,
+                client_secret: data.client_secret,
+                pix_code: pixCode,
+                qr_code: pixCode,
+                qr_code_url: qrCodeUrl,
+                qr_code_svg: pixAction.image_url_svg || null,
+                hosted_instructions_url: pixAction.hosted_instructions_url || null,
+                expires_at: expiresAtIso,
+                amount: numAmount,
+                amount_brl: numAmount,
+                amount_cents: amountCents,
+                currency: 'BRL',
+                payment_method: 'pix'
+            };
+        } catch (error) {
+            const stripeErr = error.response?.data?.error;
+            const errMsg = stripeErr?.message || error.message || 'Erro ao iniciar pagamento PIX na Stripe.';
+            logger.paymentsError(`❌ [StripeService] Falha createPixPaymentIntent (ref=${reference}): ${errMsg}`, stripeErr || error.response?.data);
+            return {
+                success: false,
+                message: errMsg,
+                error: stripeErr || error.message
+            };
+        }
+    }
+
+    /**
+     * Cria e confirma um PaymentIntent em EUR para MB WAY (notificação push na app, SEM redirect)
+     */
+    async createMbWayPaymentIntent({
+        amount,
+        currency = 'EUR',
+        phone,
+        reference,
+        publicId,
+        productName = 'Produto Digital',
+        customerEmail,
+        customerName
+    }) {
+        try {
+            if (!this.secretKey) {
+                throw new Error('STRIPE_SECRET_KEY não configurada no servidor.');
+            }
+
+            const numAmount = parseFloat(amount);
+            if (isNaN(numAmount) || numAmount < 0.5) {
+                throw new Error('O valor mínimo para pagamento em Euro (EUR) na Stripe é €0.50.');
+            }
+
+            const cleanEmail = String(customerEmail || '').trim();
+            if (!cleanEmail || !cleanEmail.includes('@')) {
+                throw new Error('E-mail válido do cliente é obrigatório para iniciar o pagamento.');
+            }
+
+            const normalizedPhone = this.normalizePortuguesePhone(phone);
+            if (!normalizedPhone) {
+                throw new Error('Para pagar com MB WAY, informe um telemóvel de Portugal válido (9 dígitos a começar por 9).');
+            }
+
+            const amountCents = Math.round(numAmount * 100);
+            const cleanCurrency = String(currency || 'EUR').toLowerCase();
+
+            const payload = {
+                amount: amountCents,
+                currency: cleanCurrency,
+                payment_method_types: ['mb_way'],
+                payment_method_data: {
+                    type: 'mb_way',
+                    billing_details: {
+                        name: String(customerName || 'Cliente').slice(0, 200),
+                        email: cleanEmail,
+                        phone: normalizedPhone
+                    }
+                },
+                confirm: 'true',
+                receipt_email: cleanEmail,
+                description: `${String(productName || 'Pedido RatixPay').slice(0, 120)} (${reference})`,
+                metadata: this.buildPublicMetadata({
+                    reference,
+                    publicId,
+                    customerName
+                })
+            };
+
+            logger.paymentsInfo(`🚀 [StripeService] Criando PaymentIntent MB WAY (Push App) para ref: ${reference} | €${numAmount.toFixed(2)}`);
+
+            const formBody = this.toFormEncoded(payload).toString();
+            const response = await axios.post(`${this.baseUrl}/payment_intents`, formBody, {
+                headers: this.getHeaders(),
+                timeout: this.timeoutMs
+            });
+
+            const data = response.data || {};
+            logger.paymentsInfo(`✅ [StripeService] PaymentIntent MB WAY criado: ${data.id} | status=${data.status}`);
+
+            return {
+                success: true,
+                mode: 'mb_way_push',
+                gateway: 'Stripe',
+                payment_id: data.id,
+                payment_intent_id: data.id,
+                status: data.status,
+                amount: numAmount,
+                amount_eur: numAmount,
+                amount_cents: amountCents,
+                currency: 'EUR',
+                payment_method: 'mb_way',
+                phone: normalizedPhone
+            };
+        } catch (error) {
+            const stripeErr = error.response?.data?.error;
+            const errMsg = stripeErr?.message || error.message || 'Erro ao iniciar pagamento MB WAY na Stripe.';
+            logger.paymentsError(`❌ [StripeService] Falha createMbWayPaymentIntent (ref=${reference}): ${errMsg}`, stripeErr || error.response?.data);
+            return {
+                success: false,
+                message: errMsg,
+                error: stripeErr || error.message
+            };
+        }
+    }
+
+    /**
+     * Cria e confirma um PaymentIntent direto com next_action.redirect_to_url (1 único salto direto)
+     * Suporta Bancontact, Satispay, Amazon Pay e EPS
+     */
+    async createDirectRedirectPaymentIntent({
+        amount,
+        currency = 'EUR',
+        paymentMethod,
+        epsBank = null,
+        reference,
+        publicId,
+        productName = 'Produto Digital',
+        customerEmail,
+        customerName,
+        returnUrl
+    }) {
+        const stripeMethod = this.normalizeStripeMethod(paymentMethod);
+        try {
+            if (!this.secretKey) {
+                throw new Error('STRIPE_SECRET_KEY não configurada no servidor.');
+            }
+
+            if (!this.EURO_REDIRECT_METHODS.includes(stripeMethod)) {
+                throw new Error(`Método "${paymentMethod}" não suportado para redirecionamento direto Stripe em EUR.`);
+            }
+
+            const numAmount = parseFloat(amount);
+            if (isNaN(numAmount) || numAmount < 0.5) {
+                throw new Error('O valor mínimo para pagamento em Euro (EUR) na Stripe é €0.50.');
+            }
+
+            const cleanEmail = String(customerEmail || '').trim();
+            if (!cleanEmail || !cleanEmail.includes('@')) {
+                throw new Error('E-mail válido do cliente é obrigatório para iniciar o pagamento.');
+            }
+
+            if (!returnUrl) {
+                throw new Error(`returnUrl é obrigatório para pagamento ${stripeMethod}.`);
+            }
+
+            let cleanBank = null;
+            if (stripeMethod === 'eps') {
+                cleanBank = String(epsBank || '').trim().toLowerCase();
+                const isValidBank = this.EPS_BANKS.some(b => b.code === cleanBank);
+                if (!cleanBank || !isValidBank) {
+                    throw new Error('Banco EPS inválido ou não selecionado.');
+                }
+            }
+
+            const rawName = String(customerName || '').trim();
+            const cleanName = rawName.length >= 3 ? rawName.slice(0, 200) : 'RatixPay Customer';
+            const amountCents = Math.round(numAmount * 100);
+            const cleanCurrency = String(currency || 'EUR').toLowerCase();
+
+            const paymentMethodData = {
+                type: stripeMethod,
+                billing_details: {
+                    name: cleanName,
+                    email: cleanEmail
+                },
+                ...(stripeMethod === 'eps' ? { eps: { bank: cleanBank } } : {})
+            };
+
+            const payload = {
+                amount: amountCents,
+                currency: cleanCurrency,
+                payment_method_types: [stripeMethod],
+                payment_method_data: paymentMethodData,
+                confirm: 'true',
+                return_url: returnUrl,
+                receipt_email: cleanEmail,
+                description: `${String(productName || 'Pedido RatixPay').slice(0, 120)} (${reference})`,
+                metadata: this.buildPublicMetadata({
+                    reference,
+                    publicId,
+                    customerName: cleanName
+                })
+            };
+
+            logger.paymentsInfo(`🚀 [StripeService] Criando PaymentIntent Direto (${stripeMethod}${cleanBank ? ` | bank=${cleanBank}` : ''}) para ref: ${reference} | €${numAmount.toFixed(2)}`);
+
+            const formBody = this.toFormEncoded(payload).toString();
+            const response = await axios.post(`${this.baseUrl}/payment_intents`, formBody, {
+                headers: this.getHeaders(),
+                timeout: this.timeoutMs
+            });
+
+            const data = response.data || {};
+            const redirectUrl = data.next_action?.redirect_to_url?.url || null;
+
+            if (!redirectUrl && data.status !== 'succeeded') {
+                return {
+                    success: false,
+                    message: `Não foi possível obter o URL de redirecionamento para ${stripeMethod.toUpperCase()}.`
+                };
+            }
+
+            logger.paymentsInfo(`✅ [StripeService] PaymentIntent Direto (${stripeMethod}) criado: ${data.id} | URL: ${redirectUrl ? 'OK' : 'NONE'}`);
+
+            return {
+                success: true,
+                mode: 'redirect',
+                gateway: 'Stripe',
+                payment_id: data.id,
+                payment_intent_id: data.id,
+                checkout_url: redirectUrl,
+                redirectUrl,
+                ...(cleanBank ? { eps_bank: cleanBank } : {}),
+                amount: numAmount,
+                amount_eur: numAmount,
+                amount_cents: amountCents,
+                currency: 'EUR',
+                payment_method: stripeMethod
+            };
+        } catch (error) {
+            const stripeErr = error.response?.data?.error;
+            const errMsg = stripeErr?.message || error.message || `Erro ao iniciar pagamento ${stripeMethod.toUpperCase()} na Stripe.`;
+            logger.paymentsError(`❌ [StripeService] Falha createDirectRedirectPaymentIntent (${stripeMethod}, ref=${reference}): ${errMsg}`, stripeErr || error.response?.data);
+            return {
+                success: false,
+                message: errMsg,
+                error: stripeErr || error.message
+            };
+        }
+    }
+
+    /**
+     * Cria e confirma um PaymentIntent em EUR para EPS com o banco selecionado e redirecionamento direto
+     */
+    async createEpsPaymentIntent(params) {
+        return this.createDirectRedirectPaymentIntent({
+            ...params,
+            paymentMethod: 'eps'
+        });
+    }
+
+    /**
+     * Consulta uma Stripe Checkout Session pelo ID
+     */
+    async retrieveCheckoutSession(sessionId) {
+        try {
+            if (!this.secretKey) {
+                throw new Error('STRIPE_SECRET_KEY não configurada');
+            }
+            const cleanId = encodeURIComponent(String(sessionId || '').trim());
+            const response = await axios.get(`${this.baseUrl}/checkout/sessions/${cleanId}?expand[]=payment_intent`, {
+                headers: {
+                    'Authorization': `Bearer ${this.secretKey}`,
+                    'Accept': 'application/json'
+                },
+                timeout: this.timeoutMs
+            });
+            const data = response.data || {};
+            const paid = data.payment_status === 'paid' || data.status === 'complete' && data.payment_status === 'paid';
+            const paymentIntentId = typeof data.payment_intent === 'string'
+                ? data.payment_intent
+                : (data.payment_intent?.id || null);
+
+            return {
+                success: true,
+                status: paid ? 'APPROVED' : (data.status === 'expired' ? 'CANCELLED' : 'PENDING'),
+                payment_status: data.payment_status,
+                session_status: data.status,
+                amount: data.amount_total ? data.amount_total / 100 : 0,
+                amount_cents: data.amount_total || 0,
+                currency: (data.currency || 'eur').toUpperCase(),
+                session_id: data.id,
+                payment_intent_id: paymentIntentId,
+                reference: data.client_reference_id || data.metadata?.reference || null,
+                data
+            };
+        } catch (error) {
+            const errMsg = error.response?.data?.error?.message || error.message;
+            logger.paymentsError(`❌ [StripeService] Erro retrieveCheckoutSession(${sessionId}): ${errMsg}`);
+            return {
+                success: false,
+                status: 'PENDING',
+                message: errMsg
+            };
+        }
+    }
+
+    /**
+     * Consulta um Stripe PaymentIntent pelo ID
+     */
+    async retrievePaymentIntent(paymentIntentId) {
+        try {
+            if (!this.secretKey) {
+                throw new Error('STRIPE_SECRET_KEY não configurada');
+            }
+            const cleanId = encodeURIComponent(String(paymentIntentId || '').trim());
+            const response = await axios.get(`${this.baseUrl}/payment_intents/${cleanId}`, {
+                headers: {
+                    'Authorization': `Bearer ${this.secretKey}`,
+                    'Accept': 'application/json'
+                },
+                timeout: this.timeoutMs
+            });
+            const data = response.data || {};
+            const st = String(data.status || '').toLowerCase();
+            let normalizedStatus = 'PENDING';
+            if (st === 'succeeded') normalizedStatus = 'APPROVED';
+            else if (st === 'canceled') normalizedStatus = 'CANCELLED';
+            else if (st === 'requires_payment_method' && data.last_payment_error) normalizedStatus = 'FAILED';
+
+            return {
+                success: true,
+                status: normalizedStatus,
+                stripe_status: st,
+                failure_reason: data.last_payment_error?.message || null,
+                amount: (data.amount_received || data.amount || 0) / 100,
+                amount_cents: data.amount_received || data.amount || 0,
+                currency: (data.currency || 'eur').toUpperCase(),
+                payment_intent_id: data.id,
+                reference: data.metadata?.reference || null,
+                data
+            };
+        } catch (error) {
+            const errMsg = error.response?.data?.error?.message || error.message;
+            logger.paymentsError(`❌ [StripeService] Erro retrievePaymentIntent(${paymentIntentId}): ${errMsg}`);
+            return {
+                success: false,
+                status: 'PENDING',
+                message: errMsg
+            };
+        }
+    }
+
+    /**
+     * Valida a assinatura HMAC-SHA256 do header Stripe-Signature
+     * @param {Buffer|string} rawBody
+     * @param {string} sigHeader
+     * @param {number} [toleranceSeconds=300]
+     * @returns {boolean}
+     */
+    verifyWebhookSignature(rawBody, sigHeader, toleranceSeconds = 300) {
+        if (!this.webhookSecret || !sigHeader || !rawBody) {
+            return false;
+        }
+
+        try {
+            const rawString = Buffer.isBuffer(rawBody)
+                ? rawBody.toString('utf8')
+                : (typeof rawBody === 'string' ? rawBody : JSON.stringify(rawBody));
+
+            const parts = String(sigHeader).split(',').map(p => p.trim());
+            let timestamp = null;
+            const signatures = [];
+
+            for (const part of parts) {
+                const eqIdx = part.indexOf('=');
+                if (eqIdx === -1) continue;
+                const k = part.slice(0, eqIdx);
+                const v = part.slice(eqIdx + 1);
+                if (k === 't') timestamp = v;
+                else if (k === 'v1') signatures.push(v);
+            }
+
+            if (!timestamp || signatures.length === 0) {
+                return false;
+            }
+
+            const tsNum = parseInt(timestamp, 10);
+            if (!Number.isFinite(tsNum)) return false;
+
+            const nowSec = Math.floor(Date.now() / 1000);
+            if (toleranceSeconds > 0 && Math.abs(nowSec - tsNum) > toleranceSeconds) {
+                logger.warn(`⚠️ [StripeService] Timestamp da assinatura Stripe fora da tolerância (${nowSec - tsNum}s)`);
+                return false;
+            }
+
+            const signedPayload = `${timestamp}.${rawString}`;
+            const expectedSig = crypto
+                .createHmac('sha256', this.webhookSecret)
+                .update(signedPayload, 'utf8')
+                .digest('hex');
+
+            const expectedBuf = Buffer.from(expectedSig, 'hex');
+            return signatures.some(sig => {
+                try {
+                    const sigBuf = Buffer.from(sig, 'hex');
+                    return sigBuf.length === expectedBuf.length && crypto.timingSafeEqual(sigBuf, expectedBuf);
+                } catch (_) {
+                    return false;
+                }
+            });
+        } catch (err) {
+            logger.error('❌ [StripeService] Erro ao validar Stripe-Signature:', err.message);
+            return false;
+        }
+    }
+}
+
+module.exports = new StripeService();

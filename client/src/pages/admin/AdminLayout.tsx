@@ -18,6 +18,10 @@ import {
     ChevronRight,
     Server,
     Bug,
+    Receipt,
+    Building2,
+    Cpu,
+    Shield,
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { StandalonePageSkeleton } from '../../components/ui/Skeleton';
@@ -31,72 +35,93 @@ interface NavDomain {
     items: Array<{
         path: string;
         label: string;
-        description: string;
         icon: typeof LayoutDashboard;
     }>;
 }
 
 const ADMIN_DOMAINS: NavDomain[] = [
     {
-        domain: 'Governança & Inteligência',
+        domain: 'Usuários',
         items: [
             {
                 path: '/admin/dashboard',
-                label: 'Visão Estrutural',
-                description: 'KPIs, MT5 Auto-Sync & Filas',
+                label: 'Visão Geral',
                 icon: LayoutDashboard,
+            },
+            {
+                path: '/admin/users',
+                label: 'Dashboard de Usuários',
+                icon: Users,
+            },
+            {
+                path: '/admin/crm',
+                label: 'CRM & Cobranças',
+                icon: Receipt,
+            },
+        ],
+    },
+    {
+        domain: 'Financeiro',
+        items: [
+            {
+                path: '/admin/finance',
+                label: 'Dashboard Financeiro',
+                icon: DollarSign,
+            },
+            {
+                path: '/admin/plans',
+                label: 'Planos & Câmbio',
+                icon: CreditCard,
+            },
+        ],
+    },
+    {
+        domain: 'Técnico',
+        items: [
+            {
+                path: '/admin/tech',
+                label: 'Painel Técnico',
+                icon: Cpu,
             },
             {
                 path: '/admin/mt5-telemetry',
                 label: 'Telemetria MT5',
-                description: 'Status anonimizado, workers & feedback',
                 icon: Server,
             },
             {
                 path: '/admin/errors',
-                label: 'Erros Técnicos',
-                description: 'Referências TRX-*, stack & diagnósticos',
+                label: 'Erros & Incidentes',
                 icon: Bug,
             },
+        ],
+    },
+    {
+        domain: 'Marketing',
+        items: [
             {
                 path: '/admin/analytics',
-                label: 'Analytics & UTMs',
-                description: 'Tráfego, atribuição & pixels',
+                label: 'Dashboard Marketing',
                 icon: BarChart3,
             },
-        ],
-    },
-    {
-        domain: 'Clientes & Receita',
-        items: [
-            {
-                path: '/admin/users',
-                label: 'Usuários & Acessos',
-                description: 'Contas, planos & atribuição',
-                icon: Users,
-            },
-            {
-                path: '/admin/plans',
-                label: 'Planos & Trial',
-                description: 'Preços, limites & campanha',
-                icon: CreditCard,
-            },
-            {
-                path: '/admin/finance',
-                label: 'Financeiro & MRR',
-                description: 'Receita, pagamentos & retenção',
-                icon: DollarSign,
-            },
-        ],
-    },
-    {
-        domain: 'Conteúdo & Academia',
-        items: [
             {
                 path: '/admin/lessons',
                 label: 'Academia & Aulas',
-                description: 'Catálogo de videoaulas',
                 icon: Video,
+            },
+        ],
+    },
+    {
+        domain: 'Gestão Admin',
+        items: [
+            {
+                path: '/admin/company',
+                label: 'Empresa & Equipe',
+                icon: Building2,
+            },
+            {
+                path: '/admin/governance',
+                label: 'Auditoria & Gestão',
+                icon: Shield,
             },
         ],
     },
@@ -120,7 +145,7 @@ export const AdminLayout = () => {
             if (match) return { domain: group.domain, item: match };
         }
         return {
-            domain: 'Governança & Inteligência',
+            domain: 'Usuários',
             item: ADMIN_DOMAINS[0].items[0],
         };
     }, [location.pathname]);
@@ -170,13 +195,13 @@ export const AdminLayout = () => {
                 </button>
             </div>
 
-            <nav className="flex-1 overflow-y-auto px-3.5 py-4 space-y-5">
+            <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
                 {ADMIN_DOMAINS.map((group) => (
-                    <div key={group.domain} className="space-y-1.5">
-                        <div className="px-2.5 text-[10px] font-bold uppercase tracking-wider text-fg-subtle">
+                    <div key={group.domain} className="space-y-1">
+                        <div className="px-3 text-[10px] font-bold uppercase tracking-widest text-fg-subtle mb-1.5">
                             {group.domain}
                         </div>
-                        <div className="space-y-1">
+                        <div className="space-y-0.5">
                             {group.items.map((item) => {
                                 const Icon = item.icon;
                                 const isActive =
@@ -187,10 +212,10 @@ export const AdminLayout = () => {
                                         key={item.path}
                                         to={item.path}
                                         className={cn(
-                                            'group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm transition-all border',
+                                            'group flex items-center gap-2.5 rounded-xl px-3 py-2 text-[13px] transition-all border',
                                             isActive
-                                                ? 'border-accent/25 bg-accent/10 text-accent-fg font-semibold shadow-sm'
-                                                : 'border-transparent text-fg-muted hover:bg-surface-2 hover:text-fg',
+                                                ? 'border-accent/25 bg-accent/10 text-accent-fg font-semibold'
+                                                : 'border-transparent text-fg-muted hover:bg-surface-2/80 hover:text-fg',
                                         )}
                                     >
                                         <Icon
@@ -199,12 +224,7 @@ export const AdminLayout = () => {
                                                 isActive ? 'text-accent-fg' : 'text-fg-subtle group-hover:text-fg',
                                             )}
                                         />
-                                        <div className="min-w-0 flex-1">
-                                            <div className="truncate leading-tight">{item.label}</div>
-                                            <div className="truncate text-[10px] text-fg-subtle font-normal mt-0.5">
-                                                {item.description}
-                                            </div>
-                                        </div>
+                                        <span className="min-w-0 flex-1 truncate">{item.label}</span>
                                         {isActive && <ChevronRight className="h-3.5 w-3.5 shrink-0 opacity-70" />}
                                     </Link>
                                 );

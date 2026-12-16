@@ -24,6 +24,8 @@ import {
     PayFastPaymentView,
     CryptoPaymentView,
     PixPaymentView,
+    MbWayPaymentForm,
+    StripeRedirectMethodView,
     CheckoutLocationSwitcher,
     MpesaIcon,
     EmolaIcon,
@@ -31,13 +33,20 @@ import {
     CryptoMethodIcon,
     PixIcon,
     PayFastIcon,
+    MbWayIcon,
+    SatispayIcon,
+    BancontactIcon,
+    EpsIcon,
+    AmazonPayIcon,
     PaymentFailedModal,
     CheckoutMethodId,
     CheckoutLocationOption,
     CryptoCurrencyOption,
+    EpsBankOption,
     ActiveCryptoPayment,
     ActivePixPayment,
     DEFAULT_CRYPTO_CURRENCIES,
+    DEFAULT_EPS_BANKS,
     getPaymentMethodGridClass,
     resolveLocationOption,
 } from '../components/subscription/CheckoutFlow';
@@ -239,7 +248,19 @@ export const Checkout = () => {
         if (readStoredPixSession(user?.id)) return 'pix';
         if (
             urlMethod &&
-            ['mpesa', 'emola', 'card', 'payfast', 'pix', 'crypto'].includes(urlMethod)
+            [
+                'mpesa',
+                'emola',
+                'card',
+                'payfast',
+                'pix',
+                'crypto',
+                'mb_way',
+                'satispay',
+                'bancontact',
+                'eps',
+                'amazon_pay',
+            ].includes(urlMethod)
         ) {
             return urlMethod as CheckoutMethodId;
         }
@@ -248,6 +269,9 @@ export const Checkout = () => {
 
     const [phoneNumber, setPhoneNumber] = useState('');
     const [cardPhoneNumber, setCardPhoneNumber] = useState('');
+    const [epsBanks, setEpsBanks] = useState<EpsBankOption[]>(DEFAULT_EPS_BANKS);
+    const [selectedEpsBank, setSelectedEpsBank] = useState('');
+    const [stripeEurRate, setStripeEurRate] = useState<number | null>(null);
     const [savePreference, setSavePreference] = useState(false);
     const [processing, setProcessing] = useState(false);
     const [methodError, setMethodError] = useState<string | null>(null);
@@ -406,9 +430,20 @@ export const Checkout = () => {
         handleSelectLocationFlag(resolveLocationOption(iso2, isEn));
     };
 
-    // Fetch supported cryptocurrency catalog
+    // Fetch supported cryptocurrency catalog + Stripe config (EPS banks & EUR rate)
     useEffect(() => {
         let mounted = true;
+        api.get('/payment/stripe-config')
+            .then((res) => {
+                if (!mounted || !res.data) return;
+                if (Array.isArray(res.data.epsBanks) && res.data.epsBanks.length > 0) {
+                    setEpsBanks(res.data.epsBanks);
+                }
+                if (typeof res.data.eurRate === 'number' && res.data.eurRate > 0) {
+                    setStripeEurRate(res.data.eurRate);
+                }
+            })
+            .catch(() => {});
         api.get('/payment/crypto-currencies')
             .then((res) => {
                 if (!mounted) return;
@@ -604,7 +639,31 @@ export const Checkout = () => {
             setCountryCode(loc.code);
             setAvailableMethods(loc.methods);
             setPaymentMethod('pix');
-        } else if (urlMethod === 'card' || urlMethod === 'crypto') {
+        } else if (urlMethod === 'mb_way') {
+            const loc = resolveLocationOption('PT', isEn);
+            setCountryCode(loc.code);
+            setAvailableMethods(loc.methods);
+            setPaymentMethod('mb_way');
+        } else if (urlMethod === 'satispay') {
+            const loc = resolveLocationOption('IT', isEn);
+            setCountryCode(loc.code);
+            setAvailableMethods(loc.methods);
+            setPaymentMethod('satispay');
+        } else if (urlMethod === 'bancontact') {
+            const loc = resolveLocationOption('BE', isEn);
+            setCountryCode(loc.code);
+            setAvailableMethods(loc.methods);
+            setPaymentMethod('bancontact');
+        } else if (urlMethod === 'eps') {
+            const loc = resolveLocationOption('AT', isEn);
+            setCountryCode(loc.code);
+            setAvailableMethods(loc.methods);
+            setPaymentMethod('eps');
+        } else if (
+            urlMethod === 'card' ||
+            urlMethod === 'crypto' ||
+            urlMethod === 'amazon_pay'
+        ) {
             setPaymentMethod(urlMethod);
         }
 
@@ -1138,6 +1197,109 @@ export const Checkout = () => {
         }
     };
 
+    const handleMbWaySubmit = async () => {
+        setProcessing(true);
+        setMethodError(null);
+        setMobilePendingRef(null);
+        setMobilePopupMessage('');
+        setMobilePopupState('processing');
+        setMobilePopupOpen(true);
+
+        trackButtonClick({
+            ctaTag: 'checkout_submit_mb_way',
+            intent: `pay_${String(plan.tier || '').toLowerCase()}`,
+            label: 'Pay MB WAY',
+            metadata: { tier: plan.tier, billingCycle, amountUSD: payableTotalUSD },
+        });
+
+        try {
+            const res = await api.post('/subscription/subscribe/stripe', {
+                tier: plan.tier,
+                cycle: billingCycle,
+                paymentMethod: 'mb_way',
+                phoneNumber,
+                useReferralCredits,
+            });
+
+            if (res.data?.status === 'ACTIVE') {
+                setMobilePopupState('success');
+                await refreshProfile().catch(() => {});
+                window.setTimeout(() => {
+                    navigate('/subscription/success', {
+                        state: { method: 'mb_way', success: true },
+                    });
+                }, 900);
+                return;
+            }
+
+            setMobilePendingRef(res.data?.reference || null);
+            setMobilePopupState('pending');
+        } catch (error: any) {
+            const text = getApiMessage(
+                error,
+                isEn
+                    ? 'Failed to start MB WAY payment. Check your Portuguese phone number.'
+                    : 'Erro ao iniciar pagamento MB WAY. Verifique o número (+351) e tente novamente.',
+                locale,
+            );
+            setMobilePopupState('failed');
+            setMobilePopupMessage(text);
+        } finally {
+            setProcessing(false);
+        }
+    };
+
+    const handleStripeRedirectSubmit = async (
+        method: 'satispay' | 'bancontact' | 'eps' | 'amazon_pay',
+    ) => {
+        setProcessing(true);
+        setMethodError(null);
+        trackButtonClick({
+            ctaTag: `checkout_submit_${method}`,
+            intent: `pay_${String(plan.tier || '').toLowerCase()}`,
+            label: `Pay ${method}`,
+            metadata: { tier: plan.tier, billingCycle, amountUSD: payableTotalUSD },
+        });
+        try {
+            const res = await api.post('/subscription/subscribe/stripe', {
+                tier: plan.tier,
+                cycle: billingCycle,
+                paymentMethod: method,
+                epsBank: method === 'eps' && selectedEpsBank ? selectedEpsBank : undefined,
+                returnUrl: `${window.location.origin}${localizeBrowserPath('/subscription/success')}`,
+                cancelUrl: `${window.location.origin}${buildCheckoutFailureUrl({
+                    localizePath: localizeBrowserPath,
+                    method,
+                    tier: plan.tier,
+                    cycle: billingCycle,
+                    reason: 'cancelled',
+                })}`,
+                useReferralCredits,
+            });
+            if (res.data?.checkoutUrl) {
+                window.location.href = res.data.checkoutUrl;
+                return;
+            }
+            setMethodError(
+                isEn
+                    ? 'Unable to open Stripe payment page right now.'
+                    : 'Não foi possível abrir a página de pagamento Stripe agora.',
+            );
+        } catch (error: any) {
+            setMethodError(
+                getApiMessage(
+                    error,
+                    isEn
+                        ? `Failed to initiate ${method.toUpperCase()} payment.`
+                        : `Erro ao iniciar pagamento via ${method.toUpperCase()}.`,
+                    locale,
+                ),
+            );
+        } finally {
+            setProcessing(false);
+        }
+    };
+
     const handleGenerateCryptoWallet = async (forceNew = false) => {
         if (!selectedCrypto) return;
         setProcessing(true);
@@ -1361,6 +1523,62 @@ export const Checkout = () => {
                         onClick={commonSelect}
                     />
                 );
+            case 'mb_way':
+                return (
+                    <PaymentMethodBadge
+                        key="mb_way"
+                        id="mb_way"
+                        label="MB WAY"
+                        icon={MbWayIcon}
+                        active={paymentMethod === 'mb_way'}
+                        onClick={commonSelect}
+                    />
+                );
+            case 'satispay':
+                return (
+                    <PaymentMethodBadge
+                        key="satispay"
+                        id="satispay"
+                        label="Satispay"
+                        icon={SatispayIcon}
+                        active={paymentMethod === 'satispay'}
+                        onClick={commonSelect}
+                    />
+                );
+            case 'bancontact':
+                return (
+                    <PaymentMethodBadge
+                        key="bancontact"
+                        id="bancontact"
+                        label="Bancontact"
+                        icon={BancontactIcon}
+                        active={paymentMethod === 'bancontact'}
+                        onClick={commonSelect}
+                    />
+                );
+            case 'eps':
+                return (
+                    <PaymentMethodBadge
+                        key="eps"
+                        id="eps"
+                        label="EPS"
+                        icon={EpsIcon}
+                        active={paymentMethod === 'eps'}
+                        onClick={commonSelect}
+                    />
+                );
+            case 'amazon_pay':
+                return (
+                    <PaymentMethodBadge
+                        key="amazon_pay"
+                        id="amazon_pay"
+                        label="Amazon Pay"
+                        mobileLabel="Amazon"
+                        icon={AmazonPayIcon}
+                        active={paymentMethod === 'amazon_pay'}
+                        onClick={commonSelect}
+                    />
+                );
             case 'card':
             default:
                 return (
@@ -1564,6 +1782,41 @@ export const Checkout = () => {
                                                 />
                                             )}
 
+                                            {paymentMethod === 'mb_way' && (
+                                                <MbWayPaymentForm
+                                                    phoneNumber={phoneNumber}
+                                                    setPhoneNumber={setPhoneNumber}
+                                                    selectedIso2={countryCode}
+                                                    onCountryChange={handlePhoneCountrySync}
+                                                    onSubmit={handleMbWaySubmit}
+                                                    processing={processing}
+                                                    payableTotalUSD={payableTotalUSD}
+                                                    eurRate={stripeEurRate}
+                                                    errorMessage={methodError}
+                                                    isEn={isEn}
+                                                />
+                                            )}
+
+                                            {(paymentMethod === 'satispay' ||
+                                                paymentMethod === 'bancontact' ||
+                                                paymentMethod === 'eps' ||
+                                                paymentMethod === 'amazon_pay') && (
+                                                <StripeRedirectMethodView
+                                                    method={paymentMethod}
+                                                    epsBank={selectedEpsBank}
+                                                    setEpsBank={setSelectedEpsBank}
+                                                    epsBanks={epsBanks}
+                                                    eurRate={stripeEurRate}
+                                                    onSubmit={() =>
+                                                        void handleStripeRedirectSubmit(paymentMethod)
+                                                    }
+                                                    processing={processing}
+                                                    payableTotalUSD={payableTotalUSD}
+                                                    errorMessage={methodError}
+                                                    isEn={isEn}
+                                                />
+                                            )}
+
                                             {paymentMethod === 'pix' && (
                                                 <PixPaymentView
                                                     payerDocument={pixPayerDocument}
@@ -1730,9 +1983,10 @@ export const Checkout = () => {
                                         ) : mobilePopupState === 'pending' ? (
                                             isEn ? (
                                                 <>
-                                                    Enter your PIN on{' '}
+                                                    Enter your approval PIN or confirm in your app on{' '}
                                                     <span className="font-mono font-bold text-slate-900">
-                                                        +258 {phoneNumber}
+                                                        {paymentMethod === 'mb_way' ? '+351' : '+258'}{' '}
+                                                        {phoneNumber}
                                                     </span>{' '}
                                                     to authorize{' '}
                                                     <span className="font-mono font-bold text-slate-900">
@@ -1742,9 +1996,10 @@ export const Checkout = () => {
                                                 </>
                                             ) : (
                                                 <>
-                                                    Introduza o seu PIN em{' '}
+                                                    Confirme o pagamento na sua app ou introduza o PIN em{' '}
                                                     <span className="font-mono font-bold text-slate-900">
-                                                        +258 {phoneNumber}
+                                                        {paymentMethod === 'mb_way' ? '+351' : '+258'}{' '}
+                                                        {phoneNumber}
                                                     </span>{' '}
                                                     para autorizar{' '}
                                                     <span className="font-mono font-bold text-slate-900">

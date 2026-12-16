@@ -30,6 +30,7 @@ import { ConfigService } from '@nestjs/config';
 import { UsersService } from '../users/users.service';
 import { SubscriptionService } from '../payment/subscription.service';
 import { AdminIntelligenceService } from './admin-intelligence.service';
+import { AdminFinanceService } from './admin-finance.service';
 import { NetworkAcademyService } from '../network/video-lesson.service';
 import { Mt5WorkerService } from '../mt5/worker/mt5-worker.service';
 import { Mt5ClusterBalancerService } from '../mt5/worker/mt5-cluster-balancer.service';
@@ -86,6 +87,7 @@ export class AdminController {
         @Optional() private adminAuditService?: AdminAuditService,
         @Optional() private turnstileService?: TurnstileService,
         @Optional() private emailService?: EmailService,
+        @Optional() private adminFinanceService?: AdminFinanceService,
     ) {}
 
     private readNormalizedAdminEnv(): { adminEmail: string; adminPass: string } {
@@ -437,6 +439,7 @@ export class AdminController {
     async getSystemOverview() {
         const [
             finance,
+            financeOverview,
             plans,
             trialCampaign,
             lessons,
@@ -446,6 +449,9 @@ export class AdminController {
             intelligence,
         ] = await Promise.all([
             this.subscriptionService.getFinancialStats().catch(() => null),
+            this.adminFinanceService
+                ? this.adminFinanceService.getOverview({ range: 'this_month' }).catch(() => null)
+                : Promise.resolve(null),
             this.subscriptionService.getAllPlans().catch(() => []),
             this.subscriptionService.getTrialCampaignStatus().catch(() => null),
             this.academyService.adminListLessons().catch(() => []),
@@ -463,6 +469,7 @@ export class AdminController {
         return {
             timestamp: new Date().toISOString(),
             finance,
+            financeOverview,
             plans: {
                 total: plansArr.length,
                 active: plansArr.filter((p: any) => p.isActive !== false).length,

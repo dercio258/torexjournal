@@ -1,6 +1,7 @@
 jest.mock('../users/users.service', () => ({ UsersService: class {} }));
 jest.mock('../payment/subscription.service', () => ({ SubscriptionService: class {} }));
 jest.mock('./admin-intelligence.service', () => ({ AdminIntelligenceService: class {} }));
+jest.mock('./admin-finance.service', () => ({ AdminFinanceService: class {} }));
 jest.mock('../network/video-lesson.service', () => ({ NetworkAcademyService: class {} }));
 jest.mock('../mt5/worker/mt5-worker.service', () => ({ Mt5WorkerService: class {} }));
 jest.mock('../mt5/worker/mt5-cluster-balancer.service', () => ({ Mt5ClusterBalancerService: class {} }));

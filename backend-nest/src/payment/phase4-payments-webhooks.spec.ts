@@ -20,16 +20,20 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
         const subscriptionService: any = {
             processPaymentWebhook: jest.fn(),
             processNowPaymentsWebhook: jest.fn(),
-            processHubblyWebhook: jest.fn(),
+            processStripeWebhook: jest.fn(),
+            processEpayWebhook: jest.fn(),
         };
         const nowPaymentsService: any = {
             verifyIpnSignature: jest.fn(() => ({ valid: true })),
         };
-        const hubblyService: any = {
+        const stripeService: any = {
             verifyWebhookSignature: jest.fn(() => ({ valid: true })),
         };
         const debitoPayService: any = {
             verifyWebhookSignature: jest.fn(() => ({ valid: true })),
+        };
+        const ePayService: any = {
+            verifySignature: jest.fn(() => ({ valid: true })),
         };
 
         const controller = new WebhookController(
@@ -37,8 +41,9 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
             configService,
             redisSecurity,
             nowPaymentsService,
-            hubblyService,
+            stripeService,
             debitoPayService,
+            ePayService,
         );
 
         return {
@@ -74,7 +79,7 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
         expect(subscriptionService.processPaymentWebhook).toHaveBeenCalledTimes(2);
     });
 
-    it('WebhookController also releases NowPayments & Hubbly dedup keys on handler failure', async () => {
+    it('WebhookController also releases NowPayments, Stripe & ePay dedup keys on handler failure', async () => {
         const { controller, subscriptionService } = createWebhookControllerHarness();
 
         subscriptionService.processNowPaymentsWebhook
@@ -89,19 +94,38 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
             duplicate: true,
         });
 
-        subscriptionService.processHubblyWebhook
-            .mockRejectedValueOnce(new Error('Hubbly temporary 502'))
+        subscriptionService.processStripeWebhook
+            .mockRejectedValueOnce(new Error('Stripe temporary 502'))
             .mockResolvedValueOnce(undefined);
 
-        const hubBody = { data: { externalId: 'TOREX-PIX-99', status: 'paid' } };
+        const stripeBody = {
+            id: 'evt_pix_99',
+            type: 'payment_intent.succeeded',
+            data: { object: { id: 'pi_pix_99', object: 'payment_intent', metadata: { reference: 'TOREX-PIX-99' } } },
+        };
         await expect(
-            controller.handleHubblyWebhook({ rawBody: JSON.stringify(hubBody) } as any, hubBody, {}),
+            controller.handleStripeWebhook({ rawBody: JSON.stringify(stripeBody) } as any, stripeBody, 't=1,v1=sig'),
         ).rejects.toThrow('502');
         await expect(
-            controller.handleHubblyWebhook({ rawBody: JSON.stringify(hubBody) } as any, hubBody, {}),
+            controller.handleStripeWebhook({ rawBody: JSON.stringify(stripeBody) } as any, stripeBody, 't=1,v1=sig'),
         ).resolves.toEqual({ success: true });
         await expect(
-            controller.handleHubblyWebhook({ rawBody: JSON.stringify(hubBody) } as any, hubBody, {}),
+            controller.handleStripeWebhook({ rawBody: JSON.stringify(stripeBody) } as any, stripeBody, 't=1,v1=sig'),
+        ).resolves.toEqual({ success: true, duplicate: true });
+
+        subscriptionService.processEpayWebhook
+            .mockRejectedValueOnce(new Error('ePay temporary 502'))
+            .mockResolvedValueOnce(undefined);
+
+        const epayBody = { event: 'payment.paid', data: { external_reference: 'TOREX-EPAY-99', status: 'paid' } };
+        await expect(
+            controller.handleEpayWebhook({ rawBody: JSON.stringify(epayBody) } as any, epayBody, {}),
+        ).rejects.toThrow('502');
+        await expect(
+            controller.handleEpayWebhook({ rawBody: JSON.stringify(epayBody) } as any, epayBody, {}),
+        ).resolves.toEqual({ success: true });
+        await expect(
+            controller.handleEpayWebhook({ rawBody: JSON.stringify(epayBody) } as any, epayBody, {}),
         ).resolves.toEqual({ success: true, duplicate: true });
     });
 
@@ -110,7 +134,7 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
         cryptoSessions?: any[];
         pixSessions?: any[];
         nowPaymentsRemote?: jest.Mock;
-        hubblyRemote?: jest.Mock;
+        stripeRemote?: jest.Mock;
     } = {}) {
         const subs = opts.subs || [];
         const cryptoSessions = opts.cryptoSessions || [];
@@ -177,11 +201,16 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
             isFailedOrExpiredStatus: jest.fn((st: string) => ['failed', 'expired', 'refunded'].includes(st)),
         };
 
-        const hubblyService: any = {
+        const stripeService: any = {
             isConfigured: jest.fn(() => true),
-            getTransactionByExternalId: opts.hubblyRemote || jest.fn(async () => null),
-            isPaidStatus: jest.fn((st: string) => ['paid', 'completed', 'approved'].includes(st)),
-            isFailedOrExpiredStatus: jest.fn((st: string) => ['failed', 'expired', 'cancelled'].includes(st)),
+            retrievePaymentIntent: opts.stripeRemote || jest.fn(async () => ({ success: false, status: 'PENDING' })),
+            retrieveCheckoutSession: jest.fn(async () => ({ success: false, status: 'PENDING' })),
+        };
+        const ePayService: any = {
+            isConfigured: jest.fn(() => true),
+            isPaymentApproved: jest.fn((p: any) => p?.event === 'payment.paid' || p?.data?.status === 'paid'),
+            isPaymentFailed: jest.fn((p: any) => p?.event === 'payment.failed' || p?.data?.status === 'failed'),
+            isRefundApproved: jest.fn((p: any) => p?.event === 'refund.approved'),
         };
 
         const notificationsService: any = { create: jest.fn(async () => undefined) };
@@ -216,7 +245,11 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
             cryptoSessionRepo,
             nowPaymentsService,
             pixSessionRepo,
-            hubblyService,
+            stripeService,
+            undefined,
+            undefined,
+            undefined,
+            ePayService,
         );
 
         return { service, subs, notificationsService, emailProducer };
@@ -302,7 +335,7 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
             id: 'px-1',
             subscriptionId: 'sub-pix-1',
             paymentReference: 'TOREX-PIX-1',
-            providerTransactionId: 'hub-1',
+            providerTransactionId: 'pi_pix_1',
             providerStatus: 'paid',
             amountBrl: '100',
         };
@@ -336,7 +369,7 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
             id: 'px-zero',
             subscriptionId: 'sub-pix-zero',
             paymentReference: 'TOREX-PIX-ZERO',
-            providerTransactionId: 'hub-zero',
+            providerTransactionId: 'pi_pix_zero',
             providerStatus: 'pending',
             amountBrl: '100',
         };
@@ -353,11 +386,27 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
                 actually_paid: 0,
             };
         });
-        const hubblyRemote = jest.fn(async (ref: string) => {
-            if (ref === 'TOREX-PIX-1') {
-                return { externalId: 'TOREX-PIX-1', status: 'refunded' };
+        const stripeRemote = jest.fn(async (piId: string) => {
+            if (piId === 'pi_pix_1') {
+                return {
+                    success: true,
+                    status: 'APPROVED',
+                    stripeStatus: 'succeeded',
+                    amount: 100,
+                    paymentIntentId: 'pi_pix_1',
+                    reference: 'TOREX-PIX-1',
+                    data: { charges: { data: [{ refunded: true }] } },
+                };
             }
-            return { externalId: 'TOREX-PIX-ZERO', status: 'paid', amount: 0 };
+            return {
+                success: true,
+                status: 'APPROVED',
+                stripeStatus: 'succeeded',
+                amount: 0,
+                paymentIntentId: 'pi_pix_zero',
+                reference: 'TOREX-PIX-ZERO',
+                data: {},
+            };
         });
 
         const h = createSubscriptionHarness({
@@ -365,7 +414,7 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
             cryptoSessions: [cryptoSess, pendingCryptoSess],
             pixSessions: [pixSess, pendingPixSess],
             nowPaymentsRemote,
-            hubblyRemote,
+            stripeRemote,
         });
 
         await h.service.processNowPaymentsWebhook({
@@ -375,8 +424,9 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
         });
         expect(cryptoSub.status).toBe(SubscriptionStatus.CANCELLED);
 
-        await h.service.processHubblyWebhook({
-            data: { externalId: 'TOREX-PIX-1', status: 'refunded' },
+        await h.service.processStripeWebhook({
+            type: 'charge.refunded',
+            data: { object: { id: 'pi_pix_1', object: 'payment_intent', metadata: { reference: 'TOREX-PIX-1' } } },
         });
         expect(pixSub.status).toBe(SubscriptionStatus.CANCELLED);
 
@@ -388,9 +438,37 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
         });
         expect(pendingCryptoSub.status).toBe(SubscriptionStatus.APPROVAL_PENDING);
 
-        await h.service.processHubblyWebhook({
-            data: { externalId: 'TOREX-PIX-ZERO', status: 'paid' },
+        await h.service.processStripeWebhook({
+            type: 'payment_intent.succeeded',
+            data: { object: { id: 'pi_pix_zero', object: 'payment_intent', metadata: { reference: 'TOREX-PIX-ZERO' } } },
         });
         expect(pendingPixSub.status).toBe(SubscriptionStatus.APPROVAL_PENDING);
+    });
+
+    it('processes ePay paid and refund webhooks idempotently', async () => {
+        const sub: any = {
+            id: 'sub-epay-1',
+            userId: 'user-mz-1',
+            planConfig: { id: 'plan-pro', tier: 'PRO', monthlyPrice: 19.99 },
+            paymentReference: 'TOREX-EPAY-1',
+            externalTransactionId: 'EPAY-TX-1',
+            paymentMethod: 'mpesa',
+            paymentGateway: 'epay',
+            status: SubscriptionStatus.APPROVAL_PENDING,
+            cycle: SubscriptionCycle.MONTHLY,
+        };
+        const h = createSubscriptionHarness({ subs: [sub] });
+
+        await h.service.processEpayWebhook({
+            event: 'payment.paid',
+            data: { external_reference: 'TOREX-EPAY-1', payment_id: 'EPAY-TX-1', status: 'paid' },
+        });
+        expect(sub.status).toBe(SubscriptionStatus.ACTIVE);
+
+        await h.service.processEpayWebhook({
+            event: 'refund.approved',
+            data: { external_reference: 'TOREX-EPAY-1', payment_id: 'EPAY-TX-1', status: 'refunded' },
+        });
+        expect(sub.status).toBe(SubscriptionStatus.CANCELLED);
     });
 });

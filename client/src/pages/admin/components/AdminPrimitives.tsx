@@ -21,28 +21,28 @@ export const AdminPageHeader = ({
 }: AdminPageHeaderProps) => (
     <div
         className={cn(
-            'flex flex-col gap-4 border-b border-line pb-5 lg:flex-row lg:items-center lg:justify-between',
+            'flex flex-col gap-3.5 border-b border-line/80 pb-5 lg:flex-row lg:items-center lg:justify-between',
             className,
         )}
     >
         <div className="space-y-1.5 min-w-0">
             {badge && (
-                <div className="inline-flex items-center gap-1.5 rounded-full border border-accent/25 bg-accent/10 px-2.5 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-accent-fg">
+                <div className="inline-flex items-center gap-1.5 rounded-full border border-accent/25 bg-accent/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent-fg">
                     {badge}
                 </div>
             )}
             <div className="flex items-center gap-3">
                 {icon && (
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line-strong bg-surface-2 text-accent-fg">
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line bg-surface text-accent-fg shadow-xs">
                         {icon}
                     </div>
                 )}
                 <div className="min-w-0">
-                    <h1 className="text-xl sm:text-2xl font-bold tracking-tight text-fg truncate">
+                    <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-fg truncate">
                         {title}
                     </h1>
                     {subtitle && (
-                        <p className="text-sm text-fg-muted mt-0.5 max-w-2xl">
+                        <p className="text-xs sm:text-sm text-fg-muted mt-0.5 max-w-2xl leading-relaxed">
                             {subtitle}
                         </p>
                     )}
@@ -50,7 +50,7 @@ export const AdminPageHeader = ({
             </div>
         </div>
         {actions && (
-            <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
                 {actions}
             </div>
         )}
@@ -92,19 +92,19 @@ export const AdminStatCard = ({
             type={onClick ? 'button' : undefined}
             onClick={onClick}
             className={cn(
-                'rounded-xl border border-line bg-surface p-4 sm:p-5 text-left transition-all',
-                onClick && 'cursor-pointer hover:border-line-strong hover:bg-surface-2/60 active:scale-[0.99]',
+                'rounded-2xl border border-line/90 bg-surface p-4 sm:p-5 text-left transition-all',
+                onClick && 'cursor-pointer hover:border-line-strong hover:bg-surface-2/50 active:scale-[0.99]',
                 className,
             )}
         >
-            <div className="flex items-start justify-between gap-3">
-                <span className="text-xs font-semibold uppercase tracking-wider text-fg-muted">
+            <div className="flex items-center justify-between gap-2.5">
+                <span className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted truncate">
                     {label}
                 </span>
                 {icon && (
                     <span
                         className={cn(
-                            'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border',
+                            'flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border',
                             statToneClasses[tone],
                         )}
                     >
@@ -112,11 +112,11 @@ export const AdminStatCard = ({
                     </span>
                 )}
             </div>
-            <div className="mt-2 text-2xl font-bold tracking-tight text-fg tabular-nums">
+            <div className="mt-2.5 text-2xl sm:text-[26px] font-bold tracking-tight text-fg tabular-nums leading-tight">
                 {value}
             </div>
             {hint && (
-                <div className="mt-1.5 text-xs text-fg-subtle flex items-center gap-1.5">
+                <div className="mt-1.5 text-xs text-fg-subtle flex items-center gap-1.5 leading-snug">
                     {hint}
                 </div>
             )}
@@ -145,15 +145,19 @@ export const AdminSectionCard = ({
 }: AdminSectionCardProps) => (
     <section
         className={cn(
-            'rounded-xl border border-line bg-surface overflow-hidden',
+            'rounded-2xl border border-line/90 bg-surface overflow-hidden',
             className,
         )}
     >
-        <div className="flex flex-col gap-3 border-b border-line px-5 py-4 sm:flex-row sm:items-center sm:justify-between bg-surface-2/40">
-            <div className="flex items-start gap-2.5 min-w-0">
-                {icon && <span className="mt-0.5 text-accent-fg shrink-0">{icon}</span>}
+        <div className="flex flex-col gap-3 border-b border-line/70 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+            <div className="flex items-center gap-2.5 min-w-0">
+                {icon && (
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-accent-fg">
+                        {icon}
+                    </span>
+                )}
                 <div className="min-w-0">
-                    <h2 className="text-sm sm:text-base font-bold text-fg truncate">{title}</h2>
+                    <h2 className="text-sm sm:text-base font-semibold text-fg truncate">{title}</h2>
                     {subtitle && <p className="text-xs text-fg-muted mt-0.5">{subtitle}</p>}
                 </div>
             </div>
@@ -162,6 +166,64 @@ export const AdminSectionCard = ({
         <div className={noPadding ? '' : 'p-5'}>{children}</div>
     </section>
 );
+
+export interface AdminTabOption<T extends string> {
+    id: T;
+    label: string;
+    icon?: React.ReactNode;
+    badge?: string | number;
+}
+
+export function AdminTabBar<T extends string>({
+    tabs,
+    activeTab,
+    onChange,
+    className,
+}: {
+    tabs: AdminTabOption<T>[];
+    activeTab: T;
+    onChange: (id: T) => void;
+    className?: string;
+}) {
+    return (
+        <div
+            className={cn(
+                'inline-flex flex-wrap items-center gap-1 rounded-xl border border-line bg-surface p-1',
+                className,
+            )}
+        >
+            {tabs.map((tab) => {
+                const active = activeTab === tab.id;
+                return (
+                    <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => onChange(tab.id)}
+                        className={cn(
+                            'inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-all cursor-pointer',
+                            active
+                                ? 'bg-accent text-accent-on shadow-xs'
+                                : 'text-fg-muted hover:text-fg hover:bg-surface-2',
+                        )}
+                    >
+                        {tab.icon}
+                        <span>{tab.label}</span>
+                        {tab.badge !== undefined && (
+                            <span
+                                className={cn(
+                                    'rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums',
+                                    active ? 'bg-black/20 text-accent-on' : 'bg-surface-2 text-fg-muted',
+                                )}
+                            >
+                                {tab.badge}
+                            </span>
+                        )}
+                    </button>
+                );
+            })}
+        </div>
+    );
+}
 
 type BadgeTone = 'neutral' | 'success' | 'warning' | 'danger' | 'info' | 'accent';
 

@@ -12,6 +12,7 @@ import {
 } from './components/AdminPrimitives';
 import api from '../../api';
 import { calculatePlanCyclePricing } from '../../lib/pricingPlans';
+import { ExchangeRatesPanel } from './plans/ExchangeRatesPanel';
 
 const EMPTY_PLAN_FORM = {
     tier: '',
@@ -251,8 +252,8 @@ export const AdminPlans = () => {
         <div className="space-y-6 animate-in fade-in duration-300">
             <AdminPageHeader
                 badge="Clientes & Receita"
-                title="Planos & Campanha de Trial"
-                subtitle="Configure tiers de assinatura, limites diários de IA, descontos anuais e onboarding gratuito."
+                title="Planos, Preços & Câmbio USD"
+                subtitle="Configure cotações por moeda (MZN, BRL, ZAR, EUR), matriz de preços em USD, limites de IA e trials."
                 icon={<CreditCard className="h-5 w-5" />}
                 actions={
                     <Button
@@ -307,6 +308,9 @@ export const AdminPlans = () => {
                     icon={<TrendingUp className="h-4 w-4" />}
                 />
             </div>
+
+            {/* CENTRAL DE COTAÇÕES & MATRIZ MULTI-MOEDA */}
+            <ExchangeRatesPanel onRatesUpdated={fetchPlans} />
 
             {/* CARD INSTITUCIONAL: ESTRUTURA DE TRIAL POR TIER */}
             <div className="bg-surface border border-line rounded-2xl p-6 sm:p-7 relative overflow-hidden">

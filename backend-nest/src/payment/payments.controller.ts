@@ -46,6 +46,16 @@ export class PaymentsController {
                 method = 'PIX';
             } else if (sub.paymentMethod === 'payfast') {
                 method = 'PayFast';
+            } else if (sub.paymentMethod === 'mb_way') {
+                method = 'MB WAY';
+            } else if (sub.paymentMethod === 'satispay') {
+                method = 'Satispay';
+            } else if (sub.paymentMethod === 'bancontact') {
+                method = 'Bancontact';
+            } else if (sub.paymentMethod === 'eps') {
+                method = 'EPS';
+            } else if (sub.paymentMethod === 'amazon_pay') {
+                method = 'Amazon Pay';
             } else if (sub.paymentMethod === 'referral_credits') {
                 method = 'Créditos de Afiliado';
             } else if (sub.paymentMethod === 'TRIAL') {
@@ -57,8 +67,11 @@ export class PaymentsController {
                 dataHora: sub.createdAt,
                 status: status,
                 produto: `Assinatura Plano ${sub.planConfig?.tier || 'FREE'} (${cycleLabel})`,
-                amount: Number(amount.toFixed(2)),
+                amount: Number((sub.amountUsd ?? amount).toFixed(2)),
                 method: method,
+                gateway: sub.paymentGateway || null,
+                chargedAmount: sub.chargedAmount != null ? Number(sub.chargedAmount) : null,
+                chargedCurrency: sub.chargedCurrency || null,
                 expiresAt: sub.currentPeriodEnd,
                 cycle: sub.cycle,
                 planTier: sub.planConfig?.tier

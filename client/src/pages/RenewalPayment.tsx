@@ -21,7 +21,16 @@ import {
     CryptoMethodIcon,
     CryptoPaymentView,
     DEFAULT_CRYPTO_CURRENCIES,
+    DEFAULT_EPS_BANKS,
     EmolaIcon,
+    EpsBankOption,
+    EpsIcon,
+    AmazonPayIcon,
+    BancontactIcon,
+    MbWayIcon,
+    MbWayPaymentForm,
+    SatispayIcon,
+    StripeRedirectMethodView,
     getPaymentMethodGridClass,
     MobileMoneyForm,
     MpesaIcon,
@@ -73,6 +82,9 @@ export const RenewalPayment = () => {
 
     const [phoneNumber, setPhoneNumber] = useState('');
     const [cardPhoneNumber, setCardPhoneNumber] = useState('');
+    const [epsBanks, setEpsBanks] = useState<EpsBankOption[]>(DEFAULT_EPS_BANKS);
+    const [selectedEpsBank, setSelectedEpsBank] = useState('');
+    const [stripeEurRate, setStripeEurRate] = useState<number | null>(null);
     const [pixDocument, setPixDocument] = useState('');
     const [selectedCrypto, setSelectedCrypto] = useState('USDT.TRC20');
     const [cryptoCurrencies, setCryptoCurrencies] =
@@ -122,8 +134,9 @@ export const RenewalPayment = () => {
         Promise.allSettled([
             api.get(`/payment/renewal/${encodeURIComponent(token)}`),
             api.get('/payment/crypto-currencies'),
+            api.get('/payment/stripe-config'),
         ])
-            .then(([invRes, coinsRes]) => {
+            .then(([invRes, coinsRes, stripeRes]) => {
                 if (!mounted) return;
                 if (invRes.status === 'fulfilled' && invRes.value.data) {
                     const data = invRes.value.data as RenewalInvoiceData;
@@ -161,6 +174,20 @@ export const RenewalPayment = () => {
                     coinsRes.value.data.currencies.length > 0
                 ) {
                     setCryptoCurrencies(coinsRes.value.data.currencies);
+                }
+                if (stripeRes.status === 'fulfilled' && stripeRes.value?.data) {
+                    if (
+                        Array.isArray(stripeRes.value.data.epsBanks) &&
+                        stripeRes.value.data.epsBanks.length > 0
+                    ) {
+                        setEpsBanks(stripeRes.value.data.epsBanks);
+                    }
+                    if (
+                        typeof stripeRes.value.data.eurRate === 'number' &&
+                        stripeRes.value.data.eurRate > 0
+                    ) {
+                        setStripeEurRate(stripeRes.value.data.eurRate);
+                    }
                 }
             })
             .finally(() => {
@@ -342,7 +369,12 @@ export const RenewalPayment = () => {
                 paymentMethod: method,
                 returnUrl: `${window.location.origin}${localizeBrowserPath(`/subscription/payment/${encodeURIComponent(token)}`)}`,
             };
-            if (method === 'mpesa' || method === 'emola') payload.phoneNumber = phoneNumber;
+            if (method === 'mpesa' || method === 'emola' || method === 'mb_way') {
+                payload.phoneNumber = phoneNumber;
+            }
+            if (method === 'eps' && selectedEpsBank) {
+                payload.epsBank = selectedEpsBank;
+            }
             if (method === 'card' && (cardPhoneNumber || phoneNumber)) {
                 payload.phoneNumber = cardPhoneNumber || phoneNumber;
             }
@@ -376,13 +408,17 @@ export const RenewalPayment = () => {
                 setPendingMethod('pix');
                 return;
             }
-            if (method === 'mpesa' || method === 'emola') {
+            if (method === 'mpesa' || method === 'emola' || method === 'mb_way') {
                 setPendingRef(res.data?.reference || null);
                 setPendingMethod(method);
                 setMobileMessage(
-                    isEn
-                        ? 'Payment request sent to your phone. Enter your PIN to confirm.'
-                        : 'Pedido enviado para o seu telemóvel. Introduza o PIN para confirmar.',
+                    method === 'mb_way'
+                        ? isEn
+                            ? 'MB WAY notification sent. Approve it in your MB WAY app to finish.'
+                            : 'Notificação MB WAY enviada. Aprove na app MB WAY para concluir.'
+                        : isEn
+                          ? 'Payment request sent to your phone. Enter your PIN to confirm.'
+                          : 'Pedido enviado para o seu telemóvel. Introduza o PIN para confirmar.',
                 );
             }
         } catch (err: any) {
@@ -537,11 +573,21 @@ export const RenewalPayment = () => {
                                             ? 'PIX'
                                             : m === 'payfast'
                                               ? 'PayFast'
-                                              : m === 'crypto'
-                                                ? isEn
-                                                    ? 'Cryptocurrency'
-                                                    : 'Criptomoeda'
-                                                : 'Visa / Mastercard'
+                                              : m === 'mb_way'
+                                                ? 'MB WAY'
+                                                : m === 'satispay'
+                                                  ? 'Satispay'
+                                                  : m === 'bancontact'
+                                                    ? 'Bancontact'
+                                                    : m === 'eps'
+                                                      ? 'EPS'
+                                                      : m === 'amazon_pay'
+                                                        ? 'Amazon Pay'
+                                                        : m === 'crypto'
+                                                          ? isEn
+                                                              ? 'Cryptocurrency'
+                                                              : 'Criptomoeda'
+                                                          : 'Visa / Mastercard'
                                 }
                                 mobileLabel={
                                     m === 'card'
@@ -552,7 +598,9 @@ export const RenewalPayment = () => {
                                           ? isEn
                                               ? 'Crypto'
                                               : 'Cripto'
-                                          : undefined
+                                          : m === 'amazon_pay'
+                                            ? 'Amazon'
+                                            : undefined
                                 }
                                 icon={
                                     m === 'mpesa'
@@ -563,9 +611,19 @@ export const RenewalPayment = () => {
                                             ? PixIcon
                                             : m === 'payfast'
                                               ? PayFastIcon
-                                              : m === 'crypto'
-                                                ? CryptoMethodIcon
-                                                : CardBrandsIcon
+                                              : m === 'mb_way'
+                                                ? MbWayIcon
+                                                : m === 'satispay'
+                                                  ? SatispayIcon
+                                                  : m === 'bancontact'
+                                                    ? BancontactIcon
+                                                    : m === 'eps'
+                                                      ? EpsIcon
+                                                      : m === 'amazon_pay'
+                                                        ? AmazonPayIcon
+                                                        : m === 'crypto'
+                                                          ? CryptoMethodIcon
+                                                          : CardBrandsIcon
                                 }
                                 active={paymentMethod === m}
                                 onClick={() => {
@@ -614,6 +672,37 @@ export const RenewalPayment = () => {
                                 selectedIso2={countryCode}
                                 onCountryChange={handlePhoneCountrySync}
                                 onSubmit={() => void submitRenewal('payfast')}
+                                processing={processing}
+                                payableTotalUSD={invoice.amountUsd}
+                                errorMessage={payError}
+                                isEn={isEn}
+                            />
+                        )}
+                        {paymentMethod === 'mb_way' && (
+                            <MbWayPaymentForm
+                                phoneNumber={phoneNumber}
+                                setPhoneNumber={setPhoneNumber}
+                                selectedIso2={countryCode}
+                                onCountryChange={handlePhoneCountrySync}
+                                onSubmit={() => void submitRenewal('mb_way')}
+                                processing={processing}
+                                payableTotalUSD={invoice.amountUsd}
+                                eurRate={stripeEurRate}
+                                errorMessage={payError}
+                                isEn={isEn}
+                            />
+                        )}
+                        {(paymentMethod === 'satispay' ||
+                            paymentMethod === 'bancontact' ||
+                            paymentMethod === 'eps' ||
+                            paymentMethod === 'amazon_pay') && (
+                            <StripeRedirectMethodView
+                                method={paymentMethod}
+                                epsBank={selectedEpsBank}
+                                setEpsBank={setSelectedEpsBank}
+                                epsBanks={epsBanks}
+                                eurRate={stripeEurRate}
+                                onSubmit={() => void submitRenewal(paymentMethod)}
                                 processing={processing}
                                 payableTotalUSD={invoice.amountUsd}
                                 errorMessage={payError}
