@@ -13,7 +13,15 @@ export default defineConfig({
         skipWaiting: true,
         clientsClaim: true,
         importScripts: ['/push-sw.js'],
-        globPatterns: ['index.html', 'manifest.webmanifest', 'favicon.ico', 'pwa-192x192.png'],
+        globPatterns: [
+          'index.html',
+          'manifest.webmanifest',
+          'pwa-192x192.png',
+          'pwa-512x512.png',
+          'assets/index-*.css',
+          'assets/index-*.js',
+          'assets/vendor-react-*.js',
+        ],
         navigateFallback: '/index.html',
         navigateFallbackDenylist: [
           /^\/api\//,
@@ -40,16 +48,16 @@ export default defineConfig({
             handler: 'NetworkOnly',
           },
           {
-            // Cache visited static JS/CSS/media assets on-demand instead of eagerly precaching 200+ chunks on public `/`
+            // Cache visited static JS/CSS/media assets with CacheFirst (content-hashed Vite assets are immutable)
             urlPattern: ({ url }: { url: URL }) =>
               typeof self !== 'undefined' &&
               url.origin === self.location.origin &&
               url.pathname.startsWith('/assets/'),
-            handler: 'StaleWhileRevalidate',
+            handler: 'CacheFirst',
             options: {
-              cacheName: 'torex-assets-on-demand-v1',
+              cacheName: 'torex-assets-v2',
               expiration: {
-                maxEntries: 90,
+                maxEntries: 260,
                 maxAgeSeconds: 30 * 24 * 60 * 60,
               },
               cacheableResponse: {
@@ -73,8 +81,9 @@ export default defineConfig({
           },
         ],
       },
-      includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'masked-icon.svg', 'push-sw.js', 'robots.txt', 'sitemap.xml'],
+      includeAssets: ['apple-touch-icon.png', 'push-sw.js', 'robots.txt', 'sitemap.xml'],
       manifest: {
+        id: '/dashboard',
         name: 'TOREX JOURNAL',
         short_name: 'TOREX JOURNAL',
         description: 'Diário e Analytics para Traders Profissionais',
@@ -82,7 +91,8 @@ export default defineConfig({
         background_color: '#0f172a',
         display: 'standalone',
         orientation: 'portrait',
-        start_url: '/',
+        scope: '/',
+        start_url: '/dashboard',
         icons: [
           {
             src: 'pwa-192x192.png',

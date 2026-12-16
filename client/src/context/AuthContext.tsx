@@ -82,6 +82,7 @@ export interface AuthUser {
 interface AuthContextType {
     token: string | null;
     isAuthenticated: boolean;
+    isOfflineCachedSession: boolean;
     isLoading: boolean;
     isRestoringSession: boolean;
     login: (token: string, email?: string) => void;
@@ -93,6 +94,10 @@ interface AuthContextType {
 }
 
 const USER_CACHE_KEY = 'torex_user_cache';
+
+function isDeviceOffline(): boolean {
+    return typeof navigator !== 'undefined' && navigator.onLine === false;
+}
 
 function readCachedUser(): AuthUser | null {
     try {
@@ -132,15 +137,32 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 export const AuthProvider = ({ children }: { children: ReactNode }) => {
     const [token, setTokenObj] = useState<string | null>(() => localStorage.getItem('token'));
     const [userEmail, setUserEmail] = useState<string | null>(() => localStorage.getItem('userEmail'));
-    const [user, setUser] = useState<AuthUser | null>(() => (localStorage.getItem('token') ? readCachedUser() : null));
+    const [isOfflineCachedSession, setIsOfflineCachedSession] = useState<boolean>(() => {
+        if (typeof localStorage === 'undefined') return false;
+        const hasToken = Boolean(localStorage.getItem('token'));
+        if (hasToken) return false;
+        return isDeviceOffline() && isKnownSessionFlagSet() && readCachedUser() !== null;
+    });
+    const [user, setUser] = useState<AuthUser | null>(() => {
+        const hasToken = Boolean(localStorage.getItem('token'));
+        if (hasToken) return readCachedUser();
+        if (isDeviceOffline() && isKnownSessionFlagSet()) {
+            return readCachedUser();
+        }
+        return null;
+    });
     const [isLoading, setIsLoading] = useState<boolean>(() => {
         const hasToken = Boolean(localStorage.getItem('token'));
         if (!hasToken) return false;
+        if (isDeviceOffline()) return false;
         return readCachedUser() === null;
     });
     const [isRestoringSession, setIsRestoringSession] = useState<boolean>(() => {
         const hasToken = Boolean(localStorage.getItem('token'));
         if (hasToken) return false;
+        if (isDeviceOffline() && isKnownSessionFlagSet() && readCachedUser() !== null) {
+            return false;
+        }
         return isStandalonePwaClient() || isKnownSessionFlagSet();
     });
 
@@ -151,7 +173,16 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         const currentToken = localStorage.getItem('token');
         if (!currentToken) {
             setIsLoading(false);
-            return null;
+            return readCachedUser();
+        }
+
+        if (isDeviceOffline()) {
+            const cached = readCachedUser();
+            if (cached) {
+                setUser((prev) => prev || cached);
+            }
+            setIsLoading(false);
+            return cached;
         }
 
         if (inFlightProfileRef.current) {
@@ -167,6 +198,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 if (res.data) {
                     const data: AuthUser = res.data;
                     setUser(data);
+                    setIsOfflineCachedSession(false);
                     writeCachedUser(data);
                     if (data.email) {
                         localStorage.setItem('userEmail', data.email);
@@ -202,7 +234,17 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     useEffect(() => {
         if (!token) {
-            if (!isStandalonePwaClient() && !isKnownSessionFlagSet()) {
+            if (isDeviceOffline() && isKnownSessionFlagSet()) {
+                const cached = readCachedUser();
+                if (cached) {
+                    setUser((prev) => prev || cached);
+                    setIsOfflineCachedSession(true);
+                    setIsLoading(false);
+                    setIsRestoringSession(false);
+                    return;
+                }
+            }
+            if (isDeviceOffline() || (!isStandalonePwaClient() && !isKnownSessionFlagSet())) {
                 setIsLoading(false);
                 setIsRestoringSession(false);
                 return;
@@ -212,8 +254,9 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
             void trySilentSessionRefresh().then((nextToken) => {
                 if (!active) return;
                 if (nextToken) {
+                    setIsOfflineCachedSession(false);
                     setTokenObj(nextToken);
-                } else {
+                } else if (!isDeviceOffline()) {
                     setKnownSessionFlag(false);
                 }
                 setIsRestoringSession(false);
@@ -222,6 +265,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 active = false;
             };
         }
+        setIsOfflineCachedSession(false);
         setIsRestoringSession(false);
         let cancelled = false;
         if (!user) {
@@ -236,6 +280,12 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 }
                 setIsLoading(false);
             });
+        }
+        if (isDeviceOffline()) {
+            setIsLoading(false);
+            return () => {
+                cancelled = true;
+            };
         }
         if (isJwtExpiringSoon(token)) {
             void trySilentSessionRefresh().then((nextToken) => {
@@ -254,14 +304,46 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         };
     }, [token, fetchProfile]);
 
+    useEffect(() => {
+        const handleBackOnline = () => {
+            const currentToken = localStorage.getItem('token');
+            if (currentToken) {
+                if (isJwtExpiringSoon(currentToken)) {
+                    void trySilentSessionRefresh().then((nextToken) => {
+                        if (nextToken && nextToken !== currentToken) {
+                            setTokenObj(nextToken);
+                        } else {
+                            void fetchProfile();
+                        }
+                    });
+                } else {
+                    void fetchProfile();
+                }
+                return;
+            }
+            if (isKnownSessionFlagSet()) {
+                void trySilentSessionRefresh().then((nextToken) => {
+                    if (nextToken) {
+                        setIsOfflineCachedSession(false);
+                        setTokenObj(nextToken);
+                    }
+                });
+            }
+        };
+        window.addEventListener('online', handleBackOnline);
+        return () => window.removeEventListener('online', handleBackOnline);
+    }, [fetchProfile]);
+
     const performLocalLogoutCleanup = useCallback(() => {
         cancelPendingQueryPersistTimers();
         setKnownSessionFlag(false);
+        setIsOfflineCachedSession(false);
         localStorage.removeItem('token');
         localStorage.removeItem('userEmail');
         localStorage.removeItem('torex_selected_account_id');
         localStorage.removeItem('torex_last_user_scope');
         localStorage.removeItem('torex_accounts_cache');
+        localStorage.removeItem('torex_sub_status_cache_v1');
         writeCachedUser(null);
         queryClient.clear();
         useBacktestWorkspaceStore.getState().resetWorkspaceStore();
@@ -388,6 +470,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
         clearPendingVerification();
         setKnownSessionFlag(true);
+        setIsOfflineCachedSession(false);
         localStorage.setItem('token', newToken);
         if (email) {
             const maskedEmail = maskEmailClient(email);
@@ -417,7 +500,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         <AuthContext.Provider
             value={{
                 token,
-                isAuthenticated: !!token,
+                isAuthenticated: Boolean(token) || Boolean(isOfflineCachedSession && user),
+                isOfflineCachedSession: Boolean(isOfflineCachedSession && user),
                 login,
                 logout,
                 refreshProfile: fetchProfile,

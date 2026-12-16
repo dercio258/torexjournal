@@ -25,6 +25,20 @@ import {
     useOfflineSyncStore,
 } from '../store/useOfflineSyncStore';
 import { sanitizeClientErrorMessage } from '../lib/authErrors';
+import {
+    canUseGeneralOfflineMode,
+    canUseReplayOfflineMode,
+    getStoredUserPlanTier,
+} from '../lib/planGate';
+
+function isReplayQueryKey(queryKey: any[]): boolean {
+    const first = String(queryKey?.[0] || '').toLowerCase();
+    return (
+        first.includes('backtest') ||
+        first.includes('replay') ||
+        first.includes('tradingview')
+    );
+}
 
 const MAX_PERSISTED_QUERY_AGE_MS = 7 * 24 * 60 * 60_000;
 const SKIP_QUERY_PERSIST_PREFIXES = new Set(['health', 'admin', 'ai-job']);
@@ -498,11 +512,18 @@ async function hydrateQueriesFromIDB(queryClient: QueryClient): Promise<void> {
     const userScope = getCurrentUserScope();
     if (!userScope || userScope === 'anon') return;
 
+    const currentTier = getStoredUserPlanTier();
+    if (!canUseGeneralOfflineMode(currentTier)) {
+        return;
+    }
+    const allowReplayCache = canUseReplayOfflineMode(currentTier);
+
     const records = await loadPersistedQueries(userScope);
     const cutoff = Date.now() - MAX_PERSISTED_QUERY_AGE_MS;
 
     for (const rec of records) {
         if (!Array.isArray(rec.queryKey) || rec.data === undefined) continue;
+        if (!allowReplayCache && isReplayQueryKey(rec.queryKey)) continue;
         if ((rec.dataUpdatedAt || 0) < cutoff) continue;
         if (queryClient.getQueryData(rec.queryKey) === undefined) {
             queryClient.setQueryData(rec.queryKey, rec.data, {
@@ -547,6 +568,10 @@ export function initOfflineSyncEngine(queryClient: QueryClient): void {
         const keyArr = query.queryKey as any[];
         if (!Array.isArray(keyArr) || keyArr.length === 0) return;
         if (SKIP_QUERY_PERSIST_PREFIXES.has(String(keyArr[0]))) return;
+
+        const currentTier = getStoredUserPlanTier();
+        if (!canUseGeneralOfflineMode(currentTier)) return;
+        if (isReplayQueryKey(keyArr) && !canUseReplayOfflineMode(currentTier)) return;
 
         let serializedKey = '';
         try {

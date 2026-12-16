@@ -71,17 +71,27 @@ export class AppErrorBoundary extends React.Component<
         }
 
         const isEn = getBoundaryLocale() === 'en';
+        const isDeviceOffline =
+            typeof navigator !== 'undefined' && navigator.onLine === false;
         const title = this.state.isChunkError
-            ? isEn
-                ? 'Platform update available'
-                : 'Nova atualização disponível'
+            ? isDeviceOffline
+                ? isEn
+                    ? 'You are currently offline'
+                    : 'Você está sem internet'
+                : isEn
+                  ? 'Platform update available'
+                  : 'Nova atualização disponível'
             : isEn
               ? 'Something unexpected happened'
               : 'Algo inesperado aconteceu';
         const description = this.state.isChunkError
-            ? isEn
-                ? 'A newer version of Torex Journal was published. Reload the page to continue safely.'
-                : 'Uma versão mais recente da plataforma foi publicada. Atualize a página para continuar.'
+            ? isDeviceOffline
+                ? isEn
+                    ? 'This screen has not been cached for offline use yet. Return to Dashboard or reconnect to the internet to load it.'
+                    : 'Esta tela ainda não foi armazenada para uso offline. Volte ao Dashboard ou reconecte-se à internet para carregá-la.'
+                : isEn
+                  ? 'A newer version of Torex Journal was published. Reload the page to continue safely.'
+                  : 'Uma versão mais recente da plataforma foi publicada. Atualize a página para continuar.'
             : isEn
               ? 'This screen ran into a temporary display error. Your session and data remain safe.'
               : 'Esta tela encontrou um erro temporário. Sua sessão e seus dados continuam seguros.';

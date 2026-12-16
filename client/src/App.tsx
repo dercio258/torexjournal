@@ -10,6 +10,8 @@ import { LocaleRouter } from './context/LocaleContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
 import { GuestRoute } from './components/GuestRoute';
 import { AppErrorBoundary } from './components/ui/AppErrorBoundary';
+import { resolveStandaloneHomeAction } from './lib/planGate';
+import { isKnownSessionFlagSet } from './lib/deviceIdentity';
 import {
     AppShellSkeleton,
     StandalonePageSkeleton,
@@ -148,9 +150,52 @@ const PublicInstantFallback = () => (
     <div aria-hidden="true" className="min-h-screen bg-[#02040A]" />
 );
 
+function HomeEntryRoute({ locale }: { locale?: 'pt' | 'en' }) {
+    const navigate = useNavigate();
+    const { isAuthenticated, isRestoringSession, isOfflineCachedSession } = useAuth();
+    const action = resolveStandaloneHomeAction({
+        isStandalone: isStandaloneMode(),
+        isAuthenticated,
+        isRestoringSession,
+        hasCachedOfflineSession: isOfflineCachedSession,
+        hasSeenWelcome: hasSeenStandaloneWelcome(),
+    });
+
+    if (action === 'REDIRECT_DASHBOARD') {
+        return <Navigate to="/dashboard" replace />;
+    }
+    if (action === 'WAIT_RESTORE') {
+        return <AppShellSkeleton />;
+    }
+    if (action === 'SHOW_WELCOME') {
+        return (
+            <Suspense fallback={<PublicInstantFallback />}>
+                <PwaStandaloneWelcome
+                    onContinue={() => {
+                        markStandaloneWelcomeSeen();
+                        navigate('/login', { replace: true });
+                    }}
+                />
+            </Suspense>
+        );
+    }
+    if (action === 'REDIRECT_LOGIN') {
+        return <Navigate to="/login" replace />;
+    }
+
+    if (locale === 'en') {
+        return (
+            <Suspense fallback={<PublicInstantFallback />}>
+                <LandingEn />
+            </Suspense>
+        );
+    }
+    return <Landing locale={locale} />;
+}
+
 function App() {
     useEffect(() => {
-        if (localStorage.getItem('token')) {
+        if (localStorage.getItem('token') || isKnownSessionFlagSet()) {
             void import('./services/syncEngine').then((m) => m.initOfflineSyncEngine(queryClient));
         }
         initPwaManager();
@@ -163,17 +208,10 @@ function App() {
                     <LocaleRouter>
                         <AppErrorBoundary>
                         <Routes>
-                            {/* Fast Public Marketing Entry (PT on / and /pt, dedicated EN on /en via LocaleRouter) */}
-                            <Route path="/" element={<Landing />} />
-                            <Route path="/pt" element={<Landing locale="pt" />} />
-                            <Route
-                                path="/en"
-                                element={
-                                    <Suspense fallback={<PublicInstantFallback />}>
-                                        <LandingEn />
-                                    </Suspense>
-                                }
-                            />
+                            {/* Fast Public Marketing Entry (Standalone PWA redirects straight to /dashboard) */}
+                            <Route path="/" element={<HomeEntryRoute />} />
+                            <Route path="/pt" element={<HomeEntryRoute locale="pt" />} />
+                            <Route path="/en" element={<HomeEntryRoute locale="en" />} />
 
                             {/* Dedicated Bilingual SEO Solution & Contact Pages */}
                             <Route
@@ -608,16 +646,20 @@ function App() {
 function PwaRuntimeBridge() {
     const navigate = useNavigate();
     const { pathname } = useLocation();
-    const { isAuthenticated, isRestoringSession, user } = useAuth();
+    const { isAuthenticated, isRestoringSession, isOfflineCachedSession, user } = useAuth();
     const [showStandaloneWelcome, setShowStandaloneWelcome] = useState<boolean>(
-        () => isStandaloneMode() && !hasSeenStandaloneWelcome() && !localStorage.getItem('token'),
+        () =>
+            isStandaloneMode() &&
+            !hasSeenStandaloneWelcome() &&
+            !localStorage.getItem('token') &&
+            !isKnownSessionFlagSet(),
     );
 
     useEffect(() => {
         if (!isStandaloneMode() || isRestoringSession) return;
         const lower = pathname.toLowerCase();
 
-        if (isAuthenticated && user?.emailVerified !== false) {
+        if ((isAuthenticated || isOfflineCachedSession) && user?.emailVerified !== false) {
             markStandaloneWelcomeSeen();
             setShowStandaloneWelcome(false);
             if (
@@ -632,10 +674,10 @@ function PwaRuntimeBridge() {
             return;
         }
 
-        if (!isAuthenticated && hasSeenStandaloneWelcome() && lower === '/') {
+        if (!isAuthenticated && hasSeenStandaloneWelcome() && (lower === '/' || lower === '/pt' || lower === '/en')) {
             navigate('/login', { replace: true });
         }
-    }, [isAuthenticated, isRestoringSession, user?.emailVerified, pathname, navigate]);
+    }, [isAuthenticated, isRestoringSession, isOfflineCachedSession, user?.emailVerified, pathname, navigate]);
 
     useEffect(() => {
         if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
@@ -650,7 +692,13 @@ function PwaRuntimeBridge() {
     }, [navigate]);
 
     const lower = pathname.toLowerCase();
-    const isExcluded = lower.startsWith('/admin') || lower === '/app-welcome' || lower === '/verify-account';
+    const isExcluded =
+        lower.startsWith('/admin') ||
+        lower === '/app-welcome' ||
+        lower === '/verify-account' ||
+        lower === '/' ||
+        lower === '/pt' ||
+        lower === '/en';
 
     return (
         <>

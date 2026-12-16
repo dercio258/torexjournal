@@ -54,6 +54,7 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
             path: '/socket.io',
             auth: { token },
             transports: ['websocket', 'polling'],
+            autoConnect: typeof navigator === 'undefined' ? true : navigator.onLine !== false,
             reconnection: true,
             reconnectionAttempts: 10,
             reconnectionDelay: 3000,
@@ -166,7 +167,22 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
 
         setSocket(ioSocket);
 
+        const handleOnline = () => {
+            if (!ioSocket.connected) {
+                ioSocket.connect();
+            }
+        };
+        const handleOffline = () => {
+            if (ioSocket.connected) {
+                ioSocket.disconnect();
+            }
+        };
+        window.addEventListener('online', handleOnline);
+        window.addEventListener('offline', handleOffline);
+
         return () => {
+            window.removeEventListener('online', handleOnline);
+            window.removeEventListener('offline', handleOffline);
             if (pingInterval) clearInterval(pingInterval);
             ioSocket.disconnect();
         };

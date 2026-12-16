@@ -136,3 +136,108 @@ export function resolveAuthenticatedShellView(params: {
     }
     return 'workspace';
 }
+
+export type StandaloneHomeAction =
+    | 'SHOW_LANDING'
+    | 'WAIT_RESTORE'
+    | 'REDIRECT_DASHBOARD'
+    | 'SHOW_WELCOME'
+    | 'REDIRECT_LOGIN';
+
+export function resolveStandaloneHomeAction(params: {
+    isStandalone: boolean;
+    isAuthenticated: boolean;
+    isRestoringSession: boolean;
+    hasCachedOfflineSession: boolean;
+    hasSeenWelcome: boolean;
+}): StandaloneHomeAction {
+    if (!params.isStandalone) {
+        return 'SHOW_LANDING';
+    }
+    if (params.isAuthenticated || params.hasCachedOfflineSession) {
+        return 'REDIRECT_DASHBOARD';
+    }
+    if (params.isRestoringSession) {
+        return 'WAIT_RESTORE';
+    }
+    if (!params.hasSeenWelcome) {
+        return 'SHOW_WELCOME';
+    }
+    return 'REDIRECT_LOGIN';
+}
+
+export type OfflineBannerVariant =
+    | 'NONE'
+    | 'BASIC_OFFLINE_RESTRICTED'
+    | 'PRO_OFFLINE_ACTIVE'
+    | 'PRO_REPLAY_REQUIRES_PREMIUM'
+    | 'PREMIUM_OFFLINE_ACTIVE'
+    | 'SESSION_REAUTH_REQUIRED';
+
+export interface OfflineBannerDecision {
+    variant: OfflineBannerVariant;
+    allowOfflineRead: boolean;
+    allowOfflineWrite: boolean;
+    requiresUpgradeTier: 'PRO' | 'PREMIUM' | null;
+}
+
+export function resolveOfflineBannerState(params: {
+    tier?: string | null;
+    isOnline: boolean;
+    pathname: string;
+    syncStatus?: string;
+    pendingCount?: number;
+}): OfflineBannerDecision {
+    const normalizedTier = normalizePlanTier(params.tier);
+    const isReplayRoute = /\/backtest(ing)?(\/|$)/i.test(params.pathname || '');
+
+    if (params.isOnline) {
+        if (params.syncStatus === 'paused_auth' && (params.pendingCount || 0) > 0) {
+            return {
+                variant: 'SESSION_REAUTH_REQUIRED',
+                allowOfflineRead: true,
+                allowOfflineWrite: false,
+                requiresUpgradeTier: null,
+            };
+        }
+        return {
+            variant: 'NONE',
+            allowOfflineRead: true,
+            allowOfflineWrite: true,
+            requiresUpgradeTier: null,
+        };
+    }
+
+    if (!canUseGeneralOfflineMode(normalizedTier)) {
+        return {
+            variant: 'BASIC_OFFLINE_RESTRICTED',
+            allowOfflineRead: false,
+            allowOfflineWrite: false,
+            requiresUpgradeTier: 'PRO',
+        };
+    }
+
+    if (!canUseReplayOfflineMode(normalizedTier)) {
+        if (isReplayRoute) {
+            return {
+                variant: 'PRO_REPLAY_REQUIRES_PREMIUM',
+                allowOfflineRead: true,
+                allowOfflineWrite: false,
+                requiresUpgradeTier: 'PREMIUM',
+            };
+        }
+        return {
+            variant: 'PRO_OFFLINE_ACTIVE',
+            allowOfflineRead: true,
+            allowOfflineWrite: true,
+            requiresUpgradeTier: 'PREMIUM',
+        };
+    }
+
+    return {
+        variant: 'PREMIUM_OFFLINE_ACTIVE',
+        allowOfflineRead: true,
+        allowOfflineWrite: true,
+        requiresUpgradeTier: null,
+    };
+}
