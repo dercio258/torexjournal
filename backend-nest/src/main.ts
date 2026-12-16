@@ -11,6 +11,7 @@ import { ConfigService } from '@nestjs/config';
 import { RedisIoAdapter } from './common/adapters/redis-io.adapter';
 import { Transport, MicroserviceOptions } from '@nestjs/microservices';
 import { GenericExceptionFilter } from './common/filters/generic-exception.filter';
+import { ReferralService } from './users/referral.service';
 import { PinoLoggerService } from './common/observability/pino-logger.service';
 import { TelemetryService } from './common/observability/telemetry.service';
 import { correlationStorage } from './common/observability/correlation.context';
@@ -243,13 +244,13 @@ async function bootstrap() {
     } else if (!cleanPath.startsWith('/api')) {
       const cspPolicy = [
         "default-src 'self'",
-        "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://www.googletagmanager.com https://www.google-analytics.com https://connect.facebook.net https://analytics.tiktok.com https://cdn.utmify.com.br https://challenges.cloudflare.com",
+        "script-src 'self' 'unsafe-inline' 'unsafe-eval' https://js.stripe.com https://www.googletagmanager.com https://www.google-analytics.com https://connect.facebook.net https://analytics.tiktok.com https://cdn.utmify.com.br https://challenges.cloudflare.com",
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
         "font-src 'self' data: https://fonts.gstatic.com",
         "img-src 'self' data: blob: https:",
         "connect-src 'self' https: wss: ws:",
         "worker-src 'self' blob:",
-        "frame-src 'self' https://challenges.cloudflare.com https://www.youtube.com https://player.vimeo.com",
+        "frame-src 'self' https://js.stripe.com https://hooks.stripe.com https://challenges.cloudflare.com https://www.youtube.com https://player.vimeo.com",
         "object-src 'none'",
         "base-uri 'self'",
         "frame-ancestors 'none'",
@@ -471,8 +472,14 @@ async function bootstrap() {
     }),
   );
 
-  // Global Generic Exception Filter with Telemetry integration
-  app.useGlobalFilters(new GenericExceptionFilter(telemetry));
+  // Global Generic Exception Filter with Telemetry & dynamic invite OG meta support
+  let referralService: ReferralService | undefined;
+  try {
+    referralService = app.get(ReferralService, { strict: false });
+  } catch {
+    referralService = undefined;
+  }
+  app.useGlobalFilters(new GenericExceptionFilter(telemetry, referralService));
 
   // Global Prefix
   app.setGlobalPrefix('api');

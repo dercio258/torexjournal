@@ -28,6 +28,7 @@ import { useAccount } from '../context/AccountContext';
 import { useDashboardFilters } from '../context/DashboardFilterContext';
 import { PropFirmProgressCard } from '../components/dashboard/PropFirmProgressCard';
 import { ConsolidatedDashboardView } from '../components/dashboard/ConsolidatedDashboardView';
+import { AiDashboardInsightsCard } from '../components/dashboard/AiDashboardInsightsCard';
 import { PlanModal } from '../components/dashboard/PlanModal';
 import { IdleAccountWarningBanner } from '../components/dashboard/IdleAccountWarningBanner';
 import { TrialCelebrationModal } from '../components/subscription/TrialCelebrationModal';
@@ -337,6 +338,13 @@ export const DashboardEn = () => {
                             )}
                         </div>
                     </div>
+
+                    {/* TOREX AI DASHBOARD INSIGHTS */}
+                    <AiDashboardInsightsCard
+                        accountId={selectedAccountId}
+                        locale="en"
+                        totalTrades={currentStats.totalTrades}
+                    />
 
                     {/* MAIN PERFORMANCE ROW */}
                     {isInitialLoading ? (

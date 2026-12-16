@@ -1,7 +1,9 @@
 import React, { useEffect, useState } from 'react';
 import { Award, Check, Copy, Gift, Share2, Sparkles, TrendingUp, Users } from 'lucide-react';
 import api from '../../api';
+import { useAuth } from '../../context/AuthContext';
 import { useLocale } from '../../context/LocaleContext';
+import { SocialInviteBannerStudio } from '../referrals/SocialInviteBannerStudio';
 
 interface ReferralItem {
     id: string;
@@ -45,8 +47,13 @@ interface ReferralSummaryResponse {
 }
 
 export const ReferralProgramCard: React.FC = () => {
+    const { user } = useAuth();
     const { locale } = useLocale();
     const isEn = locale === 'en';
+    const inviterHandle =
+        user?.username?.replace(/^@/, '') ||
+        user?.name?.trim().split(/\s+/)[0] ||
+        undefined;
     const [data, setData] = useState<ReferralSummaryResponse | null>(null);
     const [loading, setLoading] = useState(true);
     const [copiedType, setCopiedType] = useState<'link' | 'code' | null>(null);
@@ -203,6 +210,14 @@ export const ReferralProgramCard: React.FC = () => {
                             </button>
                         </div>
                     </div>
+
+                    {/* High-Conversion Social Banner Studio */}
+                    <SocialInviteBannerStudio
+                        shareUrl={data.shareUrl}
+                        referralCode={data.referralCode}
+                        inviterHandle={inviterHandle}
+                        locale={isEn ? 'en' : 'pt'}
+                    />
 
                     {/* Metrics */}
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">

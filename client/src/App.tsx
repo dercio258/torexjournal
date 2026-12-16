@@ -193,6 +193,18 @@ function HomeEntryRoute({ locale }: { locale?: 'pt' | 'en' }) {
     return <Landing locale={locale} />;
 }
 
+function InviteRedirect() {
+    const { code } = useParams<{ code: string }>();
+    const location = useLocation();
+    const cleanCode = (code || '').trim().toUpperCase();
+    const params = new URLSearchParams(location.search);
+    if (cleanCode && /^[A-Z0-9_-]{4,32}$/.test(cleanCode)) {
+        params.set('ref', cleanCode);
+    }
+    const qs = params.toString();
+    return <Navigate to={qs ? `/register?${qs}` : '/register'} replace />;
+}
+
 function App() {
     useEffect(() => {
         if (localStorage.getItem('token') || isKnownSessionFlagSet()) {
@@ -430,6 +442,9 @@ function App() {
                                     </GuestRoute>
                                 }
                             />
+                            <Route path="/invite/:code" element={<InviteRedirect />} />
+                            <Route path="/pt/invite/:code" element={<InviteRedirect />} />
+                            <Route path="/en/invite/:code" element={<InviteRedirect />} />
                             <Route
                                 path="/verify-account"
                                 element={

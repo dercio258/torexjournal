@@ -7,7 +7,7 @@ import {
     Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, Repository } from 'typeorm';
+import { In, MoreThanOrEqual, Repository } from 'typeorm';
 import { OnEvent } from '@nestjs/event-emitter';
 import {
     CrmSystemTemplateEntity,
@@ -18,6 +18,7 @@ import { UserEntity } from '../users/user.entity';
 import { AccountEntity } from '../account/account.entity';
 import { TradeEntity } from '../mt5/trade.entity';
 import { Subscription, SubscriptionStatus } from '../payment/subscription.entity';
+import { TechnicalJournal } from '../dashboard/technical-journal.entity';
 import { EmailProducerService } from '../email/email-producer.service';
 import {
     EmailLocale,
@@ -35,6 +36,7 @@ import { PushProducerService } from './push/push-producer.service';
 import { PushSubscriptionEntity } from './push/push-subscription.entity';
 import { PushDeliveryLogEntity } from './push/push-delivery-log.entity';
 import { RedisSecurityService } from '../common/security/redis-security.service';
+import { resolveUserPaymentRegion } from './geo-payment.util';
 
 export interface DefaultCrmTemplateSeed {
     key: string;
@@ -77,11 +79,24 @@ export const CRM_TEMPLATE_VARIABLES: Array<{ token: string; description: string;
     { token: '{{daysExpiredLabel}}', description: 'Tempo após expiração do plano', sample: '3 dias' },
     { token: '{{expiredPlan}}', description: 'Nome do último plano expirado', sample: 'Pro' },
     { token: '{{discountPercent}}', description: 'Desconto personalizado de retorno', sample: '20%' },
+    { token: '{{paymentMethodsLabel}}', description: 'Métodos de pagamento do país do utilizador', sample: 'M-Pesa, e-Mola ou Cartão Visa' },
+    { token: '{{lastMethodLabel}}', description: 'Último método utilizado', sample: 'M-Pesa' },
+    { token: '{{preferredMethod}}', description: 'Método pré-selecionado para checkout', sample: 'mpesa' },
+    { token: '{{countryCode}}', description: 'País detetado pelo contacto/fuso', sample: 'MZ' },
+    { token: '{{checkoutQuery}}', description: 'Query de deep-link no checkout', sample: 'country=MZ&method=mpesa' },
     { token: '{{accountName}}', description: 'Nome ou ID da conta conectada', sample: 'Conta Principal MT5' },
     { token: '{{broker}}', description: 'Corretora associada', sample: 'Deriv / Exness' },
     { token: '{{streakCount}}', description: 'Quantidade de operações em sequência', sample: '3' },
     { token: '{{tradesCount}}', description: 'Número de operações no período', sample: '4' },
+    { token: '{{winRate}}', description: 'Taxa de acerto no período (%)', sample: '62%' },
     { token: '{{symbol}}', description: 'Ativo principal operado', sample: 'XAUUSD' },
+    { token: '{{eventTitle}}', description: 'Notícia económica de alto impacto', sample: 'Non-Farm Payrolls (NFP)' },
+    { token: '{{eventCurrency}}', description: 'Moeda afetada pelo evento económico', sample: 'USD' },
+    { token: '{{eventTime}}', description: 'Horário do evento económico', sample: '13:30 UTC' },
+    { token: '{{entryBehaviorNote}}', description: 'Observação comportamental da semana', sample: 'aumento de entradas no fim da tarde' },
+    { token: '{{targetPlan}}', description: 'Plano do checkout pendente', sample: 'Pro' },
+    { token: '{{targetTier}}', description: 'Tier do checkout pendente', sample: 'PRO' },
+    { token: '{{targetCycle}}', description: 'Ciclo do checkout pendente', sample: 'MONTHLY' },
 ];
 
 export const DEFAULT_CRM_SYSTEM_TEMPLATES: DefaultCrmTemplateSeed[] = [
@@ -178,6 +193,75 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES: DefaultCrmTemplateSeed[] = [
         ctaUrl: '/dashboard',
     },
     {
+        key: 'SILENT_PAID_USER_14D',
+        name: 'Assinante Ativo Sem Entrar (14 Dias)',
+        description:
+            'Previne cancelamentos silenciosos lembrando o assinante que o painel e a Torex AI estão prontos.',
+        category: 'RETENTION_7D',
+        triggerUnit: 'days',
+        triggerValue: 14,
+        cooldownHours: 336,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'blue',
+        subject: '{{userName}}, já viu o que mudou nas suas estatísticas de {{symbol}}?',
+        eyebrow: '',
+        headline: 'Temos novas leituras esperando na sua conta',
+        body: 'Faz {{daysInactiveLabel}} que você não abre o Torex Journal.\nEnquanto você opera, a sua conta continua guardando o histórico para a Torex AI apontar horários de maior lucro, pares mais estáveis e oportunidades de ajuste fino.',
+        pushTitle: 'Novos dados prontos no seu painel',
+        pushBody: 'Tire 2 minutos para conversar com a Torex AI sobre {{symbol}}.',
+        ctaLabel: 'Abrir Torex AI',
+        ctaUrl: '/torex-ai',
+    },
+    {
+        key: 'AFFILIATE_WINNING_PEAK',
+        name: 'Convite de Afiliados Após Semana Positiva',
+        description:
+            'Enviado quando o trader fecha a semana com boa taxa de acerto para partilhar o link de convite.',
+        category: 'RETENTION_7D',
+        triggerUnit: 'days',
+        triggerValue: 7,
+        cooldownHours: 504,
+        enabled: true,
+        sendEmail: true,
+        sendPush: false,
+        sendInApp: true,
+        tone: 'emerald',
+        subject: 'Boa semana em {{symbol}} ({{winRate}} de acerto), {{userName}}',
+        eyebrow: '',
+        headline: 'Partilhe a ferramenta que acompanha a sua consistência',
+        body: 'Você encerrou a semana com {{tradesCount}} operações analisadas e {{winRate}} de acerto em {{symbol}}.\nSe conhece outros traders que precisam organizar risco e diário sem planilhas soltas, pode partilhar o seu link pessoal de convite e acumular créditos na sua conta.',
+        pushTitle: 'Semana sólida no Torex!',
+        pushBody: 'Convide amigos com o seu link e acumule créditos na conta.',
+        ctaLabel: 'Ver meu link de convite',
+        ctaUrl: '/profile#affiliates',
+    },
+    {
+        key: 'ONBOARDING_INCOMPLETE_2H',
+        name: 'Concluir Registo — Escolha de Plano Pendente (2h)',
+        description:
+            'Enviado 2 horas após registo quando o utilizador ainda não concluiu o passo inicial.',
+        category: 'ONBOARDING',
+        triggerUnit: 'hours',
+        triggerValue: 2,
+        cooldownHours: 168,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: false,
+        tone: 'emerald',
+        subject: '{{userName}}, faltam 30 segundos para liberar o seu painel',
+        eyebrow: '',
+        headline: 'Termine a configuração rápida e escolha seu plano grátis',
+        body: 'Você já criou o seu acesso no Torex Journal.\nFaltam menos de 30 segundos de cliques rápidos para liberar o seu painel completo — e você ainda pode ativar qualquer plano gratuitamente hoje sem pagar nada.',
+        pushTitle: 'Faltam 30s para liberar sua conta',
+        pushBody: 'Conclua os cliques iniciais e ative seu acesso gratuito.',
+        ctaLabel: 'Terminar agora',
+        ctaUrl: '/dashboard',
+    },
+    {
         key: 'REGISTERED_NO_ACCOUNT_48H',
         name: 'Primeiros Passos — Conta sem Corretora Conectada (48h)',
         description:
@@ -198,6 +282,29 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES: DefaultCrmTemplateSeed[] = [
         pushTitle: 'Conecte sua corretora em segundos',
         pushBody: 'Vincule MT5, Deriv ou suba um relatório para liberar suas métricas.',
         ctaLabel: 'Conectar conta agora',
+        ctaUrl: '/add-trades',
+    },
+    {
+        key: 'BROKER_SYNC_NUDGE',
+        name: 'Ligação Guiada por Corretora (0 Trades)',
+        description:
+            'Convida utilizadores com plano ativo mas ainda 0 trades importados a sincronizar sua corretora.',
+        category: 'ONBOARDING',
+        triggerUnit: 'days',
+        triggerValue: 1,
+        cooldownHours: 168,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'blue',
+        subject: '{{userName}}, conecte a sua conta {{broker}} em menos de 1 minuto',
+        eyebrow: '',
+        headline: 'O seu painel ganha vida com o seu primeiro histórico',
+        body: 'Notamos que você preferiu {{broker}}, mas ainda não entrou nenhuma operação na sua conta.\nAssim que ligar ou subir um extrato CSV, o Torex organiza automaticamente lucros por horário, curva de drawdown e análise da Torex AI.',
+        pushTitle: 'Importe seu primeiro histórico',
+        pushBody: 'Ligue {{broker}} ou suba um CSV em 1 minuto para desbloquear gráficos.',
+        ctaLabel: 'Importar trades agora',
         ctaUrl: '/add-trades',
     },
     {
@@ -224,6 +331,52 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES: DefaultCrmTemplateSeed[] = [
         ctaUrl: '/dashboard?plans=1',
     },
     {
+        key: 'CHECKOUT_RECOVERY_LOCAL',
+        name: 'Recuperação de Pagamento Pendente / Falhado',
+        description:
+            'Ajuda quem iniciou pagamento (M-Pesa, e-Mola, PIX, MB WAY ou Cartão) e não conseguiu concluir.',
+        category: 'WINBACK_EXPIRED',
+        triggerUnit: 'hours',
+        triggerValue: 1,
+        cooldownHours: 72,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'amber',
+        subject: '{{userName}}, o pagamento do seu plano {{targetPlan}} ficou pendente',
+        eyebrow: '',
+        headline: 'Conclua a ativação em segundos sem preencher tudo de novo',
+        body: 'Notamos que a tentativa de ativar o plano {{targetPlan}} por {{lastMethodLabel}} não chegou a ser confirmada.\nÀs vezes o pedido no telemóvel expira ou ocorre uma oscilação na operadora. Você pode tentar de novo ou escolher {{paymentMethodsLabel}} no botão abaixo — o acesso libera na hora.',
+        pushTitle: 'Seu plano {{targetPlan}} aguarda confirmação',
+        pushBody: 'Tente de novo por {{paymentMethodsLabel}} com 1 toque.',
+        ctaLabel: 'Concluir pagamento',
+        ctaUrl: '/checkout?tier={{targetTier}}&cycle={{targetCycle}}&{{checkoutQuery}}',
+    },
+    {
+        key: 'TRIAL_ENDING_48H',
+        name: 'Período Gratuito Prestes a Terminar (48h)',
+        description:
+            'Enviado 2 dias antes do fim do período gratuito mostrando dados já construídos e métodos locais.',
+        category: 'WINBACK_EXPIRED',
+        triggerUnit: 'days',
+        triggerValue: 2,
+        cooldownHours: 168,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'amber',
+        subject: 'Faltam 2 dias no seu acesso gratuito, {{userName}}',
+        eyebrow: '',
+        headline: 'Mantenha o seu diário, a Torex AI e o replay ligados sem pausa',
+        body: 'O seu acesso gratuito ao plano {{expiredPlan}} termina em breve. Até aqui você já acumulou {{tradesCount}} operações analisadas em {{symbol}}.\nPara não interromper a sincronização automática nem perder acesso às suas análises, pode ativar ou renovar o plano usando {{paymentMethodsLabel}} em menos de 1 minuto.',
+        pushTitle: 'Seu acesso grátis termina em 2 dias',
+        pushBody: 'Ative seu plano por {{paymentMethodsLabel}} para continuar sem interrupções.',
+        ctaLabel: 'Garantir acesso contínuo',
+        ctaUrl: '/dashboard?plans=1&{{checkoutQuery}}',
+    },
+    {
         key: 'EXPIRED_WINBACK_D1',
         name: 'Plano Expirado — Dia 1 (Curiosidade de Performance)',
         description:
@@ -240,11 +393,11 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES: DefaultCrmTemplateSeed[] = [
         subject: '{{userName}}, um detalhe curioso nas suas operações em {{symbol}}',
         eyebrow: '',
         headline: 'Sabe qual horário realmente sustenta o seu resultado?',
-        body: 'O seu plano {{expiredPlan}} encerrou ontem, mas todo o seu histórico de trades e anotações continua guardado.\nCuriosidade rápida: em quase 70% das contas analisadas, apenas uma janela de 2 horas concentra a maior parte do lucro líquido — e outra pequena janela costuma devolver o ganho. Volte hoje para conferir onde esse ponto está nos seus números.',
+        body: 'O seu plano {{expiredPlan}} encerrou ontem, mas todo o seu histórico de trades e anotações continua guardado.\nCuriosidade rápida: em quase 70% das contas analisadas, apenas uma janela de 2 horas concentra a maior parte do lucro líquido — e outra pequena janela costuma devolver o ganho. Reative pelo método {{paymentMethodsLabel}} e veja esse ponto nos seus números.',
         pushTitle: 'Um detalhe nos seus números em {{symbol}}',
-        pushBody: 'Seu plano {{expiredPlan}} encerrou ontem. Reative para continuar acompanhando suas métricas.',
+        pushBody: 'Seu plano {{expiredPlan}} encerrou ontem. Renove por {{paymentMethodsLabel}} em 1 min.',
         ctaLabel: 'Ver planos e voltar',
-        ctaUrl: '/dashboard?plans=1',
+        ctaUrl: '/dashboard?plans=1&{{checkoutQuery}}',
     },
     {
         key: 'EXPIRED_WINBACK_D2',
@@ -263,11 +416,11 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES: DefaultCrmTemplateSeed[] = [
         subject: 'O padrão silencioso que pesa depois de um dia positivo, {{userName}}',
         eyebrow: '',
         headline: 'Por que tantos traders devolvem parte do lucro no pregão seguinte?',
-        body: 'Faz {{daysExpiredLabel}} que o seu plano {{expiredPlan}} ficou pausado.\nVocê sabia que o excesso de confiança logo após uma boa sequência faz o trader abrir entradas fora do plano com 2x mais frequência? Manter o seu diário ativo trava esse impulso antes que custe capital.',
+        body: 'Faz {{daysExpiredLabel}} que o seu plano {{expiredPlan}} ficou pausado.\nVocê sabia que o excesso de confiança logo após uma boa sequência faz o trader abrir entradas fora do plano com 2x mais frequência? Manter o seu diário ativo com a Torex AI trava esse impulso antes que custe capital. Reative quando quiser via {{paymentMethodsLabel}}.',
         pushTitle: 'Não perca o ritmo do seu diário',
-        pushBody: 'Faz {{daysExpiredLabel}} que o plano {{expiredPlan}} encerrou. Retome sua análise hoje.',
+        pushBody: 'Faz {{daysExpiredLabel}} que {{expiredPlan}} encerrou. Renove com {{paymentMethodsLabel}}.',
         ctaLabel: 'Reativar minha conta',
-        ctaUrl: '/dashboard?plans=1',
+        ctaUrl: '/dashboard?plans=1&{{checkoutQuery}}',
     },
     {
         key: 'EXPIRED_WINBACK_D3',
@@ -285,12 +438,12 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES: DefaultCrmTemplateSeed[] = [
         tone: 'emerald',
         subject: '{{userName}}, separamos {{discountPercent}} de desconto para você continuar',
         eyebrow: '',
-        headline: 'Volte ao {{expiredPlan}} com {{discountPercent}} de economia',
-        body: 'Já faz {{daysExpiredLabel}} desde que o seu plano {{expiredPlan}} encerrou, e sabemos que acompanhar {{symbol}} sem métricas claras deixa decisões importantes no escuro.\nPara facilitar o seu retorno hoje, deixamos disponível um desconto personalizado de {{discountPercent}} nos planos com ciclo estendido. Os seus registos e a Torex AI continuam prontos esperando por você.',
+        headline: 'Volte ao {{expiredPlan}} pagando via {{paymentMethodsLabel}}',
+        body: 'Já faz {{daysExpiredLabel}} desde que o seu plano {{expiredPlan}} encerrou, e acompanhar {{symbol}} sem métricas claras deixa decisões importantes no escuro.\nPara facilitar o seu retorno hoje, deixamos {{discountPercent}} de desconto nos ciclos estendidos — e você pode renovar em segundos por {{paymentMethodsLabel}}.',
         pushTitle: '{{discountPercent}} de desconto esperando por você',
-        pushBody: 'Reative seu plano {{expiredPlan}} hoje e recupere o controle dos seus trades.',
+        pushBody: 'Renove o {{expiredPlan}} hoje via {{paymentMethodsLabel}}.',
         ctaLabel: 'Ativar com desconto',
-        ctaUrl: '/dashboard?plans=1',
+        ctaUrl: '/dashboard?plans=1&{{checkoutQuery}}',
     },
     {
         key: 'EXPIRED_WINBACK_D8',
@@ -309,11 +462,11 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES: DefaultCrmTemplateSeed[] = [
         subject: '{{userName}}, ainda falta uma peça nas suas revisões de {{symbol}}',
         eyebrow: '',
         headline: 'Retome seu diário com {{discountPercent}} de vantagem especial',
-        body: 'Deixamos passar alguns dias tranquilos desde que o seu plano {{expiredPlan}} venceu há {{daysExpiredLabel}}.\nCuriosidade real de mercado: traders que registam o motivo emocional de cada trade reduzem entradas impulsivas em quase metade após 3 semanas. Liberamos {{discountPercent}} de desconto nos ciclos maiores para você voltar com força total.',
+        body: 'Deixamos passar alguns dias tranquilos desde que o seu plano {{expiredPlan}} venceu há {{daysExpiredLabel}}.\nCuriosidade real de mercado: traders que registam o motivo emocional de cada trade reduzem entradas impulsivas em quase metade após 3 semanas. Liberamos {{discountPercent}} de desconto para voltar hoje usando {{paymentMethodsLabel}}.',
         pushTitle: 'Volte hoje com {{discountPercent}} off',
-        pushBody: 'Seu histórico de {{symbol}} segue salvo. Retome o {{expiredPlan}} com desconto.',
+        pushBody: 'Renove o {{expiredPlan}} facilmente via {{paymentMethodsLabel}}.',
         ctaLabel: 'Ver minha oferta',
-        ctaUrl: '/dashboard?plans=1',
+        ctaUrl: '/dashboard?plans=1&{{checkoutQuery}}',
     },
     {
         key: 'EXPIRED_WINBACK_D14',
@@ -332,17 +485,17 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES: DefaultCrmTemplateSeed[] = [
         subject: 'Duas semanas depois, {{userName}} — ainda lembra qual foi seu melhor setup?',
         eyebrow: '',
         headline: 'Seu histórico completo e {{discountPercent}} de desconto aguardam você',
-        body: 'Completaram-se {{daysExpiredLabel}} sem o seu painel ativo.\nQuantas operações boas ou ruins passaram nas últimas duas semanas sem ficar documentadas no lugar certo? Ao voltar hoje para o {{expiredPlan}}, você aproveita até {{discountPercent}} de desconto e retoma seus relatórios, backtesting e insights da Torex AI no mesmo ponto.',
+        body: 'Completaram-se {{daysExpiredLabel}} sem o seu painel ativo.\nQuantas operações boas ou ruins passaram nas últimas duas semanas sem ficar documentadas no lugar certo? Ao voltar hoje para o {{expiredPlan}} por {{paymentMethodsLabel}}, você aproveita até {{discountPercent}} de desconto e retoma seus relatórios, backtesting e insights da Torex AI.',
         pushTitle: '2 semanas sem seu diário ativo',
-        pushBody: 'Volte hoje com {{discountPercent}} de economia e continue sua evolução.',
+        pushBody: 'Volte hoje com {{discountPercent}} off pagando via {{paymentMethodsLabel}}.',
         ctaLabel: 'Retomar agora',
-        ctaUrl: '/dashboard?plans=1',
+        ctaUrl: '/dashboard?plans=1&{{checkoutQuery}}',
     },
     {
         key: 'EXPIRED_WINBACK_D21',
         name: 'Plano Expirado — Dia 21 (Curiosidade de Expectancy)',
         description:
-            'Acompanhamento leve após 3 semanas com foco em consistência de longo prazo e desconto mantido.',
+            'Acompanhamento leve após 3 semanas com foco em consistência de longo prazo.',
         category: 'WINBACK_EXPIRED',
         triggerUnit: 'days',
         triggerValue: 21,
@@ -355,11 +508,11 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES: DefaultCrmTemplateSeed[] = [
         subject: '{{userName}}, o que muda quando você mede seu risco por 21 dias seguidos',
         eyebrow: '',
         headline: 'Tudo o que você já construiu continua salvo por aqui',
-        body: 'Passaram-se {{daysExpiredLabel}} desde o fim do seu plano {{expiredPlan}}.\nCuriosidade: a maioria dos traders sabe de cor o valor que ganhou num bom dia, mas subestima em 30% o impacto de pequenas perdas fora do plano ao fim de 21 dias. Quando quiser enxergar seus números com clareza de novo, seu acesso está a um clique.',
+        body: 'Passaram-se {{daysExpiredLabel}} desde o fim do seu plano {{expiredPlan}}.\nCuriosidade: a maioria dos traders sabe de cor o valor que ganhou num bom dia, mas subestima em 30% o impacto de pequenas perdas fora do plano ao fim de 21 dias. Quando quiser enxergar seus números com clareza de novo, basta renovar por {{paymentMethodsLabel}}.',
         pushTitle: 'Seu histórico segue intacto no Torex',
-        pushBody: 'Quando quiser voltar a medir sua consistência, estamos prontos.',
+        pushBody: 'Quando quiser voltar, renove facilmente via {{paymentMethodsLabel}}.',
         ctaLabel: 'Escolher um plano',
-        ctaUrl: '/dashboard?plans=1',
+        ctaUrl: '/dashboard?plans=1&{{checkoutQuery}}',
     },
     {
         key: 'EXPIRED_WINBACK_D30',
@@ -378,11 +531,126 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES: DefaultCrmTemplateSeed[] = [
         subject: 'Um novo mês começa hoje, {{userName}} ({{discountPercent}} de desconto)',
         eyebrow: '',
         headline: 'Comece o próximo ciclo com o diário em dia',
-        body: 'Faz {{daysExpiredLabel}} que o seu plano {{expiredPlan}} encerrou.\nSe está pronto para encarar os próximos 30 dias com disciplina de verdade, liberamos a nossa maior condição de retorno: até {{discountPercent}} de economia nos ciclos estendidos para retomar tudo com a Torex AI, sincronização automática e replay de mercado.',
+        body: 'Faz {{daysExpiredLabel}} que o seu plano {{expiredPlan}} encerrou.\nSe está pronto para encarar os próximos 30 dias com disciplina de verdade, liberamos até {{discountPercent}} de economia nos ciclos estendidos para retomar tudo com a Torex AI, sincronização automática e replay de mercado — pague direto por {{paymentMethodsLabel}}.',
         pushTitle: 'Comece um novo mês no Torex',
-        pushBody: 'Até {{discountPercent}} de desconto esperando para você retomar hoje.',
+        pushBody: 'Até {{discountPercent}} off para retomar hoje por {{paymentMethodsLabel}}.',
         ctaLabel: 'Voltar com {{discountPercent}} off',
-        ctaUrl: '/dashboard?plans=1',
+        ctaUrl: '/dashboard?plans=1&{{checkoutQuery}}',
+    },
+    {
+        key: 'SOLUTION_TOREX_AI_COACH',
+        name: 'Soluções — Torex AI (Coach Pessoal de Trading)',
+        description:
+            'Apresenta a Torex AI lendo os trades reais do utilizador para diagnosticar erros e pontos fortes.',
+        category: 'SOLUTIONS',
+        triggerUnit: 'days',
+        triggerValue: 3,
+        cooldownHours: 504,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'blue',
+        subject: '{{userName}}, pergunte à Torex AI onde está o seu maior vazamento em {{symbol}}',
+        eyebrow: '',
+        headline: 'O seu Coach de Inteligência Artificial analisa seus trades reais',
+        body: 'Você já experimentou perguntar à Torex AI "O que estou fazendo de errado esta semana?"\nAo contrário de chats genéricos, a Torex AI lê o histórico real da sua conta, cruza os horários e ativos em que você mais perde ou lucra e entrega um plano objetivo de melhoria.',
+        pushTitle: 'Converse com a Torex AI hoje',
+        pushBody: 'Peça uma auditoria rápida dos seus trades reais e descubra o seu edge.',
+        ctaLabel: 'Falar com a Torex AI',
+        ctaUrl: '/torex-ai',
+    },
+    {
+        key: 'SOLUTION_BACKTEST_REPLAY',
+        name: 'Soluções — Backtesting & Market Replay Sem Arriscar Capital',
+        description:
+            'Convida o trader a testar estratégias e praticar entradas em gráficos históricos reais.',
+        category: 'SOLUTIONS',
+        triggerUnit: 'days',
+        triggerValue: 5,
+        cooldownHours: 504,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'emerald',
+        subject: 'Teste a sua estratégia em candles reais antes de arriscar dinheiro, {{userName}}',
+        eyebrow: '',
+        headline: 'Pratique entradas no Market Replay & Backtesting Visual',
+        body: 'Testar uma ideia direto na conta real sai caro. No módulo de Backtesting & Market Replay do Torex Journal você avança vela a vela com ferramentas de posição, R:R automático e estatísticas completas para validar qualquer setup antes de operar ao vivo.',
+        pushTitle: 'Treine no Backtesting & Replay',
+        pushBody: 'Valide seus setups em gráficos históricos antes do próximo pregão.',
+        ctaLabel: 'Abrir Backtesting',
+        ctaUrl: '/backtesting',
+    },
+    {
+        key: 'TRADE_CALENDAR_REMINDER',
+        name: 'Calendário de Trades — Preencher Dia Após Importação ao Sair',
+        description:
+            'Enviado ao sair da plataforma quando novas operações entraram no dia sem registo no calendário.',
+        category: 'CALENDAR',
+        triggerUnit: 'event',
+        triggerValue: 1,
+        cooldownHours: 8,
+        enabled: true,
+        sendEmail: false,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'amber',
+        subject: '{{userName}}, não saia sem anotar as operações de hoje no seu calendário',
+        eyebrow: '',
+        headline: 'Faltou preencher o seu calendário com as operações de hoje',
+        body: 'Entraram {{tradesCount}} nova(s) operação(ões) hoje na conta {{accountName}}, mas o seu calendário de pregão ainda está sem registo.\nLeva menos de 1 minuto para marcar como foi o dia e preservar a precisão do seu histórico emocional.',
+        pushTitle: 'Preencha seu calendário de hoje',
+        pushBody: 'Chegaram novas trades em {{accountName}}. Anote o dia em 1 min antes de fechar.',
+        ctaLabel: 'Preencher calendário',
+        ctaUrl: '/calendar',
+    },
+    {
+        key: 'PRE_WEEKEND_ENTRY_REVIEW',
+        name: 'Comportamento Pré-Fim de Semana — Revisão das Entradas',
+        description:
+            'Disparado na sexta-feira à tarde resumindo o ritmo das entradas da semana para evitar excesso antes do fecho.',
+        category: 'BEHAVIORAL',
+        triggerUnit: 'event',
+        triggerValue: 1,
+        cooldownHours: 144,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'amber',
+        subject: 'Sexta-feira, {{userName}}: veja o ritmo das suas entradas antes do fecho',
+        eyebrow: 'Revisão semanal',
+        headline: 'Proteja o resultado da semana antes do fim de semana',
+        body: 'Nesta semana você registou {{tradesCount}} operações com foco em {{symbol}} ({{winRate}} de acerto). Observação do seu comportamento de entrada: {{entryBehaviorNote}}.\nA sexta-feira antes do fecho costuma gerar ansiedade de "recuperar" ou "bater meta". Revise o calendário semanal agora e encerre a semana com disciplina.',
+        pushTitle: 'Sexta-feira: proteja sua semana',
+        pushBody: '{{tradesCount}} trades ({{winRate}}). Confira seu comportamento antes do fecho.',
+        ctaLabel: 'Ver calendário da semana',
+        ctaUrl: '/calendar',
+    },
+    {
+        key: 'ECONOMIC_CALENDAR_HIGH_IMPACT',
+        name: 'Calendário Económico — Alerta de Notícias de Alto Impacto',
+        description:
+            'Alerta matinal em dias úteis quando há eventos macroeconómicos de alto impacto agendados.',
+        category: 'CALENDAR',
+        triggerUnit: 'event',
+        triggerValue: 1,
+        cooldownHours: 18,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'crimson',
+        subject: 'Atenção hoje: {{eventTitle}} ({{eventCurrency}}) — Calendário Económico',
+        eyebrow: 'Alto impacto hoje',
+        headline: 'Dia de volatilidade forte no calendário económico',
+        body: 'Hoje temos evento de alto impacto confirmado no mercado: {{eventTitle}} ({{eventCurrency}}) às {{eventTime}}.\nSe costuma operar nesse horário, reduza a alavancagem, confira spreads e evite deixar ordens desprotegidas perto do anúncio.',
+        pushTitle: 'Alerta económico hoje: {{eventCurrency}}',
+        pushBody: '{{eventTitle}} às {{eventTime}}. Veja detalhes no Calendário Económico.',
+        ctaLabel: 'Abrir calendário económico',
+        ctaUrl: '/economic-calendar',
     },
     {
         key: 'SYNC_STALE_72H',
@@ -549,6 +817,33 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES_EN: Record<
         pushBody: '{{daysInactiveLabel}} away. Jump back into your reports and AI insights.',
         ctaLabel: 'Back to dashboard',
     },
+    SILENT_PAID_USER_14D: {
+        subject: '{{userName}}, see what shifted in your {{symbol}} stats',
+        eyebrow: '',
+        headline: 'Fresh insights are ready inside your workspace',
+        body: 'It has been {{daysInactiveLabel}} since you last opened Torex Journal.\nWhile you focus on the markets, your account keeps organizing your sessions so Torex AI can highlight your strongest hours, best pairs, and subtle leaks.',
+        pushTitle: 'Fresh account insights ready',
+        pushBody: 'Take 2 minutes to ask Torex AI about your {{symbol}} executions.',
+        ctaLabel: 'Open Torex AI',
+    },
+    AFFILIATE_WINNING_PEAK: {
+        subject: 'Strong week on {{symbol}} ({{winRate}} win rate), {{userName}}',
+        eyebrow: '',
+        headline: 'Share the workspace supporting your consistency',
+        body: 'You wrapped up the week with {{tradesCount}} reviewed trades and a {{winRate}} win rate on {{symbol}}.\nIf you know fellow traders who still track trades in scattered spreadsheets, share your personal invite link to earn account credits.',
+        pushTitle: 'Solid trading week on Torex!',
+        pushBody: 'Share your invite link with friends and earn account credits.',
+        ctaLabel: 'View invite link',
+    },
+    ONBOARDING_INCOMPLETE_2H: {
+        subject: '{{userName}}, 30 seconds left to unlock your workspace',
+        eyebrow: '',
+        headline: 'Finish the quick setup and choose any free plan',
+        body: 'Your Torex Journal login is already created.\nJust 30 seconds of quick clicks stand between you and your dashboard — and you can activate any plan for free today with $0.00 charged.',
+        pushTitle: '30s left to unlock your workspace',
+        pushBody: 'Finish quick setup and activate your free access.',
+        ctaLabel: 'Finish now',
+    },
     REGISTERED_NO_ACCOUNT_48H: {
         subject: 'One step left: connect your broker to Torex Journal',
         eyebrow: '',
@@ -557,6 +852,15 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES_EN: Record<
         pushTitle: 'Connect your broker in seconds',
         pushBody: 'Link MT5, Deriv, or upload a report to unlock your metrics.',
         ctaLabel: 'Connect account now',
+    },
+    BROKER_SYNC_NUDGE: {
+        subject: '{{userName}}, connect your {{broker}} account in under 1 minute',
+        eyebrow: '',
+        headline: 'Your dashboard comes alive with your real trade history',
+        body: 'You selected {{broker}}, and your first trade history has not arrived yet.\nOnce you sync or upload a CSV statement, Torex builds your P&L by session, drawdown curve, and Torex AI diagnosis automatically.',
+        pushTitle: 'Import your first trade history',
+        pushBody: 'Sync {{broker}} or upload a CSV in 1 minute to unlock charts.',
+        ctaLabel: 'Import trades now',
     },
     FREE_TRIAL_INVITE_ELIGIBLE: {
         subject: '{{userName}}, try any Torex Journal plan for free today',
@@ -567,68 +871,131 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES_EN: Record<
         pushBody: 'Pick Basic, Pro, or Premium in 1 tap with zero cost today.',
         ctaLabel: 'Choose my free plan',
     },
+    CHECKOUT_RECOVERY_LOCAL: {
+        subject: '{{userName}}, your {{targetPlan}} payment is still pending',
+        eyebrow: '',
+        headline: 'Complete activation in seconds without re-entering details',
+        body: 'We noticed your {{targetPlan}} payment attempt via {{lastMethodLabel}} did not finish.\nMobile confirmations can time out or carriers can fluctuate. Retry instantly or switch via {{paymentMethodsLabel}} below to unlock access right away.',
+        pushTitle: 'Your {{targetPlan}} plan awaits confirmation',
+        pushBody: 'Retry via {{paymentMethodsLabel}} in one tap.',
+        ctaLabel: 'Complete payment',
+    },
+    TRIAL_ENDING_48H: {
+        subject: '2 days left on your free access, {{userName}}',
+        eyebrow: '',
+        headline: 'Keep your journal, Torex AI, and replay active without pause',
+        body: 'Your free {{expiredPlan}} trial ends soon. You already have {{tradesCount}} analyzed trades centered around {{symbol}}.\nTo keep auto-sync and Torex AI running seamlessly, activate your plan using {{paymentMethodsLabel}} in under a minute.',
+        pushTitle: 'Free access ends in 2 days',
+        pushBody: 'Activate via {{paymentMethodsLabel}} to keep everything uninterrupted.',
+        ctaLabel: 'Keep full access',
+    },
     EXPIRED_WINBACK_D1: {
         subject: '{{userName}}, one detail in your {{symbol}} trades worth checking',
         eyebrow: '',
         headline: 'Do you know which 2-hour window drives your real P&L?',
-        body: 'Your {{expiredPlan}} plan ended yesterday, while all of your trade history and notes remain safely stored.\nQuick insight: in nearly 70% of audited accounts, a single 2-hour session drives most of the net profit — while another short window quietly gives it back. Come back to see yours.',
+        body: 'Your {{expiredPlan}} plan ended yesterday, while all of your trade history and notes remain safely stored.\nQuick insight: in nearly 70% of audited accounts, a single 2-hour session drives most of the net profit — while another short window quietly gives it back. Renew via {{paymentMethodsLabel}} to see yours.',
         pushTitle: 'A detail in your {{symbol}} metrics',
-        pushBody: 'Your {{expiredPlan}} plan ended yesterday. Reactivate anytime to pick up where you left off.',
+        pushBody: 'Your {{expiredPlan}} plan ended yesterday. Reactivate via {{paymentMethodsLabel}}.',
         ctaLabel: 'See plans and return',
     },
     EXPIRED_WINBACK_D2: {
         subject: 'The quiet habit that hurts traders right after green days, {{userName}}',
         eyebrow: '',
         headline: 'Why do so many traders give profits back the very next session?',
-        body: 'It has been {{daysExpiredLabel}} since your {{expiredPlan}} plan paused.\nResearch insight: overconfidence right after a winning streak makes traders open off-plan entries twice as often. Keeping your journal active spots that drift before it costs capital.',
+        body: 'It has been {{daysExpiredLabel}} since your {{expiredPlan}} plan paused.\nResearch insight: overconfidence right after a winning streak makes traders open off-plan entries twice as often. Reactivate your journal and Torex AI anytime via {{paymentMethodsLabel}}.',
         pushTitle: 'Keep your trading rhythm sharp',
-        pushBody: 'It has been {{daysExpiredLabel}} since {{expiredPlan}} ended. Jump back in today.',
+        pushBody: 'It has been {{daysExpiredLabel}} since {{expiredPlan}} ended. Renew via {{paymentMethodsLabel}}.',
         ctaLabel: 'Reactivate my account',
     },
     EXPIRED_WINBACK_D3: {
         subject: '{{userName}}, here is {{discountPercent}} off to welcome you back',
         eyebrow: '',
-        headline: 'Return to {{expiredPlan}} with {{discountPercent}} savings',
-        body: 'It has been {{daysExpiredLabel}} since your {{expiredPlan}} plan ended, and trading {{symbol}} without structured metrics leaves key decisions in the dark.\nWe unlocked a personalized {{discountPercent}} discount on longer billing cycles so you can return today with full access to your records and Torex AI.',
+        headline: 'Return to {{expiredPlan}} via {{paymentMethodsLabel}}',
+        body: 'It has been {{daysExpiredLabel}} since your {{expiredPlan}} plan ended, and trading {{symbol}} without structured metrics leaves key decisions in the dark.\nWe unlocked a personalized {{discountPercent}} discount on longer cycles — renew in seconds with {{paymentMethodsLabel}}.',
         pushTitle: '{{discountPercent}} off waiting for you',
-        pushBody: 'Reactivate {{expiredPlan}} today and keep your edge measurable.',
+        pushBody: 'Reactivate {{expiredPlan}} today via {{paymentMethodsLabel}}.',
         ctaLabel: 'Claim discount',
     },
     EXPIRED_WINBACK_D8: {
         subject: '{{userName}}, a missing piece in your {{symbol}} reviews',
         eyebrow: '',
         headline: 'Restart your journal with {{discountPercent}} off',
-        body: 'We gave you a quiet break since your {{expiredPlan}} plan expired {{daysExpiredLabel}} ago.\nInteresting stat: traders who tag the emotional reason behind entries cut impulsive trades nearly in half after 3 weeks. We prepared {{discountPercent}} off extended plans whenever you are ready.',
+        body: 'We gave you a quiet break since your {{expiredPlan}} plan expired {{daysExpiredLabel}} ago.\nInteresting stat: traders who tag the emotional reason behind entries cut impulsive trades nearly in half after 3 weeks. Enjoy {{discountPercent}} off extended plans via {{paymentMethodsLabel}}.',
         pushTitle: 'Return today with {{discountPercent}} off',
-        pushBody: 'Your {{symbol}} history is safe. Resume {{expiredPlan}} with savings.',
+        pushBody: 'Resume {{expiredPlan}} easily via {{paymentMethodsLabel}}.',
         ctaLabel: 'View my offer',
     },
     EXPIRED_WINBACK_D14: {
         subject: 'Two weeks later, {{userName}} — which setup worked best lately?',
         eyebrow: '',
         headline: 'Your complete history and {{discountPercent}} savings await',
-        body: 'It has been {{daysExpiredLabel}} since your workspace paused.\nThink of how many winning and losing trades happened in the last two weeks without structured review. Return to {{expiredPlan}} today with up to {{discountPercent}} off and pick up with Torex AI and visual replay right away.',
+        body: 'It has been {{daysExpiredLabel}} since your workspace paused.\nThink of how many winning and losing trades happened in the last two weeks without structured review. Return to {{expiredPlan}} via {{paymentMethodsLabel}} with up to {{discountPercent}} off and pick up with Torex AI and visual replay.',
         pushTitle: 'Two weeks without your journal',
-        pushBody: 'Come back today with {{discountPercent}} off and keep evolving.',
+        pushBody: 'Come back today with {{discountPercent}} off via {{paymentMethodsLabel}}.',
         ctaLabel: 'Resume now',
     },
     EXPIRED_WINBACK_D21: {
         subject: '{{userName}}, what changes when you track risk for 21 straight days',
         eyebrow: '',
         headline: 'Everything you built is still right here',
-        body: 'It has been {{daysExpiredLabel}} since your {{expiredPlan}} plan ended.\nFun fact: most traders remember their biggest green day by heart, yet underestimate the drag of small off-plan losses over 21 days by 30%. Whenever you want crystal-clear stats again, your account is one click away.',
+        body: 'It has been {{daysExpiredLabel}} since your {{expiredPlan}} plan ended.\nFun fact: most traders remember their biggest green day by heart, yet underestimate the drag of small off-plan losses over 21 days by 30%. Renew anytime via {{paymentMethodsLabel}}.',
         pushTitle: 'Your trading history is safe',
-        pushBody: 'Whenever you are ready to measure your edge again, we are here.',
+        pushBody: 'Renew easily via {{paymentMethodsLabel}} whenever you are ready.',
         ctaLabel: 'Choose a plan',
     },
     EXPIRED_WINBACK_D30: {
         subject: 'Fresh month ahead, {{userName}} ({{discountPercent}} off inside)',
         eyebrow: '',
         headline: 'Start your next 30 days with full clarity',
-        body: 'It has been {{daysExpiredLabel}} since your {{expiredPlan}} plan expired.\nIf you are ready to make the next 30 days your most disciplined month yet, we unlocked up to {{discountPercent}} off annual plans so you can come back with Torex AI, auto-sync, and full market replay.',
+        body: 'It has been {{daysExpiredLabel}} since your {{expiredPlan}} plan expired.\nIf you are ready to make the next 30 days your most disciplined month yet, enjoy up to {{discountPercent}} off annual plans and pay effortlessly with {{paymentMethodsLabel}}.',
         pushTitle: 'Start a fresh month on Torex',
-        pushBody: 'Up to {{discountPercent}} off waiting so you can come back today.',
+        pushBody: 'Up to {{discountPercent}} off via {{paymentMethodsLabel}}.',
         ctaLabel: 'Return with {{discountPercent}} off',
+    },
+    SOLUTION_TOREX_AI_COACH: {
+        subject: '{{userName}}, ask Torex AI where your biggest leak is on {{symbol}}',
+        eyebrow: '',
+        headline: 'Your personal AI Trading Coach reads your real executions',
+        body: 'Have you asked Torex AI "What am I doing wrong this week?"\nUnlike generic chatbots, Torex AI audits your actual trading history, pinpoints your highest-expectancy hours and symbols, and gives clear coaching steps.',
+        pushTitle: 'Chat with Torex AI Coach today',
+        pushBody: 'Request a quick audit of your real trades and uncover your edge.',
+        ctaLabel: 'Ask Torex AI',
+    },
+    SOLUTION_BACKTEST_REPLAY: {
+        subject: 'Test your setup on historical candles before risking capital, {{userName}}',
+        eyebrow: '',
+        headline: 'Practice executions in Backtesting & Market Replay',
+        body: 'Testing a new idea on a live account is expensive. Inside Torex Backtesting & Market Replay, you step candle-by-candle with built-in position sizing, automatic R:R tracking, and full stats before putting live funds at risk.',
+        pushTitle: 'Train in Backtesting & Replay',
+        pushBody: 'Validate your setups on historical charts before the next session.',
+        ctaLabel: 'Open Backtesting',
+    },
+    TRADE_CALENDAR_REMINDER: {
+        subject: '{{userName}}, log today’s new trades in your calendar before leaving',
+        eyebrow: '',
+        headline: 'Today’s calendar entry is still waiting',
+        body: '{{tradesCount}} new trade(s) arrived today on {{accountName}}, and today’s trading calendar note is still empty.\nTake 60 seconds to record how the session played out and keep your discipline score accurate.',
+        pushTitle: 'Fill out today’s trade calendar',
+        pushBody: 'New trades arrived on {{accountName}}. Take 1 min to log today.',
+        ctaLabel: 'Open calendar',
+    },
+    PRE_WEEKEND_ENTRY_REVIEW: {
+        subject: 'Friday check-in, {{userName}}: review your entry rhythm before the close',
+        eyebrow: 'Weekly review',
+        headline: 'Protect your weekly P&L heading into the weekend',
+        body: 'This week you logged {{tradesCount}} executions focused on {{symbol}} ({{winRate}} win rate). Weekly entry note: {{entryBehaviorNote}}.\nLate Friday sessions often trigger "make-it-back" impulses before the market closes. Review your weekly calendar now and finish strong.',
+        pushTitle: 'Friday: protect your weekly gains',
+        pushBody: '{{tradesCount}} trades ({{winRate}}). Review entry behavior before close.',
+        ctaLabel: 'Open weekly calendar',
+    },
+    ECONOMIC_CALENDAR_HIGH_IMPACT: {
+        subject: 'Heads up today: {{eventTitle}} ({{eventCurrency}}) — Economic Calendar',
+        eyebrow: 'High impact today',
+        headline: 'Major macro volatility ahead on the calendar',
+        body: 'Today features a high-impact release: {{eventTitle}} ({{eventCurrency}}) at {{eventTime}}.\nIf you trade around this session, tighten position sizing, watch spreads, and double-check open orders ahead of the release.',
+        pushTitle: 'High-impact news today: {{eventCurrency}}',
+        pushBody: '{{eventTitle}} at {{eventTime}}. Check details on the Economic Calendar.',
+        ctaLabel: 'Open economic calendar',
     },
     SYNC_STALE_72H: {
         subject: 'Trade sync paused on account {{accountName}}',
@@ -704,6 +1071,9 @@ export class LifecycleAutomationService implements OnModuleInit {
         @Optional()
         @InjectRepository(Subscription)
         private readonly subscriptionRepo?: Repository<Subscription>,
+        @Optional()
+        @InjectRepository(TechnicalJournal)
+        private readonly journalRepo?: Repository<TechnicalJournal>,
     ) {}
 
     async onModuleInit(): Promise<void> {
@@ -786,11 +1156,24 @@ export class LifecycleAutomationService implements OnModuleInit {
             daysExpiredLabel: formatDayCountLabel(days, 'pt'),
             expiredPlan: 'Pro',
             discountPercent: days >= 30 ? '30%' : days >= 14 ? '25%' : days >= 8 ? '20%' : '15%',
+            paymentMethodsLabel: 'M-Pesa, e-Mola ou Cartão Visa',
+            lastMethodLabel: 'M-Pesa',
+            preferredMethod: 'mpesa',
+            countryCode: 'MZ',
+            checkoutQuery: 'country=MZ&method=mpesa',
             accountName: 'Conta Principal MT5',
             broker: 'Exness / Deriv',
             streakCount: seed?.key === 'BEHAVIOR_WIN_DISCIPLINE' ? 4 : 3,
             tradesCount: 4,
+            winRate: '62%',
             symbol: 'XAUUSD',
+            eventTitle: 'Non-Farm Payrolls (NFP)',
+            eventCurrency: 'USD',
+            eventTime: '13:30 UTC',
+            entryBehaviorNote: 'sequência estável com boa disciplina de horários',
+            targetPlan: 'Pro',
+            targetTier: 'PRO',
+            targetCycle: 'MONTHLY',
         };
     }
 
@@ -938,6 +1321,15 @@ export class LifecycleAutomationService implements OnModuleInit {
         const daysExpired = Number(vars.daysExpired ?? 0);
 
         return {
+            paymentMethodsLabel:
+                locale === 'en'
+                    ? 'Visa / Mastercard, Apple Pay or Crypto'
+                    : 'Cartão Visa/Mastercard ou Cripto (USDT)',
+            lastMethodLabel:
+                locale === 'en' ? 'Visa / Mastercard' : 'Cartão Visa/Mastercard',
+            preferredMethod: 'card',
+            countryCode: 'INTL',
+            checkoutQuery: 'method=card',
             ...vars,
             daysInactiveLabel:
                 vars.daysInactiveLabel || formatDayCountLabel(daysInactive, locale),
@@ -1000,7 +1392,7 @@ export class LifecycleAutomationService implements OnModuleInit {
         }
 
         const templateName: 'BEHAVIORAL_TRIGGER_EMAIL' | 'LIFECYCLE_REENGAGEMENT' =
-            tpl.category === 'BEHAVIORAL' || tpl.category === 'SYNC'
+            tpl.category === 'BEHAVIORAL' || tpl.category === 'SYNC' || tpl.category === 'CALENDAR'
                 ? 'BEHAVIORAL_TRIGGER_EMAIL'
                 : 'LIFECYCLE_REENGAGEMENT';
 
@@ -1123,10 +1515,7 @@ export class LifecycleAutomationService implements OnModuleInit {
 
     async dispatchTriggerForUser(
         key: string,
-        user: Pick<
-            UserEntity,
-            'id' | 'email' | 'name' | 'username' | 'notificationPreferences' | 'preferredLocale'
-        >,
+        user: Partial<UserEntity> & Pick<UserEntity, 'id' | 'email'>,
         vars: Record<string, string | number | null | undefined> = {},
         options: {
             bypassCooldown?: boolean;
@@ -1153,6 +1542,7 @@ export class LifecycleAutomationService implements OnModuleInit {
             tpl.category === 'ONBOARDING' ||
             tpl.category === 'WINBACK_EXPIRED' ||
             tpl.category === 'TRIAL_INVITE' ||
+            tpl.category === 'SOLUTIONS' ||
             tpl.key === 'SYNC_STALE_72H';
         const shouldEnforceDailyCap =
             options.enforceDailyCap ?? (!options.bypassCooldown && isScheduledDigestCategory);
@@ -1168,8 +1558,16 @@ export class LifecycleAutomationService implements OnModuleInit {
 
         const locale = normalizeEmailLocale(user.preferredLocale);
         const displayName = String(user.name || user.username || 'Trader').trim();
+        const region = resolveUserPaymentRegion(user);
         const mergedVars: Record<string, string | number | null | undefined> = {
             userName: displayName,
+            countryCode: region.countryCode,
+            preferredMethod: region.preferredMethod,
+            paymentMethodsLabel:
+                locale === 'en' ? region.paymentMethodsLabelEn : region.paymentMethodsLabelPt,
+            lastMethodLabel:
+                locale === 'en' ? region.lastMethodLabelEn : region.lastMethodLabelPt,
+            checkoutQuery: region.checkoutQuery,
             ...vars,
         };
         const built = this.buildRenderedEmailForTemplate(tpl, mergedVars, locale);
@@ -1224,7 +1622,13 @@ export class LifecycleAutomationService implements OnModuleInit {
                     ? 'behavior-alert'
                     : tpl.category === 'SYNC'
                       ? 'sync-alert'
-                      : 'crm-retention';
+                      : tpl.category === 'SOLUTIONS'
+                        ? 'solutions'
+                        : tpl.key === 'ECONOMIC_CALENDAR_HIGH_IMPACT'
+                          ? 'economic-calendar'
+                          : tpl.key === 'TRADE_CALENDAR_REMINDER'
+                            ? 'calendar-reminder'
+                            : 'crm-retention';
 
             const pushQueued = await this.pushProducer.enqueueSystemTriggerPush({
                 userId: user.id,
@@ -1235,7 +1639,8 @@ export class LifecycleAutomationService implements OnModuleInit {
                 category: pushCategory,
                 actionLabel: built.ctaLabel,
                 bypassGlobalCooldown: options.bypassGlobalPushCooldown,
-                priority: tpl.tone === 'crimson' ? 'high' : 'normal',
+                priority:
+                    tpl.tone === 'crimson' || tpl.category === 'CALENDAR' ? 'high' : 'normal',
             });
             if (pushQueued) dispatchedAny = true;
         }
@@ -1244,7 +1649,7 @@ export class LifecycleAutomationService implements OnModuleInit {
             const alertType =
                 tpl.category === 'BEHAVIORAL'
                     ? AlertType.PSYCHOLOGY
-                    : tpl.category === 'SYNC'
+                    : tpl.category === 'SYNC' || tpl.category === 'CALENDAR'
                       ? AlertType.SYSTEM
                       : AlertType.MARKETING;
             const alertSeverity =
@@ -1326,7 +1731,7 @@ export class LifecycleAutomationService implements OnModuleInit {
         await this.ensureDefaultTemplatesSeeded();
         const templates = await this.templateRepo.find({ where: { enabled: true } });
         const retentionTpls = templates
-            .filter((t) => t.category === 'RETENTION_7D')
+            .filter((t) => t.category === 'RETENTION_7D' && t.key !== 'AFFILIATE_WINNING_PEAK' && t.key !== 'SILENT_PAID_USER_14D')
             .sort((a, b) => Number(b.triggerValue) - Number(a.triggerValue));
         const noAccountTpl = templates.find((t) => t.key === 'REGISTERED_NO_ACCOUNT_48H');
         const staleSyncTpl = templates.find((t) => t.key === 'SYNC_STALE_72H');
@@ -1340,6 +1745,7 @@ export class LifecycleAutomationService implements OnModuleInit {
         });
 
         const nowMs = Date.now();
+        const sevenDaysAgo = new Date(nowMs - 7 * 86_400_000);
         const dispatchedByTrigger: Record<string, number> = {};
         let totalDispatched = 0;
 
@@ -1369,6 +1775,7 @@ export class LifecycleAutomationService implements OnModuleInit {
             const topSymbol = latestTrade?.symbol || 'seus ativos';
 
             let hasActiveSub = false;
+            let isPaidActiveSub = false;
             let hasEverUsedTrial = Boolean(user.hasUsedTrial);
             let latestExpiredSub: Subscription | null = null;
 
@@ -1391,6 +1798,7 @@ export class LifecycleAutomationService implements OnModuleInit {
                         : Number.MAX_SAFE_INTEGER;
                     if (sub.status === SubscriptionStatus.ACTIVE && endMs > nowMs) {
                         hasActiveSub = true;
+                        if (!isTrialSub) isPaidActiveSub = true;
                     } else if (
                         !latestExpiredSub &&
                         sub.currentPeriodEnd &&
@@ -1468,6 +1876,26 @@ export class LifecycleAutomationService implements OnModuleInit {
 
             if (dispatchedTodayForUser) continue;
 
+            // 2.5 Assinante pagante inativo há 14+ dias (anti-churn silencioso)
+            if (isPaidActiveSub && daysInactive >= 14 && enabledKeySet.has('SILENT_PAID_USER_14D')) {
+                const sent = await this.dispatchTriggerForUser(
+                    'SILENT_PAID_USER_14D',
+                    user,
+                    {
+                        daysInactive,
+                        accountAgeDays,
+                        symbol: topSymbol,
+                    },
+                    { enforceDailyCap: true },
+                );
+                if (sent) {
+                    dispatchedByTrigger.SILENT_PAID_USER_14D =
+                        (dispatchedByTrigger.SILENT_PAID_USER_14D || 0) + 1;
+                    totalDispatched++;
+                    continue;
+                }
+            }
+
             // 3. Reengajamento por inatividade (usando dias reais de conta e inatividade)
             const matchedRetention = retentionTpls.find((tpl) => {
                 if (tpl.key === 'INACTIVE_NO_LOGIN_D1') {
@@ -1496,7 +1924,7 @@ export class LifecycleAutomationService implements OnModuleInit {
 
             if (dispatchedTodayForUser) continue;
 
-            // 4. Onboarding sem corretora ou sincronização parada (no máximo 1 mensagem/dia por utilizador)
+            // 4. Onboarding sem corretora ou sem trades por corretora selecionada
             if (accounts.length === 0) {
                 if (noAccountTpl && accountAgeDays >= Number(noAccountTpl.triggerValue)) {
                     const sent = await this.dispatchTriggerForUser(
@@ -1515,6 +1943,28 @@ export class LifecycleAutomationService implements OnModuleInit {
                     }
                 }
                 continue;
+            }
+
+            const preferredBroker = String(
+                user.surveyAnswers?.preferredBroker || primaryAcc?.broker || 'MT5 / Deriv',
+            ).trim();
+            if (!latestTrade && hasActiveSub && accountAgeDays >= 1 && enabledKeySet.has('BROKER_SYNC_NUDGE')) {
+                const sent = await this.dispatchTriggerForUser(
+                    'BROKER_SYNC_NUDGE',
+                    user,
+                    {
+                        broker: preferredBroker,
+                        accountAgeDays,
+                        daysInactive,
+                    },
+                    { enforceDailyCap: true },
+                );
+                if (sent) {
+                    dispatchedByTrigger.BROKER_SYNC_NUDGE =
+                        (dispatchedByTrigger.BROKER_SYNC_NUDGE || 0) + 1;
+                    totalDispatched++;
+                    continue;
+                }
             }
 
             if (staleSyncTpl && primaryAcc) {
@@ -1540,6 +1990,74 @@ export class LifecycleAutomationService implements OnModuleInit {
                         dispatchedByTrigger[staleSyncTpl.key] =
                             (dispatchedByTrigger[staleSyncTpl.key] || 0) + 1;
                         totalDispatched++;
+                        continue;
+                    }
+                }
+            }
+
+            // 5. Descoberta de Soluções (Torex AI & Backtest/Replay) + Pico positivo para afiliados
+            if (hasActiveSub && accountAgeDays >= 3 && enabledKeySet.has('SOLUTION_TOREX_AI_COACH')) {
+                const sent = await this.dispatchTriggerForUser(
+                    'SOLUTION_TOREX_AI_COACH',
+                    user,
+                    { symbol: topSymbol, accountAgeDays, daysInactive },
+                    { enforceDailyCap: true },
+                );
+                if (sent) {
+                    dispatchedByTrigger.SOLUTION_TOREX_AI_COACH =
+                        (dispatchedByTrigger.SOLUTION_TOREX_AI_COACH || 0) + 1;
+                    totalDispatched++;
+                    continue;
+                }
+            }
+
+            if (hasActiveSub && accountAgeDays >= 5 && enabledKeySet.has('SOLUTION_BACKTEST_REPLAY')) {
+                const sent = await this.dispatchTriggerForUser(
+                    'SOLUTION_BACKTEST_REPLAY',
+                    user,
+                    { symbol: topSymbol, accountAgeDays, daysInactive },
+                    { enforceDailyCap: true },
+                );
+                if (sent) {
+                    dispatchedByTrigger.SOLUTION_BACKTEST_REPLAY =
+                        (dispatchedByTrigger.SOLUTION_BACKTEST_REPLAY || 0) + 1;
+                    totalDispatched++;
+                    continue;
+                }
+            }
+
+            if (hasActiveSub && enabledKeySet.has('AFFILIATE_WINNING_PEAK')) {
+                const weekTrades = await this.tradeRepo
+                    .find({
+                        where: {
+                            accountId: In(accounts.map((a) => a.id)),
+                            closeTime: MoreThanOrEqual(sevenDaysAgo),
+                        },
+                        select: ['symbol', 'profit'],
+                        take: 250,
+                    })
+                    .catch(() => [] as TradeEntity[]);
+
+                if (weekTrades.length >= 4) {
+                    const wins = weekTrades.filter((t) => Number(t.profit) > 0).length;
+                    const net = weekTrades.reduce((s, t) => s + Number(t.profit || 0), 0);
+                    const wrPct = Math.round((wins / weekTrades.length) * 100);
+                    if (net > 0 && wrPct >= 55) {
+                        const sent = await this.dispatchTriggerForUser(
+                            'AFFILIATE_WINNING_PEAK',
+                            user,
+                            {
+                                tradesCount: weekTrades.length,
+                                winRate: `${wrPct}%`,
+                                symbol: topSymbol,
+                            },
+                            { enforceDailyCap: true },
+                        );
+                        if (sent) {
+                            dispatchedByTrigger.AFFILIATE_WINNING_PEAK =
+                                (dispatchedByTrigger.AFFILIATE_WINNING_PEAK || 0) + 1;
+                            totalDispatched++;
+                        }
                     }
                 }
             }
@@ -1550,6 +2068,274 @@ export class LifecycleAutomationService implements OnModuleInit {
             totalDispatched,
             dispatchedByTrigger,
         };
+    }
+
+    /**
+     * Varredura frequente (30m): onboarding incompleto (2h), recuperação de checkout pendente e avisos de trial a 48h do fim.
+     */
+    async runConversionSweep(): Promise<{
+        onboardingReminded: number;
+        checkoutRecovered: number;
+        trialsEndingNotified: number;
+    }> {
+        await this.ensureDefaultTemplatesSeeded();
+        const nowMs = Date.now();
+        let onboardingReminded = 0;
+        let checkoutRecovered = 0;
+        let trialsEndingNotified = 0;
+
+        // 1. Onboarding incompleto há 2h+ (contas recentes entre 2h e 48h)
+        const recentUsers = await this.userRepo.find({
+            where: { isBlocked: false, onboardingCompleted: false },
+            order: { createdAt: 'DESC' },
+            take: 200,
+        });
+        for (const u of recentUsers) {
+            if (!u.email) continue;
+            const ageHours = (nowMs - new Date(u.createdAt).getTime()) / 3_600_000;
+            if (ageHours >= 2 && ageHours <= 48) {
+                const sent = await this.dispatchTriggerForUser(
+                    'ONBOARDING_INCOMPLETE_2H',
+                    u,
+                    { accountAgeDays: Math.floor(ageHours / 24) },
+                    { enforceDailyCap: true },
+                );
+                if (sent) onboardingReminded++;
+            }
+        }
+
+        if (!this.subscriptionRepo) {
+            return { onboardingReminded, checkoutRecovered, trialsEndingNotified };
+        }
+
+        // 2. Pagamentos pendentes há mais de 30 minutos (até 24h)
+        const pendingSubs = await this.subscriptionRepo.find({
+            where: { status: SubscriptionStatus.APPROVAL_PENDING },
+            relations: ['user', 'planConfig'],
+            order: { createdAt: 'DESC' },
+            take: 150,
+        });
+        for (const sub of pendingSubs) {
+            if (!sub.user || sub.user.isBlocked || !sub.user.email) continue;
+            const minsSince = (nowMs - new Date(sub.createdAt).getTime()) / 60_000;
+            if (minsSince < 30 || minsSince > 24 * 60) continue;
+
+            const rawTier = String(sub.planConfig?.tier || 'PRO').toUpperCase();
+            const targetPlan =
+                rawTier === 'BASIC' ? 'Básico' : rawTier === 'PREMIUM' ? 'Premium' : 'Pro';
+            const sent = await this.dispatchTriggerForUser(
+                'CHECKOUT_RECOVERY_LOCAL',
+                sub.user,
+                {
+                    targetPlan,
+                    targetTier: rawTier,
+                    targetCycle: String(sub.cycle || 'MONTHLY').toUpperCase(),
+                },
+                { enforceDailyCap: true },
+            );
+            if (sent) checkoutRecovered++;
+        }
+
+        // 3. Período gratuito prestes a terminar (entre 24h e 54h restantes)
+        const activeSubs = await this.subscriptionRepo.find({
+            where: { status: SubscriptionStatus.ACTIVE },
+            relations: ['user', 'planConfig'],
+            take: 300,
+        });
+        for (const sub of activeSubs) {
+            if (!sub.user || sub.user.isBlocked || !sub.user.email || !sub.currentPeriodEnd) {
+                continue;
+            }
+            const isTrialSub =
+                String(sub.paymentMethod || '').toUpperCase() === 'TRIAL' ||
+                String(sub.paymentReference || '').toUpperCase().startsWith('TRIAL_');
+            if (!isTrialSub) continue;
+
+            const hoursLeft = (new Date(sub.currentPeriodEnd).getTime() - nowMs) / 3_600_000;
+            if (hoursLeft < 24 || hoursLeft > 54) continue;
+
+            const accs = await this.accountRepo.find({
+                where: { userId: sub.user.id, isArchived: false },
+                select: ['id'],
+            });
+            const tradesCount =
+                accs.length > 0
+                    ? await this.tradeRepo.count({ where: { accountId: In(accs.map((a) => a.id)) } })
+                    : 0;
+            const latest =
+                accs.length > 0
+                    ? await this.tradeRepo.findOne({
+                          where: { accountId: In(accs.map((a) => a.id)) },
+                          order: { closeTime: 'DESC' },
+                          select: ['symbol'],
+                      })
+                    : null;
+
+            const rawTier = String(sub.planConfig?.tier || 'PRO').toUpperCase();
+            const expiredPlan =
+                rawTier === 'BASIC' ? 'Básico' : rawTier === 'PREMIUM' ? 'Premium' : 'Pro';
+
+            const sent = await this.dispatchTriggerForUser(
+                'TRIAL_ENDING_48H',
+                sub.user,
+                {
+                    expiredPlan,
+                    tradesCount,
+                    symbol: latest?.symbol || 'seus ativos',
+                },
+                { enforceDailyCap: true },
+            );
+            if (sent) trialsEndingNotified++;
+        }
+
+        return { onboardingReminded, checkoutRecovered, trialsEndingNotified };
+    }
+
+    /**
+     * Sexta-feira pré-fim de semana: analisa comportamento de entradas da semana por trader.
+     */
+    async runPreWeekendEntryBehaviorReview(): Promise<{ reviewed: number; sent: number }> {
+        await this.ensureDefaultTemplatesSeeded();
+        const nowMs = Date.now();
+        const fiveDaysAgo = new Date(nowMs - 5 * 86_400_000);
+        const recentTrades = await this.tradeRepo.find({
+            where: { closeTime: MoreThanOrEqual(fiveDaysAgo) },
+            order: { closeTime: 'ASC' },
+            take: 3000,
+        });
+        if (recentTrades.length === 0) return { reviewed: 0, sent: 0 };
+
+        const tradesByAcc = new Map<string, TradeEntity[]>();
+        for (const t of recentTrades) {
+            const list = tradesByAcc.get(t.accountId) || [];
+            list.push(t);
+            tradesByAcc.set(t.accountId, list);
+        }
+
+        const accounts = await this.accountRepo.find({
+            where: { id: In(Array.from(tradesByAcc.keys())), isArchived: false },
+        });
+        const userTrades = new Map<string, TradeEntity[]>();
+        for (const acc of accounts) {
+            if (!acc.userId) continue;
+            const existing = userTrades.get(acc.userId) || [];
+            existing.push(...(tradesByAcc.get(acc.id) || []));
+            userTrades.set(acc.userId, existing);
+        }
+
+        let sentCount = 0;
+        for (const [userId, list] of userTrades.entries()) {
+            if (list.length < 2) continue;
+            const user = await this.userRepo.findOne({ where: { id: userId, isBlocked: false } });
+            if (!user?.email) continue;
+
+            const wins = list.filter((t) => Number(t.profit) > 0).length;
+            const wrPct = Math.round((wins / list.length) * 100);
+            const lateEntries = list.filter((t) => t.closeTime && new Date(t.closeTime).getUTCHours() >= 18).length;
+            const symbolFreq = new Map<string, number>();
+            for (const t of list) {
+                const sym = String(t.symbol || '').trim();
+                if (sym) symbolFreq.set(sym, (symbolFreq.get(sym) || 0) + 1);
+            }
+            const topSym =
+                Array.from(symbolFreq.entries()).sort((a, b) => b[1] - a[1])[0]?.[0] || 'seus ativos';
+
+            const isEn = normalizeEmailLocale(user.preferredLocale) === 'en';
+            const behaviorNote =
+                list.length >= 20
+                    ? isEn
+                        ? 'high execution volume — avoid forcing trades near Friday close'
+                        : 'volume alto de entradas — evite forçar cliques perto do fecho'
+                    : lateEntries > Math.ceil(list.length / 2)
+                      ? isEn
+                          ? 'concentration of late-day entries — stay selective before closing the week'
+                          : 'concentração de entradas no fim do dia — mantenha critério antes do fecho'
+                      : isEn
+                        ? 'balanced pace across sessions — preserve what worked this week'
+                        : 'ritmo equilibrado entre sessões — preserve a disciplina até ao fecho';
+
+            const sent = await this.dispatchTriggerForUser(
+                'PRE_WEEKEND_ENTRY_REVIEW',
+                user,
+                {
+                    tradesCount: list.length,
+                    winRate: `${wrPct}%`,
+                    symbol: topSym,
+                    entryBehaviorNote: behaviorNote,
+                },
+                { enforceDailyCap: false },
+            );
+            if (sent) sentCount++;
+        }
+
+        return { reviewed: userTrades.size, sent: sentCount };
+    }
+
+    @OnEvent('trades.imported', { async: true })
+    async handleTradesImportedForCalendar(event: {
+        userId?: string;
+        count?: number;
+        trades?: Array<any>;
+    }) {
+        const userId = String(event?.userId || '').trim();
+        if (!userId) return;
+        const todayKey = new Date().toISOString().slice(0, 10);
+        const batchCount = Array.isArray(event?.trades)
+            ? event.trades.length
+            : Math.max(1, Number(event?.count) || 1);
+        await this.redisSecurity
+            .setValue(
+                `cal:pending_fill:${userId}:${todayKey}`,
+                String(batchCount),
+                24 * 3600_000,
+            )
+            .catch(() => {});
+    }
+
+    @OnEvent('user.session.exited', { async: true })
+    async handleUserSessionExited(event: { userId?: string }) {
+        const userId = String(event?.userId || '').trim();
+        if (!userId || !this.journalRepo) return;
+
+        const todayKey = new Date().toISOString().slice(0, 10);
+        const pendingRaw = await this.redisSecurity
+            .getValue(`cal:pending_fill:${userId}:${todayKey}`)
+            .catch(() => null);
+        if (!pendingRaw) return;
+
+        const accounts = await this.accountRepo.find({
+            where: { userId, isArchived: false },
+            order: { isPrimary: 'DESC', updatedAt: 'DESC' },
+        });
+        if (accounts.length === 0) return;
+
+        const journalExists = await this.journalRepo.count({
+            where: {
+                accountId: In(accounts.map((a) => a.id)),
+                date: todayKey,
+            },
+        });
+
+        await this.redisSecurity
+            .consumeOnce(`cal:pending_fill:${userId}:${todayKey}`)
+            .catch(() => null);
+
+        if (journalExists > 0) return;
+
+        const user = await this.userRepo.findOne({ where: { id: userId, isBlocked: false } });
+        if (!user) return;
+
+        const tradesCount = Math.max(1, Number(pendingRaw) || 1);
+        const primaryAcc = accounts[0];
+        await this.dispatchTriggerForUser(
+            'TRADE_CALENDAR_REMINDER',
+            user,
+            {
+                tradesCount,
+                accountName: primaryAcc?.name || primaryAcc?.mt5Id || 'Principal',
+            },
+            { enforceDailyCap: false, bypassGlobalPushCooldown: true },
+        );
     }
 
     @OnEvent('behavior.pattern.detected')

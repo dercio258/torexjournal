@@ -1334,8 +1334,6 @@ export class SubscriptionService implements OnModuleInit {
 
         try {
             let externalTransactionId: string | null = null;
-            let checkoutUrl: string | null = null;
-
             const safeReturnBase =
                 returnUrl && /^https?:\/\//i.test(returnUrl)
                     ? returnUrl
@@ -1347,25 +1345,18 @@ export class SubscriptionService implements OnModuleInit {
                 throw new BadRequestException('Gateway Stripe indisponível para pagamentos com cartão.');
             }
 
-            const safeCancelBase = buildAppUrl('/checkout');
-            const finalCancelUrl = `${safeCancelBase}?payment_status=failed&method=card&tier=${encodeURIComponent(config.tier)}&cycle=${encodeURIComponent(cycle)}&reason=cancelled&reference=${encodeURIComponent(reference)}`;
-
-            const stripeRes = await this.stripeService.createCheckoutSession({
+            const stripeRes = await this.stripeService.createCardPaymentIntent({
                 amount: amountUsd,
                 currency: 'USD',
-                paymentMethod: 'card',
                 reference,
                 publicId: user.id,
                 productName: `Torex Journal ${config.tier} (${this.formatCycleLabelPt(cycle)})`,
                 customerEmail: user.email,
                 customerName: user.name || user.username || 'Cliente Torex Journal',
-                successUrl: finalReturnUrl,
-                cancelUrl: finalCancelUrl,
             });
-            externalTransactionId = stripeRes.sessionId;
-            checkoutUrl = stripeRes.checkoutUrl;
+            externalTransactionId = stripeRes.paymentIntentId;
 
-            this.logger.log(`Creating card subscription via Stripe for reference ${reference} (sessionId=${externalTransactionId || 'none'}).`);
+            this.logger.log(`Creating on-site card subscription via Stripe PaymentIntent for reference ${reference} (paymentIntentId=${externalTransactionId || 'none'}).`);
 
             const sub = this.subscriptionRepo.create({
                 userId,
@@ -1382,9 +1373,8 @@ export class SubscriptionService implements OnModuleInit {
                 fxRateUsed: 1,
                 gatewayMetadata: {
                     gateway: 'stripe',
-                    stripeMode: 'checkout_session',
+                    stripeMode: 'inline_elements',
                     stripeMethod: 'card',
-                    sessionId: stripeRes.sessionId,
                     paymentIntentId: stripeRes.paymentIntentId,
                     amountCents: stripeRes.amountCents,
                     currency: 'USD',
@@ -1460,12 +1450,18 @@ export class SubscriptionService implements OnModuleInit {
 
             return {
                 success: true,
+                mode: 'inline_elements' as const,
                 status: 'PENDING',
                 reference,
                 paymentId: externalTransactionId,
-                checkoutUrl,
+                paymentIntentId: stripeRes.paymentIntentId,
+                clientSecret: stripeRes.clientSecret,
+                publishableKey: stripeRes.publishableKey || null,
+                checkoutUrl: null,
+                returnUrl: finalReturnUrl,
                 amountUsd,
                 amountMzn,
+                currency: 'USD',
                 paymentMethod: 'card',
             };
         } catch (error) {

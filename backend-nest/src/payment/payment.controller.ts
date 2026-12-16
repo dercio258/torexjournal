@@ -85,8 +85,11 @@ export class PaymentController {
         const eurQuote = this.subscriptionService
             ? await this.subscriptionService.getUsdToEurQuote().catch(() => null)
             : null;
+        const publishableKey = this.stripeService?.getPublicPublishableKey() || null;
         return {
             enabled: Boolean(this.stripeService?.isConfigured()),
+            cardInlineEnabled: Boolean(this.stripeService?.isConfigured() && publishableKey),
+            publishableKey,
             epsBanks: EPS_BANKS,
             eurRate: eurQuote ? eurQuote.rate : null,
             eurRateSource: eurQuote ? eurQuote.source : null,

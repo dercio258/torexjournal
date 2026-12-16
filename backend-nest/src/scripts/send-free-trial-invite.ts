@@ -135,7 +135,7 @@ async function main() {
             if (isUserSuppressedForChannel(prefs, 'marketing') || prefs.system === false) {
                 return false;
             }
-            if (!forceResend && prefs.freeTrialInviteSentAt) {
+            if (!forceResend && prefs.freeTrialInviteSent) {
                 return false;
             }
             return true;
@@ -227,7 +227,7 @@ async function main() {
 
                     u.notificationPreferences = {
                         ...(u.notificationPreferences || {}),
-                        freeTrialInviteSentAt: new Date().toISOString(),
+                        freeTrialInviteSent: true,
                     };
                     await userRepo.save(u);
                     sentCount++;

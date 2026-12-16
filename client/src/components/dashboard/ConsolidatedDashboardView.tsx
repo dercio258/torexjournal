@@ -11,6 +11,7 @@ import {
     AlertCircle,
     ArrowRight,
 } from 'lucide-react';
+import { AiDashboardInsightsCard } from './AiDashboardInsightsCard';
 
 interface ConsolidatedDashboardViewProps {
     stats: any;
@@ -179,6 +180,13 @@ export const ConsolidatedDashboardView: React.FC<ConsolidatedDashboardViewProps>
                     </div>
                 </div>
             </div>
+
+            {/* Torex AI Insights Consolidado */}
+            <AiDashboardInsightsCard
+                accountId="all"
+                locale={locale}
+                totalTrades={stats?.totalTrades}
+            />
 
             {/* Tabela de Decomposição por Conta */}
             <div className="rounded-xl bg-surface border border-line overflow-hidden">

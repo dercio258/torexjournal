@@ -1,80 +1,434 @@
-import { Injectable, Logger, HttpException, HttpStatus } from '@nestjs/common';
+import {
+    Injectable,
+    Logger,
+    HttpException,
+    HttpStatus,
+    Optional,
+    Inject,
+    OnModuleInit,
+    OnModuleDestroy,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { HttpService } from '@nestjs/axios';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
-import { AiInsightEntity } from './ai-insight.entity';
+import { In, MoreThanOrEqual, Repository } from 'typeorm';
+import { OnEvent } from '@nestjs/event-emitter';
+import { Cron } from '@nestjs/schedule';
+import { CACHE_MANAGER } from '@nestjs/cache-manager';
+import { Cache } from 'cache-manager';
+import { firstValueFrom } from 'rxjs';
+import { AiInsightEntity, AiInsightTriggerType } from './ai-insight.entity';
 import {
-    PREMIUM_SYSTEM_PROMPT,
-    BASIC_SYSTEM_PROMPT,
+    getInsightSystemPrompt,
     buildUserPrompt,
     normalizeInsightsPayload,
+    buildDeterministicDashboardInsights,
+    NormalizedAiInsightsPayload,
+    JournalBehaviorMetrics,
+    AiInsightLocale,
 } from './prompts';
 import { PlanTier, PlanPermissionService } from '../payment/plan-permission.service';
 import { NotificationsService } from '../notifications/notifications.service';
-import { firstValueFrom } from 'rxjs';
+import { PushProducerService } from '../notifications/push/push-producer.service';
+import {
+    AiTradeAnalyzerService,
+    TraderPerformanceSnapshot,
+} from './ai-trade-analyzer.service';
+import { AccountEntity } from '../account/account.entity';
+import { TradeEntity } from '../mt5/trade.entity';
+import { DailyNoteEntity, TradeNoteEntity } from '../dashboard/journal-notes.entity';
+import { UserEntity } from '../users/user.entity';
+
+interface PendingImportBatch {
+    userId: string;
+    accountId?: string;
+    count: number;
+    symbols: Set<string>;
+    logId?: number;
+    timer?: NodeJS.Timeout;
+}
+
+interface PendingJournalBatch {
+    userId: string;
+    accountId?: string;
+    kind: string;
+    timer?: NodeJS.Timeout;
+}
+
+export interface DashboardAiInsightResponse {
+    insight: AiInsightEntity | null;
+    isGenerating: boolean;
+    canRefresh: boolean;
+    cooldownRemainingSec: number;
+    totalTrades: number;
+    accountCount: number;
+}
+
+const IMPORT_DEBOUNCE_MS = 8_000;
+const JOURNAL_DEBOUNCE_MS = 25_000;
+const JOURNAL_AUTO_COOLDOWN_MS = 2 * 3600_000;
+const MANUAL_REFRESH_COOLDOWN_MS = 5 * 60_000;
+const PERIODIC_NOTIFY_COOLDOWN_MS = 24 * 3600_000;
+const DASHBOARD_CACHE_TTL_MS = 60_000;
 
 @Injectable()
-export class AiService {
+export class AiService implements OnModuleInit, OnModuleDestroy {
     private readonly logger = new Logger(AiService.name);
 
-    constructor(
-        private configService: ConfigService,
-        private httpService: HttpService,
-        @InjectRepository(AiInsightEntity)
-        private aiInsightRepo: Repository<AiInsightEntity>,
-        private notificationsService: NotificationsService,
-        private planPermissionService: PlanPermissionService
-    ) { }
+    private readonly pendingImports = new Map<string, PendingImportBatch>();
+    private readonly pendingJournals = new Map<string, PendingJournalBatch>();
+    private readonly inFlightKeys = new Set<string>();
+    private readonly lastJournalAutoRunAt = new Map<string, number>();
+    private readonly lastManualRefreshAt = new Map<string, number>();
+    private readonly lastPeriodicNotifyAt = new Map<string, number>();
 
-    async generateInsights(accountId: string, userId: string, metrics: any, logId?: number) {
+    constructor(
+        private readonly configService: ConfigService,
+        private readonly httpService: HttpService,
+        @InjectRepository(AiInsightEntity)
+        private readonly aiInsightRepo: Repository<AiInsightEntity>,
+        private readonly notificationsService: NotificationsService,
+        private readonly planPermissionService: PlanPermissionService,
+        @Optional() private readonly aiTradeAnalyzer?: AiTradeAnalyzerService,
+        @Optional()
+        @InjectRepository(AccountEntity)
+        private readonly accountRepo?: Repository<AccountEntity>,
+        @Optional()
+        @InjectRepository(TradeEntity)
+        private readonly tradeRepo?: Repository<TradeEntity>,
+        @Optional()
+        @InjectRepository(DailyNoteEntity)
+        private readonly dailyNoteRepo?: Repository<DailyNoteEntity>,
+        @Optional()
+        @InjectRepository(TradeNoteEntity)
+        private readonly tradeNoteRepo?: Repository<TradeNoteEntity>,
+        @Optional()
+        @InjectRepository(UserEntity)
+        private readonly userRepo?: Repository<UserEntity>,
+        @Optional() private readonly pushProducer?: PushProducerService,
+        @Optional()
+        @Inject(CACHE_MANAGER)
+        private readonly cacheManager?: Cache,
+    ) {}
+
+    async onModuleInit() {
+        if (typeof (this.aiInsightRepo as any)?.query !== 'function') {
+            return;
+        }
+        try {
+            await this.aiInsightRepo.query(
+                `ALTER TABLE "ai_insights" ADD COLUMN IF NOT EXISTS "user_id" character varying(64)`,
+            );
+            await this.aiInsightRepo.query(
+                `ALTER TABLE "ai_insights" ADD COLUMN IF NOT EXISTS "trigger_type" character varying(32) DEFAULT 'MANUAL'`,
+            );
+            await this.aiInsightRepo.query(
+                `ALTER TABLE "ai_insights" ADD COLUMN IF NOT EXISTS "locale" character varying(8) DEFAULT 'pt'`,
+            );
+            await this.aiInsightRepo.query(
+                `ALTER TABLE "ai_insights" ADD COLUMN IF NOT EXISTS "metadata" jsonb`,
+            );
+            await this.aiInsightRepo.query(
+                `CREATE INDEX IF NOT EXISTS "idx_ai_insights_user_created" ON "ai_insights" ("user_id", "created_at" DESC)`,
+            );
+            await this.aiInsightRepo.query(
+                `CREATE INDEX IF NOT EXISTS "idx_ai_insights_account_created" ON "ai_insights" ("account_id", "created_at" DESC)`,
+            );
+        } catch (err: any) {
+            this.logger.warn(
+                `Idempotent schema check warning on ai_insights: ${err?.message || err}`,
+            );
+        }
+    }
+
+    onModuleDestroy() {
+        for (const batch of this.pendingImports.values()) {
+            if (batch.timer) clearTimeout(batch.timer);
+        }
+        this.pendingImports.clear();
+        for (const batch of this.pendingJournals.values()) {
+            if (batch.timer) clearTimeout(batch.timer);
+        }
+        this.pendingJournals.clear();
+    }
+
+    private cacheKey(userId: string, accountId: string | undefined, locale: AiInsightLocale) {
+        return `ai:dashboard-insight:v1:${userId}:${accountId || 'all'}:${locale}`;
+    }
+
+    private async invalidateInsightCaches(userId: string, accountId?: string) {
+        if (!this.cacheManager) return;
+        const keys = [
+            this.cacheKey(userId, accountId, 'pt'),
+            this.cacheKey(userId, accountId, 'en'),
+            this.cacheKey(userId, undefined, 'pt'),
+            this.cacheKey(userId, undefined, 'en'),
+        ];
+        await Promise.all(
+            keys.map((k) => this.cacheManager!.del(k).catch(() => {})),
+        );
+    }
+
+    private async resolveUserLocale(
+        userId: string,
+        requestedLocale?: string,
+    ): Promise<AiInsightLocale> {
+        if (requestedLocale === 'en') return 'en';
+        if (requestedLocale === 'pt') return 'pt';
+        if (!this.userRepo || typeof this.userRepo.findOne !== 'function') {
+            return 'pt';
+        }
+        try {
+            const user = await this.userRepo.findOne({
+                where: { id: userId },
+                select: ['id', 'preferredLocale'],
+            });
+            return user?.preferredLocale === 'en' ? 'en' : 'pt';
+        } catch {
+            return 'pt';
+        }
+    }
+
+    private async resolveTargetAccount(
+        userId: string,
+        preferredAccountId?: string,
+    ): Promise<AccountEntity | null> {
+        if (!this.accountRepo || typeof this.accountRepo.find !== 'function') {
+            return null;
+        }
+        const accounts = await this.accountRepo.find({
+            where: { userId, isArchived: false },
+            order: { isPrimary: 'DESC', lastSeen: 'DESC', createdAt: 'DESC' },
+        });
+        if (accounts.length === 0) return null;
+        if (preferredAccountId) {
+            const matched = accounts.find((a) => a.id === preferredAccountId);
+            if (matched) return matched;
+        }
+        return accounts[0];
+    }
+
+    async computeJournalBehavior(
+        userId: string,
+        accountId: string,
+        snapshot?: Partial<TraderPerformanceSnapshot> | null,
+    ): Promise<JournalBehaviorMetrics> {
+        const activeDaysCount = Number(snapshot?.activeDaysCount || 0);
+        const dailyNotesCount = Number(snapshot?.dailyNotesCount || 0);
+        const tradeNotesCount = Number(snapshot?.tradeNotesCount || 0);
+        const journalCoveragePct = Number(snapshot?.journalCoveragePct || 0);
+
+        let daysSinceLastJournal: number | null = null;
+        let unjournaledRecentTradesCount = 0;
+        let journaledDaysWinRate: number | null = null;
+        let unjournaledDaysWinRate: number | null = null;
+        let journaledDaysNetPnl: number | null = null;
+        let unjournaledDaysNetPnl: number | null = null;
+
+        try {
+            const since60d = new Date(Date.now() - 60 * 86_400_000);
+            const since14d = new Date(Date.now() - 14 * 86_400_000);
+
+            const [latestDailyNotes, recentTradeNotes, recentTrades] = await Promise.all([
+                this.dailyNoteRepo && typeof this.dailyNoteRepo.find === 'function'
+                    ? this.dailyNoteRepo.find({
+                          where: { userId },
+                          order: { date: 'DESC' },
+                          take: 90,
+                      })
+                    : Promise.resolve([] as DailyNoteEntity[]),
+                this.tradeNoteRepo && typeof this.tradeNoteRepo.find === 'function'
+                    ? this.tradeNoteRepo.find({
+                          where: { userId },
+                          order: { updatedAt: 'DESC' },
+                          take: 150,
+                      })
+                    : Promise.resolve([] as TradeNoteEntity[]),
+                this.tradeRepo && typeof this.tradeRepo.find === 'function'
+                    ? this.tradeRepo.find({
+                          where: {
+                              accountId,
+                              status: 'CLOSED',
+                              closeTime: MoreThanOrEqual(since60d),
+                          },
+                          order: { closeTime: 'DESC' },
+                          take: 250,
+                      })
+                    : Promise.resolve([] as TradeEntity[]),
+            ]);
+
+            const relevantDailyNotes = latestDailyNotes.filter(
+                (n) =>
+                    (n.accountKey === accountId || n.accountKey === 'all') &&
+                    ((n.content && n.content.trim().length > 0) ||
+                        Boolean(n.mood) ||
+                        Boolean(n.marketBias)),
+            );
+
+            const notedDateSet = new Set(
+                relevantDailyNotes.map((n) => String(n.date).slice(0, 10)),
+            );
+            const notedTradeIdSet = new Set(
+                recentTradeNotes
+                    .filter((tn) => (tn.content && tn.content.trim().length > 0) || Boolean(tn.setup) || Boolean(tn.lessons))
+                    .map((tn) => tn.tradeId),
+            );
+
+            let latestEntryMs: number | null = null;
+            if (relevantDailyNotes.length > 0) {
+                const topDateStr = String(relevantDailyNotes[0].date).slice(0, 10);
+                const parsed = Date.parse(`${topDateStr}T12:00:00Z`);
+                if (Number.isFinite(parsed)) latestEntryMs = parsed;
+            }
+            if (recentTradeNotes.length > 0 && recentTradeNotes[0].updatedAt) {
+                const tnMs = new Date(recentTradeNotes[0].updatedAt).getTime();
+                if (Number.isFinite(tnMs) && (latestEntryMs === null || tnMs > latestEntryMs)) {
+                    latestEntryMs = tnMs;
+                }
+            }
+            if (latestEntryMs !== null) {
+                daysSinceLastJournal = Math.max(
+                    0,
+                    Math.floor((Date.now() - latestEntryMs) / 86_400_000),
+                );
+            }
+
+            if (recentTrades.length > 0) {
+                let jTrades = 0;
+                let jWins = 0;
+                let jPnl = 0;
+                let uTrades = 0;
+                let uWins = 0;
+                let uPnl = 0;
+
+                for (const t of recentTrades) {
+                    const closeDt = t.closeTime ? new Date(t.closeTime) : null;
+                    if (!closeDt) continue;
+                    const dateStr = closeDt.toISOString().slice(0, 10);
+                    const pnl =
+                        t.netPnl !== null && t.netPnl !== undefined
+                            ? Number(t.netPnl)
+                            : Number(t.profit || 0) +
+                              Number(t.commission || 0) +
+                              Number(t.swap || 0) +
+                              Number(t.fees || 0);
+
+                    const hasJournalForTrade = notedTradeIdSet.has(t.id) || notedDateSet.has(dateStr);
+                    if (closeDt >= since14d && !hasJournalForTrade) {
+                        unjournaledRecentTradesCount += 1;
+                    }
+
+                    if (notedDateSet.has(dateStr)) {
+                        jTrades += 1;
+                        if (pnl > 0) jWins += 1;
+                        jPnl += pnl;
+                    } else {
+                        uTrades += 1;
+                        if (pnl > 0) uWins += 1;
+                        uPnl += pnl;
+                    }
+                }
+
+                if (jTrades >= 2) {
+                    journaledDaysWinRate = Number(((jWins / jTrades) * 100).toFixed(1));
+                    journaledDaysNetPnl = Number(jPnl.toFixed(2));
+                }
+                if (uTrades >= 2) {
+                    unjournaledDaysWinRate = Number(((uWins / uTrades) * 100).toFixed(1));
+                    unjournaledDaysNetPnl = Number(uPnl.toFixed(2));
+                }
+            }
+        } catch (err: any) {
+            this.logger.warn(
+                `Failed to compute extended journal behavior for account ${accountId}: ${err?.message || err}`,
+            );
+        }
+
+        let journalStatus: JournalBehaviorMetrics['journalStatus'] = 'MODERATE';
+        if (dailyNotesCount === 0 && tradeNotesCount === 0) {
+            journalStatus = 'EMPTY';
+        } else if (
+            (daysSinceLastJournal !== null && daysSinceLastJournal >= 3) ||
+            journalCoveragePct < 35
+        ) {
+            journalStatus = 'NEGLECTED';
+        } else if (journalCoveragePct >= 65 && (daysSinceLastJournal ?? 0) <= 2) {
+            journalStatus = 'STRONG';
+        }
+
+        return {
+            daysSinceLastJournal,
+            unjournaledRecentTradesCount,
+            journaledDaysWinRate,
+            unjournaledDaysWinRate,
+            journaledDaysNetPnl,
+            unjournaledDaysNetPnl,
+            journalCoveragePct,
+            dailyNotesCount,
+            tradeNotesCount,
+            activeDaysCount,
+            journalStatus,
+        };
+    }
+
+    private async invokeLlmForInsights(
+        systemPrompt: string,
+        userPrompt: string,
+        accountId: string,
+    ): Promise<NormalizedAiInsightsPayload | null> {
         const geminiToken =
             this.configService.get<string>('GEMINI_API_KEY') ||
             this.configService.get<string>('api_token_gemin');
-        const userPlan = await this.planPermissionService.getUserPlan(userId);
-        const isAdvancedPlan = userPlan === PlanTier.PREMIUM || userPlan === PlanTier.PRO;
-        const systemPrompt = isAdvancedPlan ? PREMIUM_SYSTEM_PROMPT : BASIC_SYSTEM_PROMPT;
-        const userPrompt = buildUserPrompt(JSON.stringify({ metrics, tier: userPlan }, null, 2));
 
         if (geminiToken) {
             try {
                 const body = {
                     systemInstruction: {
-                        parts: [{ text: systemPrompt }]
+                        parts: [{ text: systemPrompt }],
                     },
-                    contents: [{
-                        parts: [{ text: userPrompt }]
-                    }],
+                    contents: [
+                        {
+                            parts: [{ text: userPrompt }],
+                        },
+                    ],
                     generationConfig: {
                         temperature: 0.15,
-                        responseMimeType: "application/json",
+                        responseMimeType: 'application/json',
                         responseSchema: {
-                            type: "object",
+                            type: 'object',
                             properties: {
-                                headline: { type: "string" },
+                                headline: { type: 'string' },
                                 insights: {
-                                    type: "array",
+                                    type: 'array',
                                     items: {
-                                        type: "object",
+                                        type: 'object',
                                         properties: {
-                                            text: { type: "string" },
+                                            title: { type: 'string' },
+                                            category: {
+                                                type: 'string',
+                                                enum: ['RISK', 'EDGE', 'JOURNAL', 'DISCIPLINE', 'PSYCHOLOGY'],
+                                            },
+                                            text: { type: 'string' },
                                             severity: {
-                                                type: "string",
-                                                enum: ["green", "yellow", "red"]
-                                            }
+                                                type: 'string',
+                                                enum: ['green', 'yellow', 'red'],
+                                            },
+                                            evidence: { type: 'string' },
+                                            ctaPath: { type: 'string' },
+                                            ctaLabel: { type: 'string' },
                                         },
-                                        required: ["text", "severity"]
-                                    }
+                                        required: ['text', 'severity'],
+                                    },
                                 },
                                 actions: {
-                                    type: "array",
-                                    items: { type: "string" }
+                                    type: 'array',
+                                    items: { type: 'string' },
                                 },
-                                notify: { type: "boolean" }
+                                notify: { type: 'boolean' },
                             },
-                            required: ["headline", "insights", "actions", "notify"]
-                        }
-                    }
+                            required: ['headline', 'insights', 'actions', 'notify'],
+                        },
+                    },
                 };
 
                 const configuredModel = (
@@ -102,14 +456,18 @@ export class AiService {
                     const candidateModel = candidates[i];
                     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(candidateModel)}:generateContent`;
                     try {
-                        this.logger.log(`Requesting insights from Gemini API (${candidateModel}) for account ${accountId}...`);
-                        response = await firstValueFrom(this.httpService.post(url, body, {
-                            headers: {
-                                'Content-Type': 'application/json',
-                                'x-goog-api-key': geminiToken,
-                            },
-                            timeout: 45000 // 45s timeout
-                        }));
+                        this.logger.log(
+                            `Requesting insights from Gemini API (${candidateModel}) for account ${accountId}...`,
+                        );
+                        response = await firstValueFrom(
+                            this.httpService.post(url, body, {
+                                headers: {
+                                    'Content-Type': 'application/json',
+                                    'x-goog-api-key': geminiToken,
+                                },
+                                timeout: 45000,
+                            }),
+                        );
                         break;
                     } catch (err: any) {
                         lastErr = err;
@@ -126,157 +484,814 @@ export class AiService {
                             throw err;
                         }
                         this.logger.warn(
-                            `Gemini API (${candidateModel}) unavailable (${status || err?.code || err?.message}). Retrying with ${candidates[i + 1]}...`
+                            `Gemini API (${candidateModel}) unavailable (${status || err?.code || err?.message}). Retrying with ${candidates[i + 1]}...`,
                         );
                     }
                 }
                 if (!response) {
-                    throw lastErr || new Error("No response returned from Gemini API");
+                    throw lastErr || new Error('No response returned from Gemini API');
                 }
 
                 const candidate = response.data?.candidates?.[0];
                 const contentText = candidate?.content?.parts?.[0]?.text;
                 if (!contentText) {
-                    throw new Error("No text content returned from Gemini API");
+                    throw new Error('No text content returned from Gemini API');
                 }
 
-                const cleanJson = contentText.replace(/```json/gi, '').replace(/```/g, '').trim();
+                const cleanJson = contentText
+                    .replace(/```json/gi, '')
+                    .replace(/```/g, '')
+                    .trim();
                 const parsed = JSON.parse(cleanJson);
                 const result = normalizeInsightsPayload(parsed);
-                if (!result) {
-                    throw new Error("Invalid insights schema returned from Gemini API");
+                if (result) {
+                    return result;
                 }
-
-                // Save to DB
-                const insightEntity = this.aiInsightRepo.create({
-                    accountId,
-                    importLogId: logId,
-                    headline: result.headline,
-                    insights: result.insights,
-                    actions: result.actions,
-                });
-
-                await this.aiInsightRepo.save(insightEntity);
-                this.logger.log(`AI Insights (Gemini) saved successfully for account ${accountId}`);
-
-                // Send Notification if requested by the AI
-                if (result.notify) {
-                    const title = isAdvancedPlan ? '⚠️ Alerta de IA Torex' : 'ℹ️ Alerta do Sistema Torex';
-                    const message = isAdvancedPlan
-                        ? `O assistente identificou avisos de alto risco: ${result.headline}`
-                        : `Novo resumo de performance disponível: ${result.headline}`;
-
-                    this.notificationsService.create(userId, {
-                        title,
-                        message,
-                        type: (result.notify === true ? 'WARNING' : 'INFO') as any
-                    }).catch(e => this.logger.warn(`Failed to notify AI alert: ${e.message}`));
-                }
-
-                return insightEntity;
-
             } catch (geminiErr: any) {
-                this.logger.warn(`Gemini API failed: ${geminiErr.message}. Falling back to old AI endpoint...`);
+                this.logger.warn(
+                    `Gemini API insight generation skipped/failed: ${geminiErr?.message || geminiErr}`,
+                );
             }
         }
 
-        // --- FALLBACK TO PREVIOUS AI API FLOW ---
+        // --- Optional Fallback Remote/Local LLaMA endpoint (only if explicitly configured) ---
         const iaEndpoint = this.configService.get<string>('IA_ENDPOINT');
         const iaApiKey = this.configService.get<string>('IA_API_KEY');
+        if (!iaEndpoint) {
+            return null;
+        }
 
-        let url = iaEndpoint;
+        const isProd = this.configService.get<string>('NODE_ENV') === 'production';
+        const isLocal =
+            iaEndpoint.startsWith('http://127.0.0.1') ||
+            iaEndpoint.startsWith('http://localhost');
+        if (isProd && iaEndpoint.startsWith('http://') && !isLocal) {
+            throw new HttpException(
+                'IA_ENDPOINT deve utilizar HTTPS em produção para proteger dados financeiros em trânsito.',
+                HttpStatus.BAD_GATEWAY,
+            );
+        }
+
         const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-
-        if (!url) {
-            const host = this.configService.get<string>('LLAMA_SERVER_HOST') || '127.0.0.1';
-            const port = this.configService.get<string>('LLAMA_SERVER_PORT') || '8080';
-            url = `http://${host}:${port}/v1/chat/completions`;
-        } else {
-            const isProd = this.configService.get<string>('NODE_ENV') === 'production';
-            const isLocal = url.startsWith('http://127.0.0.1') || url.startsWith('http://localhost');
-            if (isProd && url.startsWith('http://') && !isLocal) {
-                throw new HttpException(
-                    'IA_ENDPOINT deve utilizar HTTPS em produção para proteger dados financeiros em trânsito.',
-                    HttpStatus.BAD_GATEWAY,
-                );
-            }
-            if (iaApiKey) {
-                headers['Authorization'] = `Bearer ${iaApiKey}`;
-            }
+        if (iaApiKey) {
+            headers['Authorization'] = `Bearer ${iaApiKey}`;
         }
 
         const body = {
-            model: "mistral",
+            model: 'mistral',
             messages: [
-                { role: "system", content: systemPrompt },
-                { role: "user", content: userPrompt }
+                { role: 'system', content: systemPrompt },
+                { role: 'user', content: userPrompt },
             ],
-            temperature: 0.3,
-            n_predict: 600,
-            max_tokens: 600,
-            response_format: { type: "json_object" }
+            temperature: 0.25,
+            n_predict: 700,
+            max_tokens: 700,
+            response_format: { type: 'json_object' },
         };
 
         try {
-            if (iaEndpoint) {
-                this.logger.log(`Requesting insights from Remote IA Endpoint at ${url} for account ${accountId}...`);
-            } else {
-                this.logger.log(`Requesting insights from local LLaMA Server at ${url} for account ${accountId}...`);
+            this.logger.log(
+                `Requesting insights from Remote IA Endpoint at ${iaEndpoint} for account ${accountId}...`,
+            );
+            const response = await firstValueFrom(
+                this.httpService.post(iaEndpoint, body, {
+                    headers,
+                    timeout: 60000,
+                }),
+            );
+            const contentString = response.data?.choices?.[0]?.message?.content || '{}';
+            const cleanString = contentString
+                .replace(/```json/gi, '')
+                .replace(/```/g, '')
+                .trim();
+            const parsed = JSON.parse(cleanString);
+            return normalizeInsightsPayload(parsed);
+        } catch (err: any) {
+            this.logger.warn(
+                `Remote IA Endpoint insight fallback failed: ${err?.message || err}`,
+            );
+            return null;
+        }
+    }
+
+    async generateDashboardInsight(options: {
+        userId: string;
+        accountId: string;
+        triggerType: AiInsightTriggerType;
+        importCount?: number;
+        importSymbols?: string[];
+        logId?: number;
+        locale?: AiInsightLocale;
+        metricsOverride?: any;
+        notifyUser?: boolean;
+    }): Promise<AiInsightEntity | null> {
+        const { userId, accountId, triggerType } = options;
+        const lockKey = `${userId}:${accountId}`;
+        if (this.inFlightKeys.has(lockKey)) {
+            this.logger.debug(`Insight generation already in flight for ${lockKey}`);
+            return null;
+        }
+        this.inFlightKeys.add(lockKey);
+
+        try {
+            const locale = await this.resolveUserLocale(userId, options.locale);
+            const userPlan = await this.planPermissionService.getUserPlan(userId);
+            const isAdvancedPlan =
+                userPlan === PlanTier.PREMIUM || userPlan === PlanTier.PRO;
+
+            let snapshot: TraderPerformanceSnapshot | null = null;
+            if (this.aiTradeAnalyzer && !options.metricsOverride) {
+                snapshot = await this.aiTradeAnalyzer.buildSnapshot(userId, accountId);
             }
 
-            const response = await firstValueFrom(this.httpService.post(url, body, {
-                headers,
-                timeout: 880000 // 8 minutes timeout
-            }));
+            const effectiveMetrics: any = snapshot || options.metricsOverride || {};
+            const journalBehavior = await this.computeJournalBehavior(
+                userId,
+                accountId,
+                snapshot || effectiveMetrics,
+            );
 
-            const data = response.data;
-            const contentString = data.choices[0]?.message?.content || '{}';
+            const totalTrades = Number(effectiveMetrics?.totalTrades || 0);
+            if (totalTrades === 0 && !options.metricsOverride && triggerType !== 'MANUAL') {
+                return null;
+            }
 
-            const cleanString = contentString.replace(/```json/gi, '').replace(/```/g, '').trim();
-            const parsed = JSON.parse(cleanString);
-            const result = normalizeInsightsPayload(parsed);
+            const promptInput = {
+                triggerType,
+                importContext:
+                    triggerType === 'IMPORT'
+                        ? {
+                              importedTradesCount: options.importCount || 1,
+                              importedSymbols: (options.importSymbols || []).slice(0, 6),
+                          }
+                        : undefined,
+                tier: userPlan,
+                performance: snapshot
+                    ? {
+                          accountLabel: snapshot.accountLabel,
+                          currency: snapshot.currency,
+                          totalTrades: snapshot.totalTrades,
+                          wins: snapshot.wins,
+                          losses: snapshot.losses,
+                          winRate: snapshot.winRate,
+                          netPnl: snapshot.netPnl,
+                          profitFactor: snapshot.profitFactor,
+                          expectancy: snapshot.expectancy,
+                          payoffRatio: snapshot.payoffRatio,
+                          maxDrawdown: snapshot.maxDrawdown,
+                          slDisciplinePct: snapshot.slDisciplinePct,
+                          currentStreak: snapshot.currentStreak,
+                          maxLossStreak: snapshot.maxLossStreak,
+                          recent7d: snapshot.recent7d,
+                          recent14d: snapshot.recent14d,
+                          bestSymbol: snapshot.bestSymbol,
+                          worstSymbol: snapshot.worstSymbol,
+                          bestSession: snapshot.bestSession,
+                          worstSession: snapshot.worstSession,
+                          topSetups: snapshot.topSetups,
+                          topLessons: snapshot.topLessons,
+                          overtradingDaysCount: snapshot.overtradingDays.length,
+                          adversePsychSummary: snapshot.adversePsychSummary,
+                          torexScore: snapshot.torexScore,
+                          healthScore: snapshot.healthScore,
+                      }
+                    : effectiveMetrics,
+                journalBehavior,
+            };
+
+            const systemPrompt = getInsightSystemPrompt(isAdvancedPlan, locale);
+            const userPrompt = buildUserPrompt(JSON.stringify(promptInput, null, 2), locale);
+
+            let generatedBy: 'llm' | 'deterministic' = 'llm';
+            let result = await this.invokeLlmForInsights(systemPrompt, userPrompt, accountId);
 
             if (!result) {
-                throw new Error("Invalid schema returned from AI model");
+                generatedBy = 'deterministic';
+                result = buildDeterministicDashboardInsights(
+                    snapshot || effectiveMetrics,
+                    journalBehavior,
+                    locale,
+                    triggerType,
+                );
             }
 
+            const metadata = {
+                generatedBy,
+                journalCoveragePct: journalBehavior.journalCoveragePct,
+                daysSinceLastJournal: journalBehavior.daysSinceLastJournal,
+                unjournaledRecentTradesCount: journalBehavior.unjournaledRecentTradesCount,
+                journalStatus: journalBehavior.journalStatus,
+                journaledDaysWinRate: journalBehavior.journaledDaysWinRate,
+                unjournaledDaysWinRate: journalBehavior.unjournaledDaysWinRate,
+                totalTrades,
+                winRate: Number(effectiveMetrics?.winRate || 0),
+                profitFactor: Number(effectiveMetrics?.profitFactor || 0),
+                netPnl: Number(effectiveMetrics?.netPnl || 0),
+                torexScore: effectiveMetrics?.torexScore ?? null,
+                currency: effectiveMetrics?.currency || 'USD',
+                accountLabel: effectiveMetrics?.accountLabel || null,
+                importCount: options.importCount ?? null,
+                importSymbols: options.importSymbols?.slice(0, 6) ?? null,
+                notifyRequested: Boolean(result.notify),
+            };
+
             const insightEntity = this.aiInsightRepo.create({
+                userId,
                 accountId,
-                importLogId: logId,
+                importLogId: options.logId,
+                triggerType,
+                locale,
                 headline: result.headline,
                 insights: result.insights,
                 actions: result.actions,
+                metadata,
             });
 
-            await this.aiInsightRepo.save(insightEntity);
-            this.logger.log(`AI Insights saved successfully for account ${accountId}`);
+            const saved = await this.aiInsightRepo.save(insightEntity);
+            await this.invalidateInsightCaches(userId, accountId);
+            this.logger.log(
+                `AI Insights (${generatedBy}, ${triggerType}) saved for user=${userId} account=${accountId}`,
+            );
 
-            if (result.notify) {
-                const title = isAdvancedPlan ? '⚠️ Alerta de IA Torex' : 'ℹ️ Alerta do Sistema Torex';
-                const message = isAdvancedPlan
-                    ? `O assistente identificou avisos de alto risco: ${result.headline}`
-                    : `Novo resumo de performance disponível: ${result.headline}`;
+            const hasRedSeverity = result.insights.some((i) => i.severity === 'red');
+            const shouldNotify =
+                Boolean(options.notifyUser) ||
+                (triggerType === 'IMPORT' && result.notify);
 
-                this.notificationsService.create(userId, {
-                    title,
-                    message,
-                    type: (result.notify === true ? 'WARNING' : 'INFO') as any
-                }).catch(e => this.logger.warn(`Failed to notify AI alert: ${e.message}`));
+            if (shouldNotify) {
+                await this.dispatchInsightNotifications({
+                    userId,
+                    triggerType,
+                    locale,
+                    headline: result.headline,
+                    hasRedSeverity,
+                    importCount: options.importCount,
+                    journalBehavior,
+                    insightId: saved.id,
+                });
             }
 
-            return insightEntity;
-
-        } catch (e: any) {
-            this.logger.error(`AI Insight Generation Failed: ${e.message}`);
-            return null;
+            return saved;
+        } finally {
+            this.inFlightKeys.delete(lockKey);
         }
+    }
+
+    private async dispatchInsightNotifications(params: {
+        userId: string;
+        triggerType: AiInsightTriggerType;
+        locale: AiInsightLocale;
+        headline: string;
+        hasRedSeverity: boolean;
+        importCount?: number;
+        journalBehavior: JournalBehaviorMetrics;
+        insightId: string;
+    }) {
+        const {
+            userId,
+            triggerType,
+            locale,
+            headline,
+            hasRedSeverity,
+            importCount,
+            journalBehavior,
+            insightId,
+        } = params;
+        const isEn = locale === 'en';
+        const notifType = hasRedSeverity ? 'WARNING' : 'INFO';
+
+        let inAppTitle: string;
+        let inAppMessage: string;
+        let pushTitle: string;
+        let pushBody: string;
+        let pushTag: string;
+
+        if (triggerType === 'IMPORT') {
+            const countLabel = Math.max(1, Number(importCount) || 1);
+            inAppTitle = isEn
+                ? `✨ Torex AI analyzed ${countLabel} imported trade${countLabel > 1 ? 's' : ''}`
+                : `✨ Torex AI analisou ${countLabel} operação${countLabel > 1 ? 'ões' : ''} importada${countLabel > 1 ? 's' : ''}`;
+            inAppMessage = headline;
+            pushTag = 'ai-import-insight';
+            pushTitle = isEn
+                ? 'New AI insight after trade sync'
+                : 'Novo insight da Torex AI pós-importação';
+            pushBody = isEn
+                ? `${countLabel} new execution${countLabel > 1 ? 's' : ''} analyzed. Open your Dashboard to inspect edge & journal signals.`
+                : `${countLabel} nova${countLabel > 1 ? 's' : ''} operação${countLabel > 1 ? 'ões' : ''} analisada${countLabel > 1 ? 's' : ''}. Veja os novos sinais no Dashboard.`;
+        } else {
+            const neglectedJournal =
+                journalBehavior.journalStatus === 'NEGLECTED' ||
+                journalBehavior.journalStatus === 'EMPTY';
+            inAppTitle = neglectedJournal
+                ? isEn
+                    ? '📓 Torex AI: Journal & performance check ready'
+                    : '📓 Torex AI: Diagnóstico de Diário e performance'
+                : isEn
+                  ? '🧠 New Torex AI behavioral insight'
+                  : '🧠 Novo insight comportamental Torex AI';
+            inAppMessage = headline;
+            pushTag = 'ai-periodic-insight';
+            pushTitle = neglectedJournal
+                ? isEn
+                    ? 'AI behavioral & journal check'
+                    : 'Revisão de diário e comportamento IA'
+                : isEn
+                  ? 'New Torex AI edge insight'
+                  : 'Novo insight de performance disponível';
+            pushBody = neglectedJournal
+                ? isEn
+                    ? 'Your recent trades need journal context. Check your updated AI insights on the Dashboard.'
+                    : 'Suas operações recentes precisam de contexto no Diário. Confira seu novo diagnóstico no Dashboard.'
+                : isEn
+                  ? 'Torex AI refreshed your behavioral & execution diagnostics. Tap to review.'
+                  : 'A Torex AI atualizou seu diagnóstico comportamental e de execução no Dashboard.';
+        }
+
+        try {
+            await this.notificationsService.create(
+                userId,
+                {
+                    title: inAppTitle,
+                    message: inAppMessage,
+                    type: notifType as any,
+                    actionUrl: '/dashboard#ai-insights',
+                    actionLabel: isEn ? 'View AI Insights' : 'Ver Insights IA',
+                    metadata: {
+                        category: 'ai_dashboard_insight',
+                        insightId,
+                        triggerType,
+                    },
+                },
+                { skipEmail: true },
+            );
+        } catch (err: any) {
+            this.logger.warn(
+                `Failed to create in-app AI notification for ${userId}: ${err?.message || err}`,
+            );
+        }
+
+        if (this.pushProducer) {
+            try {
+                const canPush = await this.pushProducer.reservePushQuota(userId, pushTag);
+                if (canPush) {
+                    await this.pushProducer.enqueueRawPush(
+                        {
+                            userId,
+                            title: pushTitle,
+                            body: pushBody,
+                            url: '/dashboard?from=ai_insight#ai-insights',
+                            tag: pushTag,
+                            actionLabel: isEn ? 'Inspect Dashboard' : 'Ver no Dashboard',
+                            priority: hasRedSeverity ? 'high' : 'normal',
+                        },
+                        {
+                            jobId: `${pushTag}:${userId}:${Math.floor(Date.now() / 60_000)}`,
+                        },
+                    );
+                }
+            } catch (err: any) {
+                this.logger.warn(
+                    `Failed to enqueue Web Push for AI insight (${userId}): ${err?.message || err}`,
+                );
+            }
+        }
+    }
+
+    /**
+     * Legacy entrypoint preserved for backward compatibility with POST /ai/generate.
+     */
+    async generateInsights(accountId: string, userId: string, metrics: any, logId?: number) {
+        return this.generateDashboardInsight({
+            userId,
+            accountId,
+            triggerType: 'MANUAL',
+            metricsOverride: metrics,
+            logId,
+            notifyUser: false,
+        });
     }
 
     async getInsightsByAccount(accountId: string) {
         return this.aiInsightRepo.find({
             where: { accountId },
             order: { createdAt: 'DESC' },
-            take: 10
+            take: 10,
         });
+    }
+
+    @OnEvent('trades.imported', { async: true })
+    handleTradesImportedEvent(event: {
+        userId?: string;
+        accountId?: string;
+        count?: number;
+        symbols?: string[];
+        trades?: Array<{ symbol?: string }>;
+        logId?: number;
+    }) {
+        const userId = String(event?.userId || '').trim();
+        if (!userId) return;
+
+        const accountKey = event?.accountId ? String(event.accountId).trim() : 'primary';
+        const batchKey = `${userId}:${accountKey}`;
+        const existing = this.pendingImports.get(batchKey);
+
+        const eventTrades = Array.isArray(event.trades) ? event.trades : [];
+        const addCount =
+            eventTrades.length > 0
+                ? eventTrades.length
+                : Math.max(1, Number(event.count) || 1);
+
+        const symbols = existing?.symbols || new Set<string>();
+        if (Array.isArray(event.symbols)) {
+            for (const s of event.symbols) {
+                if (s) symbols.add(String(s).trim());
+            }
+        }
+        for (const t of eventTrades) {
+            if (t?.symbol) symbols.add(String(t.symbol).trim());
+        }
+
+        if (existing?.timer) {
+            clearTimeout(existing.timer);
+        }
+
+        const timer = setTimeout(() => {
+            this.processPendingImportInsight(batchKey).catch((err) => {
+                this.logger.warn(
+                    `Failed processing post-import AI insight (${batchKey}): ${err?.message || err}`,
+                );
+            });
+        }, IMPORT_DEBOUNCE_MS);
+        timer.unref?.();
+
+        this.pendingImports.set(batchKey, {
+            userId,
+            accountId: event?.accountId,
+            count: (existing?.count || 0) + addCount,
+            symbols,
+            logId: event.logId ?? existing?.logId,
+            timer,
+        });
+    }
+
+    async processPendingImportInsight(batchKey: string): Promise<AiInsightEntity | null> {
+        const batch = this.pendingImports.get(batchKey);
+        if (!batch) return null;
+        if (batch.timer) clearTimeout(batch.timer);
+        this.pendingImports.delete(batchKey);
+
+        const account = await this.resolveTargetAccount(batch.userId, batch.accountId);
+        const resolvedAccountId = account?.id || batch.accountId;
+        if (!resolvedAccountId) return null;
+
+        return this.generateDashboardInsight({
+            userId: batch.userId,
+            accountId: resolvedAccountId,
+            triggerType: 'IMPORT',
+            importCount: batch.count,
+            importSymbols: Array.from(batch.symbols),
+            logId: batch.logId,
+            notifyUser: true,
+        });
+    }
+
+    @OnEvent('journal.updated', { async: true })
+    handleJournalUpdatedEvent(event: {
+        userId?: string;
+        accountId?: string;
+        kind?: string;
+    }) {
+        const userId = String(event?.userId || '').trim();
+        if (!userId) return;
+
+        const accountKey = event?.accountId ? String(event.accountId).trim() : 'primary';
+        const batchKey = `${userId}:${accountKey}`;
+        const lastRun = this.lastJournalAutoRunAt.get(batchKey) || 0;
+        if (Date.now() - lastRun < JOURNAL_AUTO_COOLDOWN_MS) {
+            return;
+        }
+
+        const existing = this.pendingJournals.get(batchKey);
+        if (existing?.timer) clearTimeout(existing.timer);
+
+        const timer = setTimeout(() => {
+            this.processPendingJournalInsight(batchKey).catch((err) => {
+                this.logger.warn(
+                    `Failed processing journal-triggered AI insight (${batchKey}): ${err?.message || err}`,
+                );
+            });
+        }, JOURNAL_DEBOUNCE_MS);
+        timer.unref?.();
+
+        this.pendingJournals.set(batchKey, {
+            userId,
+            accountId: event?.accountId,
+            kind: event?.kind || 'journal',
+            timer,
+        });
+    }
+
+    async processPendingJournalInsight(batchKey: string): Promise<AiInsightEntity | null> {
+        const batch = this.pendingJournals.get(batchKey);
+        if (!batch) return null;
+        if (batch.timer) clearTimeout(batch.timer);
+        this.pendingJournals.delete(batchKey);
+
+        const account = await this.resolveTargetAccount(batch.userId, batch.accountId);
+        const resolvedAccountId = account?.id || batch.accountId;
+        if (!resolvedAccountId) return null;
+
+        this.lastJournalAutoRunAt.set(batchKey, Date.now());
+
+        return this.generateDashboardInsight({
+            userId: batch.userId,
+            accountId: resolvedAccountId,
+            triggerType: 'JOURNAL',
+            notifyUser: false,
+        });
+    }
+
+    @Cron('0 */6 * * *')
+    async runPeriodicBehavioralInsights(): Promise<number> {
+        if (process.env.MT5_DEDICATED_SERVER === 'true') return 0;
+        if (!this.tradeRepo || !this.accountRepo) return 0;
+
+        let generatedCount = 0;
+        try {
+            const since14d = new Date(Date.now() - 14 * 86_400_000);
+            const activeAccountRows = await this.tradeRepo
+                .createQueryBuilder('t')
+                .select('t.account_id', 'accountId')
+                .addSelect('MAX(t.close_time)', 'latestTradeAt')
+                .where('t.status = :status', { status: 'CLOSED' })
+                .andWhere('t.close_time >= :since', { since: since14d })
+                .groupBy('t.account_id')
+                .orderBy('MAX(t.close_time)', 'DESC')
+                .limit(40)
+                .getRawMany<{ accountId: string; latestTradeAt: string }>();
+
+            if (activeAccountRows.length === 0) return 0;
+
+            const accounts = await this.accountRepo.find({
+                where: {
+                    id: In(activeAccountRows.map((r) => r.accountId)),
+                    isArchived: false,
+                },
+            });
+            const accountMap = new Map(accounts.map((a) => [a.id, a]));
+
+            for (const row of activeAccountRows) {
+                const account = accountMap.get(row.accountId);
+                if (!account?.userId) continue;
+
+                try {
+                    const hasAccess = await this.planPermissionService.checkPermission(
+                        account.userId,
+                        PlanTier.BASIC,
+                    );
+                    if (!hasAccess) continue;
+
+                    const lastInsight = await this.aiInsightRepo.findOne({
+                        where: { accountId: account.id },
+                        order: { createdAt: 'DESC' },
+                    });
+
+                    const now = Date.now();
+                    const lastCreatedMs = lastInsight?.createdAt
+                        ? new Date(lastInsight.createdAt).getTime()
+                        : 0;
+                    const ageMs = now - lastCreatedMs;
+                    const latestTradeMs = row.latestTradeAt
+                        ? new Date(row.latestTradeAt).getTime()
+                        : 0;
+
+                    let latestNoteMs = 0;
+                    if (this.dailyNoteRepo && typeof this.dailyNoteRepo.findOne === 'function') {
+                        const latestNote = await this.dailyNoteRepo.findOne({
+                            where: { userId: account.userId },
+                            order: { updatedAt: 'DESC' },
+                        });
+                        if (latestNote?.updatedAt) {
+                            latestNoteMs = new Date(latestNote.updatedAt).getTime();
+                        }
+                    }
+
+                    const hasNewerActivity =
+                        Math.max(latestTradeMs, latestNoteMs) > lastCreatedMs;
+                    const isEligible =
+                        !lastInsight ||
+                        ageMs >= 24 * 3600_000 ||
+                        (ageMs >= 12 * 3600_000 && hasNewerActivity);
+
+                    if (!isEligible) continue;
+
+                    const lastPeriodicNotify =
+                        this.lastPeriodicNotifyAt.get(account.userId) || 0;
+                    const allowNotify =
+                        now - lastPeriodicNotify >= PERIODIC_NOTIFY_COOLDOWN_MS;
+
+                    const saved = await this.generateDashboardInsight({
+                        userId: account.userId,
+                        accountId: account.id,
+                        triggerType: 'SCHEDULED',
+                        notifyUser: false, // generateDashboardInsight also notifies if result.notify && triggerType === 'SCHEDULED'
+                    });
+
+                    if (saved) {
+                        generatedCount += 1;
+                        const journalStatus = saved.metadata?.journalStatus;
+                        const daysGap = Number(saved.metadata?.daysSinceLastJournal ?? 0);
+                        const hasRed = (saved.insights || []).some((i) => i.severity === 'red');
+                        if (allowNotify && (hasRed || journalStatus === 'NEGLECTED' || daysGap >= 3 || Boolean(saved.metadata?.notifyRequested))) {
+                            this.lastPeriodicNotifyAt.set(account.userId, now);
+                            const locale = (saved.locale === 'en' ? 'en' : 'pt') as AiInsightLocale;
+                            await this.dispatchInsightNotifications({
+                                userId: account.userId,
+                                triggerType: 'SCHEDULED',
+                                locale,
+                                headline: saved.headline,
+                                hasRedSeverity: hasRed,
+                                journalBehavior: {
+                                    daysSinceLastJournal: saved.metadata?.daysSinceLastJournal ?? null,
+                                    unjournaledRecentTradesCount: Number(saved.metadata?.unjournaledRecentTradesCount || 0),
+                                    journaledDaysWinRate: saved.metadata?.journaledDaysWinRate ?? null,
+                                    unjournaledDaysWinRate: saved.metadata?.unjournaledDaysWinRate ?? null,
+                                    journaledDaysNetPnl: null,
+                                    unjournaledDaysNetPnl: null,
+                                    journalCoveragePct: Number(saved.metadata?.journalCoveragePct || 0),
+                                    dailyNotesCount: 0,
+                                    tradeNotesCount: 0,
+                                    activeDaysCount: 0,
+                                    journalStatus: journalStatus || 'MODERATE',
+                                },
+                                insightId: saved.id,
+                            });
+                        }
+                    }
+                } catch (err: any) {
+                    this.logger.warn(
+                        `Periodic insight skipped for account ${account.id}: ${err?.message || err}`,
+                    );
+                }
+            }
+        } catch (err: any) {
+            this.logger.warn(`Periodic behavioral insights cron error: ${err?.message || err}`);
+        }
+        return generatedCount;
+    }
+
+    async getDashboardInsight(
+        userId: string,
+        accountId?: string,
+        locale: AiInsightLocale = 'pt',
+    ): Promise<DashboardAiInsightResponse> {
+        const cKey = this.cacheKey(userId, accountId, locale);
+        if (this.cacheManager) {
+            try {
+                const cached = await this.cacheManager.get<DashboardAiInsightResponse>(cKey);
+                if (cached) return cached;
+            } catch {
+                // ignore cache errors
+            }
+        }
+
+        const accounts = this.accountRepo
+            ? await this.accountRepo.find({
+                  where: { userId, isArchived: false },
+                  order: { isPrimary: 'DESC', lastSeen: 'DESC', createdAt: 'DESC' },
+              })
+            : [];
+
+        const targetAccounts = accountId
+            ? accounts.filter((a) => a.id === accountId)
+            : accounts;
+        const targetIds = targetAccounts.map((a) => a.id);
+
+        if (targetIds.length === 0) {
+            return {
+                insight: null,
+                isGenerating: false,
+                canRefresh: false,
+                cooldownRemainingSec: 0,
+                totalTrades: 0,
+                accountCount: accounts.length,
+            };
+        }
+
+        const totalTrades = this.tradeRepo
+            ? await this.tradeRepo.count({
+                  where: {
+                      accountId: In(targetIds),
+                      status: 'CLOSED',
+                  },
+              })
+            : 0;
+
+        const latestInsight = await this.aiInsightRepo.findOne({
+            where: { accountId: In(targetIds) },
+            order: { createdAt: 'DESC' },
+        });
+
+        const primaryAccountId = targetIds[0];
+        const lockKey = `${userId}:${primaryAccountId}`;
+        let isGenerating = this.inFlightKeys.has(lockKey);
+
+        // Bootstrap automatically if user has trades and no insight exists yet (or insight > 48h & stale)
+        const shouldAutoBootstrap =
+            totalTrades > 0 &&
+            (!latestInsight ||
+                Date.now() - new Date(latestInsight.createdAt).getTime() > 48 * 3600_000);
+
+        if (shouldAutoBootstrap && !isGenerating) {
+            isGenerating = true;
+            setImmediate(() => {
+                this.generateDashboardInsight({
+                    userId,
+                    accountId: primaryAccountId,
+                    triggerType: 'SCHEDULED',
+                    locale,
+                    notifyUser: false,
+                }).catch((err) =>
+                    this.logger.warn(
+                        `Background dashboard insight bootstrap failed for ${primaryAccountId}: ${err?.message || err}`,
+                    ),
+                );
+            });
+        }
+
+        const lastManual = this.lastManualRefreshAt.get(lockKey) || 0;
+        const elapsedMs = Date.now() - lastManual;
+        const cooldownRemainingSec =
+            elapsedMs < MANUAL_REFRESH_COOLDOWN_MS
+                ? Math.ceil((MANUAL_REFRESH_COOLDOWN_MS - elapsedMs) / 1000)
+                : 0;
+
+        const response: DashboardAiInsightResponse = {
+            insight: latestInsight || null,
+            isGenerating,
+            canRefresh: totalTrades > 0 && cooldownRemainingSec === 0 && !isGenerating,
+            cooldownRemainingSec,
+            totalTrades,
+            accountCount: accounts.length,
+        };
+
+        if (!isGenerating && this.cacheManager) {
+            this.cacheManager.set(cKey, response, DASHBOARD_CACHE_TTL_MS).catch(() => {});
+        }
+
+        return response;
+    }
+
+    async refreshDashboardInsight(
+        userId: string,
+        accountId?: string,
+        locale: AiInsightLocale = 'pt',
+    ): Promise<DashboardAiInsightResponse> {
+        const account = await this.resolveTargetAccount(userId, accountId);
+        if (!account) {
+            return {
+                insight: null,
+                isGenerating: false,
+                canRefresh: false,
+                cooldownRemainingSec: 0,
+                totalTrades: 0,
+                accountCount: 0,
+            };
+        }
+
+        const lockKey = `${userId}:${account.id}`;
+        const lastManual = this.lastManualRefreshAt.get(lockKey) || 0;
+        const elapsedMs = Date.now() - lastManual;
+
+        if (elapsedMs < MANUAL_REFRESH_COOLDOWN_MS) {
+            return this.getDashboardInsight(userId, accountId, locale);
+        }
+
+        this.lastManualRefreshAt.set(lockKey, Date.now());
+
+        const generated = await this.generateDashboardInsight({
+            userId,
+            accountId: account.id,
+            triggerType: 'MANUAL',
+            locale,
+            notifyUser: false,
+        });
+
+        await this.invalidateInsightCaches(userId, account.id);
+        const totalTrades = this.tradeRepo
+            ? await this.tradeRepo.count({
+                  where: { accountId: account.id, status: 'CLOSED' },
+              })
+            : Number(generated?.metadata?.totalTrades || 0);
+
+        return {
+            insight: generated,
+            isGenerating: false,
+            canRefresh: false,
+            cooldownRemainingSec: Math.ceil(MANUAL_REFRESH_COOLDOWN_MS / 1000),
+            totalTrades,
+            accountCount: 1,
+        };
     }
 }

@@ -23,6 +23,18 @@ export class ForceGenerateInsightsDto {
     accountId?: string;
 }
 
+export class RefreshDashboardInsightsDto {
+    @IsOptional()
+    @Transform(trimOptional)
+    @IsString()
+    @MaxLength(64)
+    accountId?: string;
+
+    @IsOptional()
+    @IsIn(['pt', 'en'])
+    locale?: 'pt' | 'en';
+}
+
 export class CreateAiChatSessionDto {
     @IsOptional()
     @Transform(trimOptional)

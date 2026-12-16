@@ -26,6 +26,7 @@ import { PushProcessor } from './push/push.processor';
 import { PushNotificationsController } from './push/push-notifications.controller';
 import { CrmSystemTemplateEntity } from './crm-system-template.entity';
 import { LifecycleAutomationService } from './lifecycle-automation.service';
+import { EconomicEvent } from '../economic-calendar/entities/economic-event.entity';
 
 @Module({
     imports: [
@@ -40,6 +41,7 @@ import { LifecycleAutomationService } from './lifecycle-automation.service';
             TradeEntity,
             TechnicalJournal,
             Subscription,
+            EconomicEvent,
         ]),
         JwtModule.registerAsync({
             imports: [ConfigModule],

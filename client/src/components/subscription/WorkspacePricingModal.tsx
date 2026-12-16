@@ -5,6 +5,7 @@ import {
     Check,
     CheckCircle,
     Crown,
+    Image as ImageIcon,
     Loader2,
     Share2,
     Sparkles,
@@ -14,6 +15,7 @@ import {
 import { resolvePricingModalCloseAction } from '../../lib/planGate';
 import api from '../../api';
 import { Button } from '../ui/Button';
+import { SocialInviteBannerStudio } from '../referrals/SocialInviteBannerStudio';
 import { useAuth } from '../../context/AuthContext';
 import { useLocale } from '../../context/LocaleContext';
 import { buildTaggedUrl, mergeSessionUtmsIntoSearch } from '../../lib/attribution';
@@ -99,6 +101,8 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
     const [referralShareUrl, setReferralShareUrl] = useState<string>(() =>
         typeof window !== 'undefined' ? `${window.location.origin}/register` : 'https://torexjournal.com/register',
     );
+    const [referralCode, setReferralCode] = useState<string>('');
+    const [showInviteBannerStudio, setShowInviteBannerStudio] = useState<boolean>(false);
     const [inviteCopied, setInviteCopied] = useState(false);
 
     const effectiveTrialAvailable = canOfferTrial && !localTrialDisabled;
@@ -108,6 +112,7 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
             setGrantedTrial(null);
             setIsEnteringAfterTrial(false);
             setInviteCopied(false);
+            setShowInviteBannerStudio(false);
         }
     }, [isOpen]);
 
@@ -116,8 +121,12 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
         let active = true;
         api.get('/referrals/me', { params: { context: 'trial' } })
             .then((res) => {
-                if (active && res.data?.shareUrl) {
+                if (!active || !res.data) return;
+                if (res.data.shareUrl) {
                     setReferralShareUrl(String(res.data.shareUrl));
+                }
+                if (res.data.referralCode) {
+                    setReferralCode(String(res.data.referralCode));
                 }
             })
             .catch(() => {
@@ -708,7 +717,7 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                                 grantedTrial.expiresAt,
                             );
                             return (
-                                <div className="max-w-md mx-auto text-center py-4 sm:py-6 space-y-5">
+                                <div className={`${showInviteBannerStudio ? 'max-w-xl' : 'max-w-md'} mx-auto text-center py-4 sm:py-6 space-y-5 transition-all`}>
                                     <div className="mx-auto w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-sm">
                                         <CheckCircle className="w-7 h-7" />
                                     </div>
@@ -741,25 +750,65 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                                             {isEn ? 'Enter Platform' : 'Começar a Usar'}
                                         </Button>
 
-                                        <button
-                                            type="button"
-                                            onClick={() => void handleSimpleInviteFriends()}
-                                            className="w-full inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs sm:text-sm font-semibold text-slate-800 transition-colors cursor-pointer"
-                                        >
-                                            {inviteCopied ? (
-                                                <>
-                                                    <Check size={15} className="text-emerald-600" />
-                                                    <span className="text-emerald-700">
-                                                        {isEn ? 'Invite link copied!' : 'Link de convite copiado!'}
-                                                    </span>
-                                                </>
-                                            ) : (
-                                                <>
-                                                    <Share2 size={15} className="text-indigo-600" />
-                                                    <span>{isEn ? 'Invite Friends' : 'Convidar Amigos'}</span>
-                                                </>
-                                            )}
-                                        </button>
+                                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                            <button
+                                                type="button"
+                                                onClick={() => void handleSimpleInviteFriends()}
+                                                className="inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs sm:text-sm font-semibold text-slate-800 transition-colors cursor-pointer"
+                                            >
+                                                {inviteCopied ? (
+                                                    <>
+                                                        <Check size={15} className="text-emerald-600" />
+                                                        <span className="text-emerald-700">
+                                                            {isEn ? 'Invite link copied!' : 'Link copiado!'}
+                                                        </span>
+                                                    </>
+                                                ) : (
+                                                    <>
+                                                        <Share2 size={15} className="text-indigo-600" />
+                                                        <span>{isEn ? 'Invite Friends' : 'Convidar Amigos'}</span>
+                                                    </>
+                                                )}
+                                            </button>
+
+                                            <button
+                                                type="button"
+                                                onClick={() => setShowInviteBannerStudio((v) => !v)}
+                                                className={`inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+                                                    showInviteBannerStudio
+                                                        ? 'bg-indigo-600 text-white'
+                                                        : 'bg-indigo-50 hover:bg-indigo-100 text-indigo-700'
+                                                }`}
+                                            >
+                                                <ImageIcon size={15} />
+                                                <span>
+                                                    {isEn ? 'Social Banner Card' : 'Cartão / Banner Social'}
+                                                </span>
+                                            </button>
+                                        </div>
+
+                                        {showInviteBannerStudio && (
+                                            <div className="theme-dark text-left pt-2">
+                                                <SocialInviteBannerStudio
+                                                    shareUrl={referralShareUrl}
+                                                    referralCode={referralCode}
+                                                    inviterHandle={
+                                                        user?.username?.replace(/^@/, '') ||
+                                                        user?.name?.trim().split(/\s+/)[0] ||
+                                                        undefined
+                                                    }
+                                                    planHighlight={grantedTrial.planTitle}
+                                                    locale={isEn ? 'en' : 'pt'}
+                                                    compact
+                                                    onShared={(channel) => {
+                                                        api.post('/subscription/prepare-trial-share', {
+                                                            tier: grantedTrial.tier,
+                                                            channel,
+                                                        }).catch(() => {});
+                                                    }}
+                                                />
+                                            </div>
+                                        )}
                                     </div>
                                 </div>
                             );

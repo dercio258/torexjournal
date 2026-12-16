@@ -157,12 +157,16 @@ export class StripeService {
         return String(this.configService.get<string>('STRIPE_SECRET_KEY') || '').trim();
     }
 
-    private getPublishableKey(): string {
+    getPublicPublishableKey(): string {
         return String(
-            this.configService.get<string>('STRIPE_EUR_PUBLISHABLE_KEY') ||
-                this.configService.get<string>('STRIPE_PUBLISHABLE_KEY') ||
+            this.configService.get<string>('STRIPE_PUBLISHABLE_KEY') ||
+                this.configService.get<string>('STRIPE_EUR_PUBLISHABLE_KEY') ||
                 '',
         ).trim();
+    }
+
+    private getPublishableKey(): string {
+        return this.getPublicPublishableKey();
     }
 
     private getWebhookSecret(): string {

@@ -965,6 +965,12 @@ export class JournalService implements OnModuleInit {
         }
 
         await this.bumpDashboardCache(userId);
+        this.eventEmitter?.emit('journal.updated', {
+            userId,
+            accountId: accountKey !== 'all' ? accountKey : undefined,
+            kind: 'daily_note',
+            date,
+        });
         return saved;
     }
 
@@ -1160,6 +1166,12 @@ export class JournalService implements OnModuleInit {
 
         const saved = await this.tradeNoteRepo.save(note);
         await this.bumpDashboardCache(userId);
+        this.eventEmitter?.emit('journal.updated', {
+            userId,
+            accountId: trade?.accountId || undefined,
+            kind: 'trade_note',
+            tradeId: resolvedTradeId,
+        });
         return {
             ...saved,
             mfe: trade?.mfe ?? null,

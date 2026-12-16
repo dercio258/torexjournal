@@ -5,6 +5,8 @@ import {
     Check,
     Copy,
     Gift,
+    Image as ImageIcon,
+    Link2,
     Loader2,
     MessageCircle,
     Send,
@@ -13,7 +15,9 @@ import {
     X,
 } from 'lucide-react';
 import api from '../../api';
+import { useAuth } from '../../context/AuthContext';
 import { useLocale } from '../../context/LocaleContext';
+import { SocialInviteBannerStudio } from '../referrals/SocialInviteBannerStudio';
 
 interface InviteFriendBannerProps {
     locale?: 'pt' | 'en';
@@ -60,10 +64,16 @@ export const InviteFriendBanner: React.FC<InviteFriendBannerProps> = ({
     locale: explicitLocale,
     className = '',
 }) => {
+    const { user } = useAuth();
     const { locale: ctxLocale } = useLocale();
     const isEn = (explicitLocale || ctxLocale) === 'en';
+    const inviterHandle =
+        user?.username?.replace(/^@/, '') ||
+        user?.name?.trim().split(/\s+/)[0] ||
+        undefined;
 
     const [isOpen, setIsOpen] = useState(false);
+    const [activeTab, setActiveTab] = useState<'banner' | 'link'>('banner');
     const [loading, setLoading] = useState(false);
     const [referral, setReferral] = useState<ReferralSummaryData | null>(null);
     const [copied, setCopied] = useState<'link' | 'code' | null>(null);
@@ -181,7 +191,7 @@ export const InviteFriendBanner: React.FC<InviteFriendBannerProps> = ({
                         onClick={() => setIsOpen(false)}
                     >
                         <div
-                            className="w-full max-w-md rounded-2xl border border-line bg-surface shadow-2xl p-5 sm:p-6 space-y-4 relative"
+                            className="w-full max-w-xl max-h-[90vh] overflow-y-auto rounded-2xl border border-line bg-surface shadow-2xl p-5 sm:p-6 space-y-4 relative"
                             onClick={(e) => e.stopPropagation()}
                         >
                             <button
@@ -216,92 +226,132 @@ export const InviteFriendBanner: React.FC<InviteFriendBannerProps> = ({
                                 </div>
                             ) : (
                                 <>
-                                    <div className="space-y-2">
-                                        <label className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle block">
-                                            {isEn ? 'Your invite link' : 'O seu link de convite'}
-                                        </label>
-                                        <div className="flex items-center gap-2 rounded-xl border border-line bg-canvas-subtle px-3 py-2">
-                                            <span className="text-xs font-mono text-fg-muted truncate flex-1 select-all">
-                                                {shareUrl}
-                                            </span>
-                                            <button
-                                                type="button"
-                                                onClick={() => void handleCopy(shareUrl, 'link')}
-                                                className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-on text-[11px] font-bold shrink-0 transition-colors cursor-pointer"
-                                            >
-                                                {copied === 'link' ? (
-                                                    <>
-                                                        <Check size={12} />
-                                                        <span>{isEn ? 'Copied' : 'Copiado'}</span>
-                                                    </>
-                                                ) : (
-                                                    <>
-                                                        <Copy size={12} />
-                                                        <span>{isEn ? 'Copy' : 'Copiar'}</span>
-                                                    </>
-                                                )}
-                                            </button>
-                                        </div>
-                                    </div>
-
-                                    {referralCode && (
-                                        <div className="flex items-center justify-between rounded-xl border border-line-subtle bg-canvas-subtle/60 px-3 py-2">
-                                            <div className="flex items-center gap-2 text-xs">
-                                                <Sparkles size={13} className="text-accent-fg shrink-0" />
-                                                <span className="text-fg-muted">
-                                                    {isEn ? 'Code:' : 'Código:'}
-                                                </span>
-                                                <span className="font-mono font-bold text-fg">
-                                                    {referralCode}
-                                                </span>
-                                            </div>
-                                            <button
-                                                type="button"
-                                                onClick={() => void handleCopy(referralCode, 'code')}
-                                                className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent-fg hover:text-accent-hover cursor-pointer"
-                                            >
-                                                {copied === 'code' ? <Check size={12} /> : <Copy size={12} />}
-                                                <span>
-                                                    {copied === 'code'
-                                                        ? isEn
-                                                            ? 'Copied'
-                                                            : 'Copiado'
-                                                        : isEn
-                                                          ? 'Copy code'
-                                                          : 'Copiar código'}
-                                                </span>
-                                            </button>
-                                        </div>
-                                    )}
-
-                                    <div className="grid grid-cols-3 gap-2 pt-1">
-                                        <a
-                                            href={whatsappHref}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="inline-flex items-center justify-center gap-1.5 h-9 rounded-xl border border-line bg-surface-2 hover:bg-surface-3 text-xs font-semibold text-fg transition-colors"
-                                        >
-                                            <MessageCircle size={14} className="text-emerald-400" />
-                                            <span>WhatsApp</span>
-                                        </a>
-                                        <a
-                                            href={telegramHref}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="inline-flex items-center justify-center gap-1.5 h-9 rounded-xl border border-line bg-surface-2 hover:bg-surface-3 text-xs font-semibold text-fg transition-colors"
-                                        >
-                                            <Send size={13} className="text-sky-400" />
-                                            <span>Telegram</span>
-                                        </a>
+                                    {/* Modal Tabs: Visual Banner Card vs Quick Link */}
+                                    <div className="grid grid-cols-2 gap-1 rounded-xl bg-canvas-subtle border border-line-subtle p-1">
                                         <button
                                             type="button"
-                                            onClick={() => void handleNativeShare()}
-                                            className="inline-flex items-center justify-center gap-1.5 h-9 rounded-xl border border-line bg-surface-2 hover:bg-surface-3 text-xs font-semibold text-fg transition-colors cursor-pointer"
+                                            onClick={() => setActiveTab('banner')}
+                                            className={`inline-flex items-center justify-center gap-1.5 h-8 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                                                activeTab === 'banner'
+                                                    ? 'bg-accent text-accent-on shadow-xs'
+                                                    : 'text-fg-muted hover:text-fg'
+                                            }`}
                                         >
-                                            <Share2 size={13} className="text-accent-fg" />
-                                            <span>{isEn ? 'Share' : 'Partilhar'}</span>
+                                            <ImageIcon size={13} />
+                                            <span>{isEn ? 'Card & Banner' : 'Cartão & Banner'}</span>
+                                        </button>
+                                        <button
+                                            type="button"
+                                            onClick={() => setActiveTab('link')}
+                                            className={`inline-flex items-center justify-center gap-1.5 h-8 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
+                                                activeTab === 'link'
+                                                    ? 'bg-surface-2 text-fg border border-line'
+                                                    : 'text-fg-muted hover:text-fg'
+                                            }`}
+                                        >
+                                            <Link2 size={13} />
+                                            <span>{isEn ? 'Link & Code' : 'Link & Código'}</span>
                                         </button>
                                     </div>
+
+                                    {activeTab === 'banner' ? (
+                                        <SocialInviteBannerStudio
+                                            shareUrl={shareUrl}
+                                            referralCode={referralCode}
+                                            inviterHandle={inviterHandle}
+                                            locale={isEn ? 'en' : 'pt'}
+                                            compact
+                                        />
+                                    ) : (
+                                        <>
+                                            <div className="space-y-2">
+                                                <label className="text-[10px] font-semibold uppercase tracking-wider text-fg-subtle block">
+                                                    {isEn ? 'Your invite link' : 'O seu link de convite'}
+                                                </label>
+                                                <div className="flex items-center gap-2 rounded-xl border border-line bg-canvas-subtle px-3 py-2">
+                                                    <span className="text-xs font-mono text-fg-muted truncate flex-1 select-all">
+                                                        {shareUrl}
+                                                    </span>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => void handleCopy(shareUrl, 'link')}
+                                                        className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-on text-[11px] font-bold shrink-0 transition-colors cursor-pointer"
+                                                    >
+                                                        {copied === 'link' ? (
+                                                            <>
+                                                                <Check size={12} />
+                                                                <span>{isEn ? 'Copied' : 'Copiado'}</span>
+                                                            </>
+                                                        ) : (
+                                                            <>
+                                                                <Copy size={12} />
+                                                                <span>{isEn ? 'Copy' : 'Copiar'}</span>
+                                                            </>
+                                                        )}
+                                                    </button>
+                                                </div>
+                                            </div>
+
+                                            {referralCode && (
+                                                <div className="flex items-center justify-between rounded-xl border border-line-subtle bg-canvas-subtle/60 px-3 py-2">
+                                                    <div className="flex items-center gap-2 text-xs">
+                                                        <Sparkles size={13} className="text-accent-fg shrink-0" />
+                                                        <span className="text-fg-muted">
+                                                            {isEn ? 'Code:' : 'Código:'}
+                                                        </span>
+                                                        <span className="font-mono font-bold text-fg">
+                                                            {referralCode}
+                                                        </span>
+                                                    </div>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => void handleCopy(referralCode, 'code')}
+                                                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-accent-fg hover:text-accent-hover cursor-pointer"
+                                                    >
+                                                        {copied === 'code' ? <Check size={12} /> : <Copy size={12} />}
+                                                        <span>
+                                                            {copied === 'code'
+                                                                ? isEn
+                                                                    ? 'Copied'
+                                                                    : 'Copiado'
+                                                                : isEn
+                                                                  ? 'Copy code'
+                                                                  : 'Copiar código'}
+                                                        </span>
+                                                    </button>
+                                                </div>
+                                            )}
+
+                                            <div className="grid grid-cols-3 gap-2 pt-1">
+                                                <a
+                                                    href={whatsappHref}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className="inline-flex items-center justify-center gap-1.5 h-9 rounded-xl border border-line bg-surface-2 hover:bg-surface-3 text-xs font-semibold text-fg transition-colors"
+                                                >
+                                                    <MessageCircle size={14} className="text-emerald-400" />
+                                                    <span>WhatsApp</span>
+                                                </a>
+                                                <a
+                                                    href={telegramHref}
+                                                    target="_blank"
+                                                    rel="noopener noreferrer"
+                                                    className="inline-flex items-center justify-center gap-1.5 h-9 rounded-xl border border-line bg-surface-2 hover:bg-surface-3 text-xs font-semibold text-fg transition-colors"
+                                                >
+                                                    <Send size={13} className="text-sky-400" />
+                                                    <span>Telegram</span>
+                                                </a>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => void handleNativeShare()}
+                                                    className="inline-flex items-center justify-center gap-1.5 h-9 rounded-xl border border-line bg-surface-2 hover:bg-surface-3 text-xs font-semibold text-fg transition-colors cursor-pointer"
+                                                >
+                                                    <Share2 size={13} className="text-accent-fg" />
+                                                    <span>{isEn ? 'Share' : 'Partilhar'}</span>
+                                                </button>
+                                            </div>
+                                        </>
+                                    )}
 
                                     <div className="pt-2 border-t border-line-subtle flex items-center justify-between text-[11px] text-fg-subtle">
                                         <span>

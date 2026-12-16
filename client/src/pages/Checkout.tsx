@@ -20,6 +20,7 @@ import {
     PaymentMethodBadge,
     MobileMoneyForm,
     CardPaymentView,
+    InlineCardIntentResult,
     PayFastPaymentView,
     CryptoPaymentView,
     PixPaymentView,
@@ -50,7 +51,7 @@ import {
     getPaymentMethodGridClass,
     resolveLocationOption,
 } from '../components/subscription/CheckoutFlow';
-import { trackButtonClick } from '../lib/tracking';
+import { trackButtonClick, trackConversion } from '../lib/tracking';
 import {
     calculatePlanCyclePricing,
     normalizeBillingCycle,
@@ -186,7 +187,8 @@ export const Checkout = () => {
     const urlPixRef = searchParams.get('pixRef') || '';
     const urlTier = searchParams.get('tier') || '';
     const urlCycle = searchParams.get('cycle') || '';
-    const urlMethod = searchParams.get('method') || '';
+    const urlMethod = (searchParams.get('method') || '').trim().toLowerCase() as CheckoutMethodId | '';
+    const urlCountry = (searchParams.get('country') || '').trim().toUpperCase();
     const urlCallbackRef =
         searchParams.get('subscription_id') || searchParams.get('reference') || '';
     const shouldAutoCopyWallet = searchParams.get('copyWallet') === '1';
@@ -279,6 +281,9 @@ export const Checkout = () => {
     const [epsBanks, setEpsBanks] = useState<EpsBankOption[]>(DEFAULT_EPS_BANKS);
     const [selectedEpsBank, setSelectedEpsBank] = useState('');
     const [stripeEurRate, setStripeEurRate] = useState<number | null>(null);
+    const [stripePublishableKey, setStripePublishableKey] = useState<string>(() =>
+        String(import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY || '').trim(),
+    );
     const [savePreference, setSavePreference] = useState(false);
     const [processing, setProcessing] = useState(false);
     const [methodError, setMethodError] = useState<string | null>(null);
@@ -398,6 +403,22 @@ export const Checkout = () => {
     // Detect Checkout GeoIP from backend on load (strictly GeoIP, NOT user settings; prompt region if unresolved)
     const detectCheckoutLocation = useCallback(
         async (forceRedetect = false) => {
+            if (!forceRedetect && urlCountry) {
+                const urlLoc = resolveLocationOption(urlCountry, isEn);
+                if (urlLoc) {
+                    setCountryCode(urlLoc.code);
+                    setAvailableMethods(urlLoc.methods);
+                    setPaymentMethod((prev) => {
+                        if (urlMethod && urlLoc.methods.includes(urlMethod as CheckoutMethodId)) {
+                            return urlMethod as CheckoutMethodId;
+                        }
+                        return urlLoc.methods.includes(prev) ? prev : urlLoc.defaultMethod;
+                    });
+                    setDetectingLocation(false);
+                    return;
+                }
+            }
+
             if (!forceRedetect) {
                 const manual = readManualCountryOverride();
                 const manualLoc = manual ? resolveLocationOption(manual, isEn) : null;
@@ -405,7 +426,11 @@ export const Checkout = () => {
                     setCountryCode(manualLoc.code);
                     setAvailableMethods(manualLoc.methods);
                     setPaymentMethod((prev) =>
-                        manualLoc.methods.includes(prev) ? prev : manualLoc.defaultMethod,
+                        urlMethod && manualLoc.methods.includes(urlMethod as CheckoutMethodId)
+                            ? (urlMethod as CheckoutMethodId)
+                            : manualLoc.methods.includes(prev)
+                              ? prev
+                              : manualLoc.defaultMethod,
                     );
                     setDetectingLocation(false);
                     return;
@@ -431,6 +456,9 @@ export const Checkout = () => {
                 setPaymentMethod((prev) => {
                     if (urlCryptoRef && serverMethods.includes('crypto')) return 'crypto';
                     if (urlPixRef && serverMethods.includes('pix')) return 'pix';
+                    if (urlMethod && serverMethods.includes(urlMethod as CheckoutMethodId)) {
+                        return urlMethod as CheckoutMethodId;
+                    }
                     if (activeCryptoPayment && serverMethods.includes('crypto')) return 'crypto';
                     if (activePixPayment && serverMethods.includes('pix')) return 'pix';
                     return serverMethods.includes(prev)
@@ -483,6 +511,9 @@ export const Checkout = () => {
                 }
                 if (typeof res.data.eurRate === 'number' && res.data.eurRate > 0) {
                     setStripeEurRate(res.data.eurRate);
+                }
+                if (typeof res.data.publishableKey === 'string' && res.data.publishableKey.trim()) {
+                    setStripePublishableKey(res.data.publishableKey.trim());
                 }
             })
             .catch(() => {});
@@ -1195,49 +1226,108 @@ export const Checkout = () => {
         }
     };
 
-    const handleCardSubmit = async () => {
-        setProcessing(true);
+    const handleCreateCardPaymentIntent = async (): Promise<InlineCardIntentResult> => {
         setMethodError(null);
         trackButtonClick({
             ctaTag: 'checkout_submit_card',
             intent: `pay_${String(plan.tier || '').toLowerCase()}`,
-            label: 'Pay card',
+            label: 'Pay card inline',
             metadata: { tier: plan.tier, billingCycle, amountUSD: payableTotalUSD },
         });
-        try {
-            const res = await api.post('/subscription/subscribe/card', {
+
+        const res = await api.post('/subscription/subscribe/card', {
+            tier: plan.tier,
+            cycle: billingCycle,
+            returnUrl: `${window.location.origin}${localizeBrowserPath('/subscription/success')}`,
+            cancelUrl: `${window.location.origin}${buildCheckoutFailureUrl({
+                localizePath: localizeBrowserPath,
+                method: 'card',
                 tier: plan.tier,
                 cycle: billingCycle,
-                returnUrl: `${window.location.origin}${localizeBrowserPath('/subscription/success')}`,
-                cancelUrl: `${window.location.origin}${buildCheckoutFailureUrl({
-                    localizePath: localizeBrowserPath,
+                reason: 'cancelled',
+            })}`,
+            phoneNumber: (cardPhoneNumber || phoneNumber) || undefined,
+            paymentMethod: 'card',
+            useReferralCredits,
+        });
+
+        const data = res.data || {};
+        if (typeof data.publishableKey === 'string' && data.publishableKey.trim()) {
+            setStripePublishableKey(data.publishableKey.trim());
+        }
+        if (data.status === 'ACTIVE' || data.subscriptionStatus === 'ACTIVE') {
+            return {
+                reference: String(data.reference || ''),
+                alreadyActivated: true,
+                returnUrl: data.returnUrl,
+                publishableKey: data.publishableKey,
+            };
+        }
+        if (!data.clientSecret || !data.reference) {
+            throw new Error(
+                isEn
+                    ? 'Unable to initialize on-site card payment right now.'
+                    : 'Não foi possível iniciar o pagamento com cartão nesta página agora.',
+            );
+        }
+
+        return {
+            clientSecret: String(data.clientSecret),
+            reference: String(data.reference),
+            returnUrl: data.returnUrl,
+            publishableKey: data.publishableKey,
+        };
+    };
+
+    const handleCardPaymentSucceeded = async (reference: string) => {
+        setProcessing(true);
+        try {
+            let activated = false;
+            if (reference) {
+                for (let attempt = 0; attempt < 5; attempt++) {
+                    try {
+                        const statusRes = await api.post(
+                            `/subscription/check-status/${encodeURIComponent(reference)}`,
+                            { force: true },
+                        );
+                        const st = String(statusRes.data?.status || '').toUpperCase();
+                        if (st === 'ACTIVE' || st === 'APPROVED') {
+                            activated = true;
+                            break;
+                        }
+                        if (st === 'CANCELLED' || st === 'EXPIRED') {
+                            openFailureModal({
+                                reason: statusRes.data?.failureReason || st.toLowerCase(),
+                                failureCode: statusRes.data?.failureCode || null,
+                                method: 'card',
+                                reference,
+                            });
+                            return;
+                        }
+                    } catch {
+                        // brief settle retry
+                    }
+                    await new Promise((resolveWait) => window.setTimeout(resolveWait, 1200));
+                }
+            }
+
+            if (activated || !reference) {
+                trackConversion('purchase', {
+                    revenue: payableTotalUSD,
+                    currency: 'USD',
+                    metadata: { tier: plan.tier, billingCycle, method: 'card', reference },
+                });
+            }
+            await refreshProfile().catch(() => {});
+            navigate('/subscription/success', {
+                state: {
                     method: 'card',
+                    reference,
                     tier: plan.tier,
                     cycle: billingCycle,
-                    reason: 'cancelled',
-                })}`,
-                phoneNumber: (cardPhoneNumber || phoneNumber) || undefined,
-                paymentMethod: 'card',
-                useReferralCredits,
+                    success: true,
+                },
             });
-
-            if (res.data?.checkoutUrl) {
-                window.location.href = res.data.checkoutUrl;
-                return;
-            }
-            setMethodError(
-                isEn
-                    ? 'Unable to open secure payment page right now.'
-                    : 'Não foi possível abrir a página de pagamento seguro agora.',
-            );
-        } catch (error: any) {
-            setMethodError(
-                getApiMessage(
-                    error,
-                    isEn ? 'Failed to initiate card payment.' : 'Erro ao iniciar pagamento com cartão.',
-                    locale,
-                ),
-            );
         } finally {
             setProcessing(false);
         }
@@ -1876,7 +1966,11 @@ export const Checkout = () => {
 
                                                     {paymentMethod === 'card' && (
                                                         <CardPaymentView
-                                                            onSubmit={handleCardSubmit}
+                                                            publishableKey={stripePublishableKey}
+                                                            onCreatePaymentIntent={handleCreateCardPaymentIntent}
+                                                            onPaymentSucceeded={handleCardPaymentSucceeded}
+                                                            customerEmail={user?.email}
+                                                            customerName={user?.name || user?.username}
                                                             processing={processing}
                                                             isEn={isEn}
                                                             onPhoneChange={setCardPhoneNumber}
@@ -1886,6 +1980,7 @@ export const Checkout = () => {
                                                             onCountryChange={handlePhoneCountrySync}
                                                             payableTotalUSD={payableTotalUSD}
                                                             errorMessage={methodError}
+                                                            onError={setMethodError}
                                                         />
                                                     )}
 

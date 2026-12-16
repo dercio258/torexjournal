@@ -161,6 +161,49 @@ describe('StripeService', () => {
         expect(epsRes.checkoutUrl).toBe('https://hooks.stripe.com/redirect/eps_1');
     });
 
+    it('creates on-site card PaymentIntent (inline_elements) and resolves publishable key cleanly', async () => {
+        const service = createService();
+        const fallbackService = createService({
+            STRIPE_PUBLISHABLE_KEY: '',
+            STRIPE_EUR_PUBLISHABLE_KEY: 'pk_test_eur_fallback',
+        });
+
+        expect(service.getPublicPublishableKey()).toBe('pk_test_12345');
+        expect(fallbackService.getPublicPublishableKey()).toBe('pk_test_eur_fallback');
+
+        mockedAxios.post.mockResolvedValueOnce({
+            data: {
+                id: 'pi_card_inline_1',
+                client_secret: 'pi_card_inline_1_secret_xyz',
+                status: 'requires_payment_method',
+            },
+        } as any);
+
+        const res = await service.createCardPaymentIntent({
+            amount: 29.99,
+            currency: 'USD',
+            reference: 'TOREX-INLINE-1',
+            publicId: 'usr_123',
+            productName: 'Torex Journal PRO',
+            customerEmail: 'trader@torex.com',
+            customerName: 'Maria Silva',
+        });
+
+        expect(res.mode).toBe('inline_elements');
+        expect(res.paymentIntentId).toBe('pi_card_inline_1');
+        expect(res.clientSecret).toBe('pi_card_inline_1_secret_xyz');
+        expect(res.publishableKey).toBe('pk_test_12345');
+        expect(mockedAxios.post).toHaveBeenCalledWith(
+            'https://api.stripe.com/v1/payment_intents',
+            expect.stringContaining('payment_method_types%5B0%5D=card'),
+            expect.objectContaining({
+                headers: expect.objectContaining({
+                    Authorization: 'Bearer sk_test_12345',
+                }),
+            }),
+        );
+    });
+
     it('verifies Stripe-Signature HMAC-SHA256 webhooks', () => {
         const service = createService();
         const rawBody = JSON.stringify({ id: 'evt_1', type: 'payment_intent.succeeded' });

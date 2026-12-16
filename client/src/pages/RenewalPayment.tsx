@@ -14,6 +14,7 @@ import {
     ActivePixPayment,
     CardBrandsIcon,
     CardPaymentView,
+    InlineCardIntentResult,
     CheckoutLocationOption,
     CheckoutLocationSwitcher,
     CheckoutRegionPrompt,
@@ -103,6 +104,9 @@ export const RenewalPayment = () => {
     const [epsBanks, setEpsBanks] = useState<EpsBankOption[]>(DEFAULT_EPS_BANKS);
     const [selectedEpsBank, setSelectedEpsBank] = useState('');
     const [stripeEurRate, setStripeEurRate] = useState<number | null>(null);
+    const [stripePublishableKey, setStripePublishableKey] = useState<string>(() =>
+        String(import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY || '').trim(),
+    );
     const [pixDocument, setPixDocument] = useState('');
     const [selectedCrypto, setSelectedCrypto] = useState('USDT.TRC20');
     const [cryptoCurrencies, setCryptoCurrencies] =
@@ -235,6 +239,12 @@ export const RenewalPayment = () => {
                         stripeRes.value.data.eurRate > 0
                     ) {
                         setStripeEurRate(stripeRes.value.data.eurRate);
+                    }
+                    if (
+                        typeof stripeRes.value.data.publishableKey === 'string' &&
+                        stripeRes.value.data.publishableKey.trim()
+                    ) {
+                        setStripePublishableKey(stripeRes.value.data.publishableKey.trim());
                     }
                 }
             })
@@ -409,6 +419,75 @@ export const RenewalPayment = () => {
         const loc = resolveLocationOption(iso2, isEn);
         if (loc) {
             handleSelectLocation(loc);
+        }
+    };
+
+    const handleCreateRenewalCardIntent = async (): Promise<InlineCardIntentResult> => {
+        if (!token || !invoice) {
+            throw new Error(isEn ? 'Renewal session unavailable.' : 'Sessão de renovação indisponível.');
+        }
+        setPayError(null);
+        setMobileMessage(null);
+        setFailedModal({ open: false, title: '', message: '' });
+
+        const payload: Record<string, any> = {
+            tier: selectedTier,
+            cycle: selectedCycle,
+            paymentMethod: 'card',
+            returnUrl: `${window.location.origin}${localizeBrowserPath(`/subscription/payment/${encodeURIComponent(token)}`)}`,
+        };
+        if (cardPhoneNumber || phoneNumber) {
+            payload.phoneNumber = cardPhoneNumber || phoneNumber;
+        }
+
+        const res = await api.post(`/payment/renewal/${encodeURIComponent(token)}/pay`, payload);
+        const data = res.data || {};
+        if (typeof data.publishableKey === 'string' && data.publishableKey.trim()) {
+            setStripePublishableKey(data.publishableKey.trim());
+        }
+        if (data.status === 'ACTIVE' || data.subscriptionStatus === 'ACTIVE') {
+            setInvoice((prev) =>
+                prev ? { ...prev, status: 'PAID', paidAt: new Date().toISOString() } : prev,
+            );
+            return {
+                reference: String(data.reference || ''),
+                alreadyActivated: true,
+                returnUrl: data.returnUrl,
+                publishableKey: data.publishableKey,
+            };
+        }
+        if (!data.clientSecret || !data.reference) {
+            throw new Error(
+                isEn
+                    ? 'Unable to initialize on-site card payment right now.'
+                    : 'Não foi possível iniciar o pagamento com cartão nesta página.',
+            );
+        }
+
+        return {
+            clientSecret: String(data.clientSecret),
+            reference: String(data.reference),
+            returnUrl: data.returnUrl,
+            publishableKey: data.publishableKey,
+        };
+    };
+
+    const handleRenewalCardSucceeded = async (reference: string) => {
+        if (!token) return;
+        setProcessing(true);
+        try {
+            for (let attempt = 0; attempt < 5; attempt++) {
+                const outcome = await checkRenewalStatusOnce(reference, true).catch(() => ({
+                    settled: false,
+                    nextPollAfterMs: 1200,
+                }));
+                if (outcome?.settled) return;
+                await new Promise((resolveWait) => window.setTimeout(resolveWait, 1200));
+            }
+            setPendingRef(reference);
+            setPendingMethod('card');
+        } finally {
+            setProcessing(false);
         }
     };
 
@@ -811,7 +890,9 @@ export const RenewalPayment = () => {
                                 )}
                                 {paymentMethod === 'card' && (
                                     <CardPaymentView
-                                        onSubmit={() => void submitRenewal('card')}
+                                        publishableKey={stripePublishableKey}
+                                        onCreatePaymentIntent={handleCreateRenewalCardIntent}
+                                        onPaymentSucceeded={handleRenewalCardSucceeded}
                                         processing={processing}
                                         onPhoneChange={setCardPhoneNumber}
                                         nationalPhone={phoneNumber}
@@ -820,6 +901,7 @@ export const RenewalPayment = () => {
                                         onCountryChange={handlePhoneCountrySync}
                                         payableTotalUSD={dynamicAmountUsd}
                                         errorMessage={payError}
+                                        onError={setPayError}
                                         isEn={isEn}
                                     />
                                 )}

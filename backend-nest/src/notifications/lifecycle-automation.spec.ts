@@ -72,6 +72,19 @@ describe('LifecycleAutomationService', () => {
         const subscriptionRepo: any = {
             find: jest.fn().mockResolvedValue([]),
         };
+        const journalRepo: any = {
+            count: jest.fn().mockResolvedValue(0),
+        };
+        const valueCache = new Map<string, string>();
+        redisSecurity.setValue = jest.fn(async (key: string, val: string) => {
+            valueCache.set(key, val);
+        });
+        redisSecurity.getValue = jest.fn(async (key: string) => valueCache.get(key) ?? null);
+        redisSecurity.consumeOnce = jest.fn(async (key: string) => {
+            const v = valueCache.get(key) ?? null;
+            valueCache.delete(key);
+            return v;
+        });
 
         const service = new LifecycleAutomationService(
             templateRepo,
@@ -86,6 +99,7 @@ describe('LifecycleAutomationService', () => {
             pushSubRepo,
             pushLogRepo,
             subscriptionRepo,
+            journalRepo,
         );
 
         return {
@@ -95,6 +109,7 @@ describe('LifecycleAutomationService', () => {
             accountRepo,
             tradeRepo,
             subscriptionRepo,
+            journalRepo,
             emailProducer,
             alertsService,
             notificationsService,
@@ -102,10 +117,10 @@ describe('LifecycleAutomationService', () => {
         };
     }
 
-    it('seeds all 18 CRM system templates cleanly without raw placeholders or technical terms', async () => {
+    it('seeds all 29 CRM system templates cleanly without raw placeholders or technical terms', async () => {
         const h = createHarness();
         const telemetry = await h.service.listTemplatesWithTelemetry();
-        expect(telemetry.templates).toHaveLength(18);
+        expect(telemetry.templates).toHaveLength(29);
         expect(telemetry.summary.activePushUsers).toBe(2);
         expect(telemetry.summary.pushClickRate).toBe(50);
 
@@ -412,6 +427,82 @@ describe('LifecycleAutomationService', () => {
                 pricingUrl: '/dashboard?plans=1',
             }),
             expect.any(Object),
+        );
+    });
+
+    it('personalizes payment methods by country (MZ M-Pesa/e-Mola, BR PIX, PT MB WAY) and triggers exit calendar reminder when unfilled', async () => {
+        const h = createHarness();
+
+        await h.service.dispatchTriggerForUser(
+            'EXPIRED_WINBACK_D3',
+            {
+                id: 'u-mz',
+                email: 'mz@example.com',
+                name: 'Edson Maputo',
+                whatsapp: '+258841234567',
+                timezone: 'Africa/Maputo',
+                preferredLocale: 'pt',
+                notificationPreferences: {},
+            },
+            { expiredPlan: 'Pro', discountPercent: '15%', daysExpired: 3, symbol: 'XAUUSD' },
+            { bypassCooldown: true },
+        );
+
+        expect(h.emailProducer.enqueue).toHaveBeenLastCalledWith(
+            'mz@example.com',
+            'LIFECYCLE_REENGAGEMENT',
+            expect.objectContaining({
+                message: expect.stringContaining('M-Pesa, e-Mola ou Cartão Visa'),
+                ctaUrl: '/dashboard?plans=1&country=MZ&method=mpesa',
+            }),
+            expect.any(Object),
+        );
+
+        await h.service.dispatchTriggerForUser(
+            'EXPIRED_WINBACK_D3',
+            {
+                id: 'u-br',
+                email: 'br@example.com',
+                name: 'Lucas Brasil',
+                whatsapp: '+5511999990000',
+                timezone: 'America/Sao_Paulo',
+                preferredLocale: 'pt',
+                notificationPreferences: {},
+            },
+            { expiredPlan: 'Pro', discountPercent: '15%', daysExpired: 3, symbol: 'WDO' },
+            { bypassCooldown: true },
+        );
+
+        expect(h.emailProducer.enqueue).toHaveBeenLastCalledWith(
+            'br@example.com',
+            'LIFECYCLE_REENGAGEMENT',
+            expect.objectContaining({
+                message: expect.stringContaining('PIX instantâneo ou Cartão de Crédito'),
+                ctaUrl: '/dashboard?plans=1&country=BR&method=pix',
+            }),
+            expect.any(Object),
+        );
+
+        // Calendário após importação ao sair: dispara quando não há registo no diário do dia
+        await h.service.handleTradesImportedForCalendar({ userId: 'u-cal', count: 3 });
+        h.userRepo.findOne.mockResolvedValueOnce({
+            id: 'u-cal',
+            email: 'cal@example.com',
+            name: 'Marta Trade',
+            preferredLocale: 'pt',
+            notificationPreferences: {},
+        });
+        h.accountRepo.find.mockResolvedValueOnce([{ id: 'acc-cal', name: 'Deriv Real', broker: 'Deriv' }]);
+        h.journalRepo.count.mockResolvedValueOnce(0);
+
+        await h.service.handleUserSessionExited({ userId: 'u-cal' });
+
+        expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledWith(
+            expect.objectContaining({
+                userId: 'u-cal',
+                url: '/calendar',
+                tag: 'crm-trade_calendar_reminder',
+            }),
         );
     });
 });

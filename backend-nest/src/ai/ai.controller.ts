@@ -27,6 +27,7 @@ import {
     ForceGenerateInsightsDto,
     MarkChatJobPresenceDto,
     RecordMessageSignalDto,
+    RefreshDashboardInsightsDto,
     SendAiChatMessageDto,
     SubmitMessageFeedbackDto,
 } from './dto/ai.dto';
@@ -131,6 +132,30 @@ export class AiController {
         if (!account) throw new NotFoundException('Account not found');
 
         return this.aiService.getInsightsByAccount(account.id);
+    }
+
+    @Get('insights/dashboard')
+    async getDashboardInsights(
+        @Req() req: any,
+        @Query('accountId') queryAccountId?: string,
+        @Query('locale') queryLocale?: string,
+    ) {
+        const userId = req.user.id || req.user.userId;
+        const resolvedId = this.resolveAccountId(req, queryAccountId);
+        const locale = queryLocale === 'en' ? 'en' : 'pt';
+        return this.aiService.getDashboardInsight(userId, resolvedId, locale);
+    }
+
+    @Throttle({ default: { limit: 6, ttl: 60000 } })
+    @Post('insights/refresh')
+    async refreshDashboardInsights(
+        @Req() req: any,
+        @Body() body?: RefreshDashboardInsightsDto,
+    ) {
+        const userId = req.user.id || req.user.userId;
+        const resolvedId = this.resolveAccountId(req, body?.accountId);
+        const locale = body?.locale === 'en' ? 'en' : 'pt';
+        return this.aiService.refreshDashboardInsight(userId, resolvedId, locale);
     }
 
     @Throttle({ default: { limit: 10, ttl: 60000 } })

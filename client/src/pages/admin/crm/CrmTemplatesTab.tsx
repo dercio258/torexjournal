@@ -39,7 +39,9 @@ interface CrmSystemTemplate {
         | 'SYNC'
         | 'BEHAVIORAL'
         | 'WINBACK_EXPIRED'
-        | 'TRIAL_INVITE';
+        | 'TRIAL_INVITE'
+        | 'SOLUTIONS'
+        | 'CALENDAR';
     triggerUnit: 'days' | 'hours' | 'trades' | 'event';
     triggerValue: number;
     cooldownHours: number;
@@ -78,6 +80,8 @@ const CATEGORY_META: Record<
     ALL: { label: 'Todos', tone: 'info' },
     TRIAL_INVITE: { label: 'Convite Gratuito', tone: 'success' },
     WINBACK_EXPIRED: { label: 'Planos Expirados', tone: 'accent' },
+    SOLUTIONS: { label: 'Soluções & IA', tone: 'info' },
+    CALENDAR: { label: 'Calendário & Notícias', tone: 'warning' },
     RETENTION_7D: { label: 'Retencao 7 Dias', tone: 'warning' },
     ONBOARDING: { label: 'Primeiros Passos', tone: 'success' },
     SYNC: { label: 'Sincronizacao', tone: 'info' },

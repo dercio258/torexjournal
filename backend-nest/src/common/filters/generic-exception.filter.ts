@@ -9,6 +9,7 @@ import {
     SUPPORT_EMAIL,
     sanitizePublicErrorResponse,
 } from '../observability/error-sanitizer.util';
+import type { ReferralService } from '../../users/referral.service';
 
 const MIME_TYPES: Record<string, string> = {
     '.html': 'text/html; charset=utf-8',
@@ -31,17 +32,180 @@ const MIME_TYPES: Record<string, string> = {
     '.xml': 'application/xml; charset=utf-8',
 };
 
+function escapeHtmlAttr(value: string): string {
+    return String(value || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function replaceMetaContent(
+    html: string,
+    attrName: 'name' | 'property',
+    attrValue: string,
+    nextContent: string,
+): string {
+    const escapedAttr = attrValue.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const escapedContent = escapeHtmlAttr(nextContent);
+    const pattern = new RegExp(
+        `(<meta\\s+[^>]*${attrName}=["']${escapedAttr}["'][^>]*\\scontent=)["'][^"']*["']([^>]*>)`,
+        'i',
+    );
+    if (pattern.test(html)) {
+        return html.replace(pattern, `$1"${escapedContent}"$2`);
+    }
+    const reversePattern = new RegExp(
+        `(<meta\\s+[^>]*content=)["'][^"']*["']([^>]*${attrName}=["']${escapedAttr}["'][^>]*>)`,
+        'i',
+    );
+    if (reversePattern.test(html)) {
+        return html.replace(reversePattern, `$1"${escapedContent}"$2`);
+    }
+    return html;
+}
+
 @Catch()
 export class GenericExceptionFilter implements ExceptionFilter {
     private readonly logger = new Logger(GenericExceptionFilter.name);
+    private cachedIndexHtml: { path: string; mtimeMs: number; content: string } | null = null;
 
-    constructor(private readonly telemetry?: TelemetryService) {}
+    constructor(
+        private readonly telemetry?: TelemetryService,
+        private readonly referralService?: ReferralService,
+    ) {}
     private readonly clientDist = [
         join(process.cwd(), '..', 'client', 'dist'),
         join(process.cwd(), 'client', 'dist'),
         join(__dirname, '..', '..', '..', '..', 'client', 'dist'),
         join(__dirname, '..', '..', '..', 'client', 'dist'),
     ].find(p => fs.existsSync(p)) || join(process.cwd(), '..', 'client', 'dist');
+
+    private extractInviteDescriptor(
+        rawUrl: string,
+        cleanPath: string,
+    ): { code: string; isEn: boolean; canonicalPath: string } | null {
+        const normalizedPath = (cleanPath || '/').replace(/\/+$/, '') || '/';
+        const isEn = normalizedPath === '/en' || normalizedPath.startsWith('/en/');
+
+        // Match /invite/:code, /pt/invite/:code, /en/invite/:code
+        const inviteMatch = normalizedPath.match(/^\/(?:(?:pt|en)\/)?invite\/([A-Za-z0-9_-]{4,32})$/i);
+        if (inviteMatch) {
+            const code = inviteMatch[1].toUpperCase();
+            return {
+                code,
+                isEn,
+                canonicalPath: `${normalizedPath}`,
+            };
+        }
+
+        // Match /register, /pt/register, /en/register with ?ref=CODE or ?referral=CODE
+        if (/^\/(?:(?:pt|en)\/)?register$/i.test(normalizedPath)) {
+            const qIndex = rawUrl.indexOf('?');
+            if (qIndex === -1) return null;
+            try {
+                const params = new URLSearchParams(rawUrl.slice(qIndex + 1));
+                const rawCode = (params.get('ref') || params.get('referral') || '').trim();
+                if (!/^[A-Za-z0-9_-]{4,32}$/.test(rawCode)) return null;
+                const code = rawCode.toUpperCase();
+                return {
+                    code,
+                    isEn,
+                    canonicalPath: `${normalizedPath}?ref=${encodeURIComponent(code)}`,
+                };
+            } catch {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    private readIndexHtmlCached(indexPath: string): string | null {
+        try {
+            const stat = fs.statSync(indexPath);
+            if (
+                this.cachedIndexHtml &&
+                this.cachedIndexHtml.path === indexPath &&
+                this.cachedIndexHtml.mtimeMs === stat.mtimeMs
+            ) {
+                return this.cachedIndexHtml.content;
+            }
+            const content = fs.readFileSync(indexPath, 'utf8');
+            this.cachedIndexHtml = { path: indexPath, mtimeMs: stat.mtimeMs, content };
+            return content;
+        } catch {
+            return null;
+        }
+    }
+
+    private async resolveInviteMetaHtml(
+        indexPath: string,
+        rawUrl: string,
+        cleanPath: string,
+    ): Promise<string | null> {
+        const descriptor = this.extractInviteDescriptor(rawUrl, cleanPath);
+        if (!descriptor) return null;
+
+        const baseHtml = this.readIndexHtmlCached(indexPath);
+        if (!baseHtml) return null;
+
+        let inviterLabel: string | null = null;
+        if (this.referralService?.resolvePublicInviterLabel) {
+            try {
+                const lookupPromise = this.referralService
+                    .resolvePublicInviterLabel(descriptor.code)
+                    .catch(() => null);
+                const timeoutPromise = new Promise<null>((resolveTimeout) =>
+                    setTimeout(() => resolveTimeout(null), 400),
+                );
+                const info = await Promise.race([lookupPromise, timeoutPromise]);
+                if (info?.inviterLabel) {
+                    inviterLabel = info.inviterLabel;
+                }
+            } catch {
+                inviterLabel = null;
+            }
+        }
+
+        const baseUrl = String(
+            process.env.FRONTEND_URL || process.env.BASE_URL || 'https://torexjournal.com',
+        )
+            .trim()
+            .replace(/\/+$/, '');
+
+        const title = descriptor.isEn
+            ? inviterLabel
+                ? `VIP Invite from ${inviterLabel} — Try Torex Journal Free`
+                : `Exclusive Invite — Try Torex Journal Free (Code ${descriptor.code})`
+            : inviterLabel
+              ? `Convite VIP de ${inviterLabel} — Teste o Torex Journal Grátis`
+              : `Convite Exclusivo — Teste o Torex Journal Grátis (Código ${descriptor.code})`;
+
+        const description = descriptor.isEn
+            ? `Automated trading journal, Torex AI Coach, Market Replay Backtesting & MT5/Deriv sync. Start free with invite code ${descriptor.code}.`
+            : `Diário de trading automático, Torex AI Coach, Backtesting com Replay e sincronização MT5/Deriv. Crie sua conta grátis com o código ${descriptor.code}.`;
+
+        const bannerUrl = `${baseUrl}/og-invite-banner.jpg`;
+        const ogUrl = `${baseUrl}${descriptor.canonicalPath}`;
+
+        let html = baseHtml.replace(
+            /<title>[\s\S]*?<\/title>/i,
+            `<title>${escapeHtmlAttr(title)}</title>`,
+        );
+        html = replaceMetaContent(html, 'name', 'description', description);
+        html = replaceMetaContent(html, 'property', 'og:title', title);
+        html = replaceMetaContent(html, 'property', 'og:description', description);
+        html = replaceMetaContent(html, 'property', 'og:url', ogUrl);
+        html = replaceMetaContent(html, 'property', 'og:image', bannerUrl);
+        html = replaceMetaContent(html, 'property', 'og:image:alt', title);
+        html = replaceMetaContent(html, 'name', 'twitter:card', 'summary_large_image');
+        html = replaceMetaContent(html, 'name', 'twitter:title', title);
+        html = replaceMetaContent(html, 'name', 'twitter:description', description);
+        html = replaceMetaContent(html, 'name', 'twitter:image', bannerUrl);
+        return html;
+    }
 
     private findFallbackBundle(cleanPath: string): string | null {
         try {
@@ -139,6 +303,29 @@ export class GenericExceptionFilter implements ExceptionFilter {
                     response.header('Cache-Control', 'no-cache, no-store, must-revalidate');
                     response.header('Pragma', 'no-cache');
                     response.header('Expires', '0');
+
+                    if (this.extractInviteDescriptor(url, cleanPath)) {
+                        return this.resolveInviteMetaHtml(indexPath, url, cleanPath)
+                            .then((inviteHtml) => {
+                                if (inviteHtml) {
+                                    return response
+                                        .status(HttpStatus.OK)
+                                        .type('text/html; charset=utf-8')
+                                        .send(inviteHtml);
+                                }
+                                return response
+                                    .status(HttpStatus.OK)
+                                    .type('text/html; charset=utf-8')
+                                    .send(fs.createReadStream(indexPath));
+                            })
+                            .catch(() =>
+                                response
+                                    .status(HttpStatus.OK)
+                                    .type('text/html; charset=utf-8')
+                                    .send(fs.createReadStream(indexPath)),
+                            );
+                    }
+
                     return response.status(HttpStatus.OK).type('text/html; charset=utf-8').send(fs.createReadStream(indexPath));
                 }
             }

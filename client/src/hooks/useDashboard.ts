@@ -1,4 +1,4 @@
-import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import api from '../api';
 import { formatTradeDateShortTime, getUserTimeZone } from '../utils/timezone';
 
@@ -229,6 +229,96 @@ export const useTradesFallback = (accountId?: string) => {
             if (normalizedAccountId) params.accountId = normalizedAccountId;
             const { data } = await api.get('/dashboard/trades', { params });
             return data;
+        },
+    });
+};
+
+export type DashboardAiSeverity = 'green' | 'yellow' | 'red';
+export type DashboardAiCategory = 'RISK' | 'EDGE' | 'JOURNAL' | 'DISCIPLINE' | 'PSYCHOLOGY';
+export type DashboardAiTriggerType = 'IMPORT' | 'JOURNAL' | 'SCHEDULED' | 'MANUAL';
+
+export interface DashboardAiInsightItem {
+    text: string;
+    severity: DashboardAiSeverity;
+    title?: string;
+    category?: DashboardAiCategory;
+    evidence?: string;
+    ctaPath?: string;
+    ctaLabel?: string;
+}
+
+export interface DashboardAiInsightRecord {
+    id: string;
+    accountId: string;
+    triggerType?: DashboardAiTriggerType | string | null;
+    locale?: string | null;
+    headline: string;
+    insights: DashboardAiInsightItem[];
+    actions: string[];
+    metadata?: {
+        generatedBy?: 'llm' | 'deterministic';
+        journalCoveragePct?: number;
+        daysSinceLastJournal?: number | null;
+        unjournaledRecentTradesCount?: number;
+        journalStatus?: 'STRONG' | 'MODERATE' | 'NEGLECTED' | 'EMPTY';
+        journaledDaysWinRate?: number | null;
+        unjournaledDaysWinRate?: number | null;
+        totalTrades?: number;
+        winRate?: number;
+        profitFactor?: number;
+        netPnl?: number;
+        currency?: string;
+        accountLabel?: string | null;
+        importCount?: number | null;
+        importSymbols?: string[] | null;
+    } | null;
+    createdAt: string;
+}
+
+export interface DashboardAiInsightResponse {
+    insight: DashboardAiInsightRecord | null;
+    isGenerating: boolean;
+    canRefresh: boolean;
+    cooldownRemainingSec: number;
+    totalTrades: number;
+    accountCount: number;
+}
+
+export const useDashboardAiInsights = (accountId?: string, locale: 'pt' | 'en' = 'pt') => {
+    const normalizedAccountId =
+        !accountId || accountId === 'all' || accountId === 'undefined' ? undefined : accountId;
+
+    return useQuery<DashboardAiInsightResponse>({
+        queryKey: ['dashboard', 'ai-insights', normalizedAccountId || 'all', locale],
+        queryFn: async () => {
+            const params: Record<string, string> = { locale };
+            if (normalizedAccountId) params.accountId = normalizedAccountId;
+            const { data } = await api.get('/ai/insights/dashboard', { params });
+            return data;
+        },
+        staleTime: 60_000,
+        retry: false,
+        refetchInterval: (query) => (query.state.data?.isGenerating ? 4000 : false),
+    });
+};
+
+export const useRefreshDashboardAiInsights = (accountId?: string, locale: 'pt' | 'en' = 'pt') => {
+    const queryClient = useQueryClient();
+    const normalizedAccountId =
+        !accountId || accountId === 'all' || accountId === 'undefined' ? undefined : accountId;
+
+    return useMutation<DashboardAiInsightResponse>({
+        mutationFn: async () => {
+            const payload: Record<string, string> = { locale };
+            if (normalizedAccountId) payload.accountId = normalizedAccountId;
+            const { data } = await api.post('/ai/insights/refresh', payload);
+            return data;
+        },
+        onSuccess: (data) => {
+            queryClient.setQueryData(
+                ['dashboard', 'ai-insights', normalizedAccountId || 'all', locale],
+                data,
+            );
         },
     });
 };

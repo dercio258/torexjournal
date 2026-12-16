@@ -32,6 +32,7 @@ import { useDashboardFilters } from '../context/DashboardFilterContext';
 import { useLocale } from '../context/LocaleContext';
 import { PropFirmProgressCard } from '../components/dashboard/PropFirmProgressCard';
 import { ConsolidatedDashboardView } from '../components/dashboard/ConsolidatedDashboardView';
+import { AiDashboardInsightsCard } from '../components/dashboard/AiDashboardInsightsCard';
 import { PlanModal } from '../components/dashboard/PlanModal';
 import { IdleAccountWarningBanner } from '../components/dashboard/IdleAccountWarningBanner';
 import { DashboardAppInstallCard } from '../components/pwa/DashboardAppInstallCard';
@@ -374,6 +375,13 @@ const DashboardPt = () => {
                             )}
                         </div>
                     </div>
+
+                    {/* TOREX AI DASHBOARD INSIGHTS */}
+                    <AiDashboardInsightsCard
+                        accountId={selectedAccountId}
+                        locale="pt"
+                        totalTrades={currentStats.totalTrades}
+                    />
 
                     {/* MAIN PERFORMANCE ROW */}
                     {isInitialLoading ? (

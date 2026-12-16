@@ -19,6 +19,11 @@ import { RedisSecurityService } from '../common/security/redis-security.service'
 import { PushSubscriptionEntity } from './push/push-subscription.entity';
 import { PushProducerService } from './push/push-producer.service';
 import { LifecycleAutomationService } from './lifecycle-automation.service';
+import {
+    EconomicEvent,
+    EconomicEventImpact,
+    EconomicEventStatus,
+} from '../economic-calendar/entities/economic-event.entity';
 
 @Injectable()
 export class NotificationsCronService {
@@ -47,6 +52,9 @@ export class NotificationsCronService {
         @Inject(CACHE_MANAGER) private cacheManager: Cache,
         @Optional() private pushProducer?: PushProducerService,
         @Optional() private lifecycleAutomation?: LifecycleAutomationService,
+        @Optional()
+        @InjectRepository(EconomicEvent)
+        private economicEventRepo?: Repository<EconomicEvent>,
     ) {}
 
     // Runs every day at 08:00 AM server time
@@ -536,6 +544,119 @@ export class NotificationsCronService {
                 }
             } catch (error) {
                 this.logger.error('Failed to run handleSmartPushEngagement cron', error);
+            }
+        });
+    }
+
+    /**
+     * Varredura a cada 30m: onboarding incompleto (2h), recuperação de checkout pendente e trials perto de expirar.
+     */
+    @Cron('*/30 * * * *')
+    async checkConversionRecoveryAndTrials() {
+        if (process.env.MT5_DEDICATED_SERVER === 'true') return;
+        if (!this.lifecycleAutomation) return;
+        await this.redisSecurity.withLock('cron:conversion_recovery_30m', 25 * 60 * 1000, async () => {
+            try {
+                const res = await this.lifecycleAutomation!.runConversionSweep();
+                if (
+                    res.onboardingReminded > 0 ||
+                    res.checkoutRecovered > 0 ||
+                    res.trialsEndingNotified > 0
+                ) {
+                    this.logger.log(
+                        `Conversion sweep complete: onboarding=${res.onboardingReminded}, checkout=${res.checkoutRecovered}, trial48h=${res.trialsEndingNotified}`,
+                    );
+                }
+            } catch (error) {
+                this.logger.error('Failed to run checkConversionRecoveryAndTrials cron', error);
+            }
+        });
+    }
+
+    /**
+     * Sexta-feira às 15:00 UTC: revisão comportamental pré-fim de semana sobre ritmo das entradas.
+     */
+    @Cron('0 15 * * 5')
+    async checkPreWeekendEntryBehavior() {
+        if (process.env.MT5_DEDICATED_SERVER === 'true') return;
+        if (!this.lifecycleAutomation) return;
+        await this.redisSecurity.withLock('cron:pre_weekend_behavior', 30 * 60 * 1000, async () => {
+            try {
+                const res = await this.lifecycleAutomation!.runPreWeekendEntryBehaviorReview();
+                this.logger.log(
+                    `Pre-weekend entry behavior review complete: reviewed=${res.reviewed}, sent=${res.sent}`,
+                );
+            } catch (error) {
+                this.logger.error('Failed to run checkPreWeekendEntryBehavior cron', error);
+            }
+        });
+    }
+
+    /**
+     * Dias úteis às 07:00 UTC: alerta de notícias de alto impacto do Calendário Económico.
+     */
+    @Cron('0 7 * * 1-5')
+    async checkDailyEconomicCalendarAlerts() {
+        if (process.env.MT5_DEDICATED_SERVER === 'true') return;
+        if (!this.lifecycleAutomation || !this.economicEventRepo) return;
+
+        await this.redisSecurity.withLock('cron:economic_calendar_daily', 20 * 60 * 1000, async () => {
+            try {
+                const now = new Date();
+                const windowEnd = new Date(now.getTime() + 16 * 3_600_000);
+                const highEvents = await this.economicEventRepo!.find({
+                    where: {
+                        impact: EconomicEventImpact.HIGH,
+                        status: EconomicEventStatus.SCHEDULED,
+                        eventDate: Between(now, windowEnd),
+                    },
+                    order: { eventDate: 'ASC' },
+                    take: 5,
+                });
+
+                if (highEvents.length === 0) return;
+
+                const primaryEvent = highEvents[0];
+                const eventTime = new Date(primaryEvent.eventDate).toLocaleTimeString('pt-PT', {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                    timeZone: 'UTC',
+                }) + ' UTC';
+                const extraTitle =
+                    highEvents.length > 1
+                        ? `${primaryEvent.title} (+${highEvents.length - 1})`
+                        : primaryEvent.title;
+
+                const activeSubs = await this.subscriptionRepo.find({
+                    where: { status: SubscriptionStatus.ACTIVE },
+                    relations: ['user'],
+                });
+                const seenUserIds = new Set<string>();
+                let dispatched = 0;
+
+                for (const sub of activeSubs) {
+                    const user = sub.user;
+                    if (!user || user.isBlocked || !user.email || seenUserIds.has(user.id)) continue;
+                    seenUserIds.add(user.id);
+
+                    const sent = await this.lifecycleAutomation!.dispatchTriggerForUser(
+                        'ECONOMIC_CALENDAR_HIGH_IMPACT',
+                        user,
+                        {
+                            eventTitle: extraTitle,
+                            eventCurrency: String(primaryEvent.currency || 'USD').toUpperCase(),
+                            eventTime,
+                        },
+                        { enforceDailyCap: false },
+                    );
+                    if (sent) dispatched++;
+                }
+
+                this.logger.log(
+                    `Economic calendar high-impact alert complete: event="${extraTitle}", usersNotified=${dispatched}`,
+                );
+            } catch (error) {
+                this.logger.error('Failed to run checkDailyEconomicCalendarAlerts cron', error);
             }
         });
     }

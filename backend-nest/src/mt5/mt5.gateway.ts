@@ -9,7 +9,7 @@ import {
     ConnectedSocket,
 } from '@nestjs/websockets';
 import { Inject, Logger, Optional, OnModuleInit, OnModuleDestroy } from '@nestjs/common';
-import { OnEvent } from '@nestjs/event-emitter';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
 import { extractSocketTokenFromHandshake } from '../common/security/cookie-security.util';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Not, Repository } from 'typeorm';
@@ -72,6 +72,7 @@ export class Mt5Gateway implements OnGatewayInit, OnGatewayConnection, OnGateway
         @Optional() private readonly telemetry?: TelemetryService,
         @Optional() private readonly planPermissionService?: PlanPermissionService,
         @Optional() private readonly redisSecurity?: RedisSecurityService,
+        @Optional() private readonly eventEmitter?: EventEmitter2,
     ) {}
 
     afterInit() {
@@ -307,6 +308,17 @@ export class Mt5Gateway implements OnGatewayInit, OnGatewayConnection, OnGateway
         if (clientData?.timeout) clearTimeout(clientData.timeout);
         this.clients.delete(client);
         this.telemetry?.setWsActiveClients(this.clients.size);
+
+        if (clientData?.userId && this.eventEmitter) {
+            const hasRemainingSocket = Array.from(this.clients.values()).some(
+                (meta) => meta?.userId === clientData.userId,
+            );
+            if (!hasRemainingSocket) {
+                this.eventEmitter.emit('user.session.exited', {
+                    userId: clientData.userId,
+                });
+            }
+        }
     }
 
     @SubscribeMessage('mt5_auth')

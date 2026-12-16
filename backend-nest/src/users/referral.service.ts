@@ -65,6 +65,40 @@ export class ReferralService implements OnModuleInit {
         return clean;
     }
 
+    async resolvePublicInviterLabel(
+        rawCode?: string | null,
+    ): Promise<{ code: string; inviterLabel: string } | null> {
+        const clean = this.sanitizeReferralCode(rawCode);
+        if (!clean || !this.userRepo) return null;
+        try {
+            const user = await this.userRepo.findOne({
+                where: { referralCode: clean },
+                select: ['username', 'name'],
+            });
+            if (!user) return null;
+
+            const rawUsername = String(user.username || '')
+                .trim()
+                .replace(/^@+/, '')
+                .slice(0, 26);
+            if (rawUsername) {
+                return { code: clean, inviterLabel: `@${rawUsername}` };
+            }
+
+            const firstWord = String(user.name || '')
+                .trim()
+                .split(/\s+/)[0]
+                ?.slice(0, 28);
+            if (firstWord) {
+                return { code: clean, inviterLabel: firstWord };
+            }
+
+            return { code: clean, inviterLabel: clean };
+        } catch {
+            return null;
+        }
+    }
+
     private generateCandidateCode(hint?: string | null): string {
         const prefix = String(hint || 'TRX')
             .toUpperCase()

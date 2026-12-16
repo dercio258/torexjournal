@@ -37,6 +37,12 @@ import {
     WORKSPACE_BILLING_CYCLES,
     WorkspaceBillingCycle,
 } from '../../lib/pricingPlans';
+import {
+    loadStripeInstance,
+    StripeElementsInstance,
+    StripeInstance,
+    StripePaymentElement,
+} from '../../lib/stripeJsLoader';
 
 // --- Shared Types ---
 
@@ -1600,10 +1606,22 @@ export const MobileMoneyForm = ({
     );
 };
 
-// --- 2. Visa / Mastercard Form (Synced country flag dropdown + contact field + redirect notice) ---
+// --- 2. Visa / Mastercard Form (100% On-Site Stripe Payment Element + Deferred PaymentIntent) ---
+
+export interface InlineCardIntentResult {
+    clientSecret?: string | null;
+    reference: string;
+    returnUrl?: string;
+    publishableKey?: string | null;
+    alreadyActivated?: boolean;
+}
 
 export const CardPaymentView = ({
-    onSubmit,
+    publishableKey,
+    onCreatePaymentIntent,
+    onPaymentSucceeded,
+    customerEmail,
+    customerName,
     processing,
     onPhoneChange,
     nationalPhone,
@@ -1612,83 +1630,356 @@ export const CardPaymentView = ({
     onCountryChange,
     payableTotalUSD,
     errorMessage,
+    onError,
     isEn = false,
 }: {
-    onSubmit: () => void;
+    publishableKey?: string | null;
+    onCreatePaymentIntent: () => Promise<InlineCardIntentResult>;
+    onPaymentSucceeded: (reference: string) => Promise<void> | void;
+    customerEmail?: string;
+    customerName?: string;
     processing: boolean;
-    onPhoneChange: (v: string) => void;
+    onPhoneChange?: (v: string) => void;
     nationalPhone?: string;
     onNationalPhoneChange?: (digits: string) => void;
     selectedIso2?: string | null;
     onCountryChange?: (iso2: string) => void;
     payableTotalUSD: number;
     errorMessage?: string | null;
+    onError?: (msg: string | null) => void;
     isEn?: boolean;
-}) => (
-    <motion.div
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="space-y-4 pt-1"
-    >
-        {errorMessage && (
-            <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3 flex items-start gap-2.5 text-xs text-rose-700">
-                <AlertTriangle size={15} className="shrink-0 mt-0.5" />
-                <span>{errorMessage}</span>
-            </div>
-        )}
+}) => {
+    const mountRef = useRef<HTMLDivElement | null>(null);
+    const stripeRef = useRef<StripeInstance | null>(null);
+    const elementsRef = useRef<StripeElementsInstance | null>(null);
+    const paymentElementRef = useRef<StripePaymentElement | null>(null);
 
-        <div className="space-y-2">
-            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block">
-                {isEn ? 'Contact Number' : 'Contacto Telefónico'}
-            </label>
-            <CountryPhoneInput
-                hideLabel
-                value={nationalPhone}
-                onNationalChange={onNationalPhoneChange}
-                onChange={onPhoneChange}
-                selectedIso2={selectedIso2}
-                onCountryChange={(c) => onCountryChange?.(c.iso2)}
-                disabled={processing}
-                placeholder={isEn ? 'Phone number' : 'Número de contacto'}
-                focusClassName="focus-within:border-indigo-500 focus-within:ring-4 focus-within:ring-indigo-500/10"
-            />
-        </div>
+    const [elementLoading, setElementLoading] = useState(true);
+    const [elementReady, setElementReady] = useState(false);
+    const [submittingInline, setSubmittingInline] = useState(false);
+    const [localError, setLocalError] = useState<string | null>(null);
 
-        <div className="flex items-start gap-2.5 px-3.5 py-3 rounded-2xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
-            <ExternalLink size={15} className="text-indigo-600 shrink-0 mt-0.5" />
-            <span>
-                {isEn
-                    ? 'You will be redirected to a secure payment page to complete your transaction.'
-                    : 'Você será redirecionado para uma página de pagamento seguro para concluir a transação.'}
-            </span>
-        </div>
+    const effectiveKey = String(
+        publishableKey || import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY || '',
+    ).trim();
 
-        <motion.button
-            type="button"
-            whileHover={{ scale: 1.01 }}
-            whileTap={{ scale: 0.99 }}
-            onClick={onSubmit}
-            disabled={processing}
-            className="group relative w-full min-h-[52px] h-[52px] px-6 bg-gradient-to-r from-indigo-600 via-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white rounded-2xl font-black text-sm uppercase tracking-wider transition-all duration-200 disabled:opacity-55 disabled:hover:translate-y-0 disabled:shadow-none shadow-[0_14px_30px_-6px_rgba(79,70,229,0.55)] ring-2 ring-indigo-500/20 hover:-translate-y-0.5 overflow-hidden cursor-pointer flex items-center justify-center"
+    const initialAmountCentsRef = useRef<number>(
+        Math.max(50, Math.round(Number(payableTotalUSD || 0) * 100)),
+    );
+    initialAmountCentsRef.current = Math.max(
+        50,
+        Math.round(Number(payableTotalUSD || 0) * 100),
+    );
+
+    useEffect(() => {
+        if (!effectiveKey) {
+            setElementLoading(false);
+            setElementReady(false);
+            return;
+        }
+
+        let cancelled = false;
+        let activeElement: StripePaymentElement | null = null;
+        setElementLoading(true);
+        setElementReady(false);
+        setLocalError(null);
+
+        loadStripeInstance(effectiveKey)
+            .then((stripe) => {
+                if (cancelled || !mountRef.current) return;
+                stripeRef.current = stripe;
+
+                const elements = stripe.elements({
+                    mode: 'payment',
+                    amount: initialAmountCentsRef.current,
+                    currency: 'usd',
+                    paymentMethodTypes: ['card'],
+                    locale: isEn ? 'en' : 'pt',
+                    appearance: {
+                        theme: 'stripe',
+                        variables: {
+                            colorPrimary: '#4f46e5',
+                            colorBackground: '#ffffff',
+                            colorText: '#0f172a',
+                            colorDanger: '#e11d48',
+                            fontFamily: 'Inter, system-ui, -apple-system, sans-serif',
+                            spacingUnit: '4px',
+                            borderRadius: '12px',
+                        },
+                    },
+                });
+                elementsRef.current = elements;
+
+                const paymentElement = elements.create('payment', {
+                    layout: 'tabs',
+                    wallets: {
+                        applePay: 'auto',
+                        googlePay: 'auto',
+                    },
+                    defaultValues: {
+                        billingDetails: {
+                            ...(customerName ? { name: customerName } : {}),
+                            ...(customerEmail ? { email: customerEmail } : {}),
+                        },
+                    },
+                });
+
+                activeElement = paymentElement;
+                paymentElementRef.current = paymentElement;
+
+                paymentElement.on('ready', () => {
+                    if (!cancelled) {
+                        setElementReady(true);
+                        setElementLoading(false);
+                    }
+                });
+                paymentElement.on('loaderror', (evt: any) => {
+                    if (!cancelled) {
+                        setElementLoading(false);
+                        setElementReady(false);
+                        const msg =
+                            evt?.error?.message ||
+                            (isEn
+                                ? 'Unable to load card fields. Refresh the page and try again.'
+                                : 'Não foi possível carregar os campos do cartão. Atualize a página.');
+                        setLocalError(msg);
+                    }
+                });
+                paymentElement.on('change', (evt: any) => {
+                    if (evt?.complete) {
+                        setLocalError(null);
+                    }
+                });
+
+                paymentElement.mount(mountRef.current);
+            })
+            .catch((err: any) => {
+                if (cancelled) return;
+                setElementLoading(false);
+                setElementReady(false);
+                setLocalError(
+                    err?.message ||
+                        (isEn
+                            ? 'Could not initialize secure card form.'
+                            : 'Não foi possível inicializar o formulário seguro do cartão.'),
+                );
+            });
+
+        return () => {
+            cancelled = true;
+            try {
+                activeElement?.unmount();
+                activeElement?.destroy();
+            } catch {
+                // ignore teardown errors
+            }
+            paymentElementRef.current = null;
+            elementsRef.current = null;
+        };
+    }, [effectiveKey, isEn]);
+
+    useEffect(() => {
+        if (!elementsRef.current || !elementReady) return;
+        try {
+            const cents = Math.max(50, Math.round(Number(payableTotalUSD || 0) * 100));
+            elementsRef.current.update({ amount: cents });
+        } catch {
+            // ignore non-critical amount sync error
+        }
+    }, [payableTotalUSD, elementReady]);
+
+    const handleInlinePay = async () => {
+        if (processing || submittingInline) return;
+        setLocalError(null);
+        onError?.(null);
+
+        const stripe = stripeRef.current;
+        const elements = elementsRef.current;
+        if (!effectiveKey || !stripe || !elements || !elementReady) {
+            const msg = isEn
+                ? 'Card fields are still loading. Wait a moment and try again.'
+                : 'Os campos do cartão ainda estão a carregar. Aguarde um instante.';
+            setLocalError(msg);
+            onError?.(msg);
+            return;
+        }
+
+        setSubmittingInline(true);
+        try {
+            const { error: submitError } = await elements.submit();
+            if (submitError) {
+                const msg =
+                    submitError.message ||
+                    (isEn ? 'Check your card details and try again.' : 'Verifique os dados do cartão.');
+                setLocalError(msg);
+                onError?.(msg);
+                return;
+            }
+
+            const intent = await onCreatePaymentIntent();
+            if (intent.alreadyActivated) {
+                await onPaymentSucceeded(intent.reference);
+                return;
+            }
+            if (!intent.clientSecret) {
+                throw new Error(
+                    isEn
+                        ? 'Unable to initialize card payment session.'
+                        : 'Não foi possível iniciar a cobrança no cartão.',
+                );
+            }
+
+            const { error: confirmError, paymentIntent } = await stripe.confirmPayment({
+                elements,
+                clientSecret: intent.clientSecret,
+                confirmParams: {
+                    return_url: intent.returnUrl || window.location.href,
+                },
+                redirect: 'if_required',
+            });
+
+            if (confirmError) {
+                const msg =
+                    confirmError.message ||
+                    (isEn
+                        ? 'Card payment was not authorized. Verify your details and try again.'
+                        : 'Pagamento no cartão não autorizado. Verifique os dados e tente novamente.');
+                setLocalError(msg);
+                onError?.(msg);
+                return;
+            }
+
+            if (
+                paymentIntent?.status === 'succeeded' ||
+                paymentIntent?.status === 'processing' ||
+                paymentIntent?.status === 'requires_capture'
+            ) {
+                await onPaymentSucceeded(intent.reference);
+                return;
+            }
+
+            const fallbackMsg = isEn
+                ? 'Payment confirmation pending. Please check your card authorization and retry.'
+                : 'Confirmação pendente no cartão. Verifique a autorização e tente novamente.';
+            setLocalError(fallbackMsg);
+            onError?.(fallbackMsg);
+        } catch (err: any) {
+            const msg =
+                err?.response?.data?.message ||
+                err?.message ||
+                (isEn
+                    ? 'Could not process card payment.'
+                    : 'Não foi possível processar o pagamento com cartão.');
+            const text = Array.isArray(msg) ? msg.join(' ') : String(msg);
+            setLocalError(text);
+            onError?.(text);
+        } finally {
+            setSubmittingInline(false);
+        }
+    };
+
+    const busy = processing || submittingInline;
+    const displayError = localError || errorMessage;
+
+    return (
+        <motion.div
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="space-y-4 pt-1"
         >
-            <span className="relative z-10 flex items-center justify-center gap-2.5">
-                {processing ? <Loader2 className="animate-spin" size={18} /> : <CreditCard size={18} />}
-                <span>
-                    {processing
-                        ? isEn
-                            ? 'Redirecting...'
-                            : 'Redirecionando...'
-                        : isEn
-                          ? `Pay $${payableTotalUSD.toFixed(2)} USD`
-                          : `Pagar $${payableTotalUSD.toFixed(2)} USD`}
-                </span>
-                {!processing && (
-                    <ArrowRight size={17} className="transition-transform group-hover:translate-x-0.5" />
+            {displayError && (
+                <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3 flex items-start gap-2.5 text-xs text-rose-700">
+                    <AlertTriangle size={15} className="shrink-0 mt-0.5" />
+                    <span>{displayError}</span>
+                </div>
+            )}
+
+            {onPhoneChange && (
+                <div className="space-y-2">
+                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block">
+                        {isEn ? 'Contact Number' : 'Contacto Telefónico'}
+                    </label>
+                    <CountryPhoneInput
+                        hideLabel
+                        value={nationalPhone}
+                        onNationalChange={onNationalPhoneChange}
+                        onChange={onPhoneChange}
+                        selectedIso2={selectedIso2}
+                        onCountryChange={(c) => onCountryChange?.(c.iso2)}
+                        disabled={busy}
+                        placeholder={isEn ? 'Phone number' : 'Número de contacto'}
+                        focusClassName="focus-within:border-indigo-500 focus-within:ring-4 focus-within:ring-indigo-500/10"
+                    />
+                </div>
+            )}
+
+            {/* Embedded On-Site Stripe Card Fields */}
+            <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 shadow-xs space-y-2">
+                {!effectiveKey ? (
+                    <div className="py-3 text-xs text-rose-600 font-medium flex items-center gap-2">
+                        <AlertTriangle size={15} className="shrink-0" />
+                        <span>
+                            {isEn
+                                ? 'Stripe publishable key (STRIPE_PUBLISHABLE_KEY) is not configured on the server.'
+                                : 'Chave pública Stripe (STRIPE_PUBLISHABLE_KEY) não configurada no servidor.'}
+                        </span>
+                    </div>
+                ) : (
+                    <>
+                        {elementLoading && (
+                            <div className="flex items-center justify-center gap-2 py-5 text-xs text-slate-500">
+                                <Loader2 size={15} className="animate-spin text-indigo-600" />
+                                <span>
+                                    {isEn
+                                        ? 'Loading encrypted card fields...'
+                                        : 'A carregar formulário seguro do cartão...'}
+                                </span>
+                            </div>
+                        )}
+                        <div
+                            ref={mountRef}
+                            className={elementLoading ? 'opacity-0 h-0 overflow-hidden' : 'min-h-[110px]'}
+                        />
+                    </>
                 )}
-            </span>
-        </motion.button>
-    </motion.div>
-);
+            </div>
+
+            <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-[11.5px] text-slate-600">
+                <Lock size={14} className="text-emerald-600 shrink-0" />
+                <span>
+                    {isEn
+                        ? 'Processed directly on this page with Stripe PCI-DSS encryption.'
+                        : 'Pagamento processado diretamente nesta página com encriptação Stripe PCI-DSS.'}
+                </span>
+            </div>
+
+            <motion.button
+                type="button"
+                whileHover={{ scale: 1.01 }}
+                whileTap={{ scale: 0.99 }}
+                onClick={() => void handleInlinePay()}
+                disabled={busy || !effectiveKey || !elementReady}
+                className="group relative w-full min-h-[52px] h-[52px] px-6 bg-gradient-to-r from-indigo-600 via-indigo-600 to-blue-600 hover:from-indigo-500 hover:to-blue-500 text-white rounded-2xl font-black text-sm uppercase tracking-wider transition-all duration-200 disabled:opacity-55 disabled:hover:translate-y-0 disabled:shadow-none shadow-[0_14px_30px_-6px_rgba(79,70,229,0.55)] ring-2 ring-indigo-500/20 hover:-translate-y-0.5 overflow-hidden cursor-pointer flex items-center justify-center"
+            >
+                <span className="relative z-10 flex items-center justify-center gap-2.5">
+                    {busy ? <Loader2 className="animate-spin" size={18} /> : <CreditCard size={18} />}
+                    <span>
+                        {busy
+                            ? isEn
+                                ? 'Processing payment...'
+                                : 'A processar pagamento...'
+                            : isEn
+                              ? `Pay $${payableTotalUSD.toFixed(2)} USD`
+                              : `Pagar $${payableTotalUSD.toFixed(2)} USD`}
+                    </span>
+                    {!busy && (
+                        <ArrowRight size={17} className="transition-transform group-hover:translate-x-0.5" />
+                    )}
+                </span>
+            </motion.button>
+        </motion.div>
+    );
+};
 
 // --- 3. PayFast Form (ZA — synced country flag dropdown + compact contact field + redirect notice) ---
 
