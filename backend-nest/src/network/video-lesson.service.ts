@@ -6,10 +6,12 @@ import {
     Logger,
     NotFoundException,
     OnModuleInit,
+    Optional,
     forwardRef,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, In, Repository } from 'typeorm';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import {
     NetworkLessonCommentEntity,
     NetworkLessonLikeEntity,
@@ -47,7 +49,9 @@ export class NetworkAcademyService implements OnModuleInit {
         @InjectRepository(UserEntity)
         private readonly userRepo: Repository<UserEntity>,
         @Inject(forwardRef(() => NetworkGateway))
-        private readonly networkGateway: NetworkGateway
+        private readonly networkGateway: NetworkGateway,
+        @Optional()
+        private readonly eventEmitter?: EventEmitter2,
     ) {}
 
     async onModuleInit() {
@@ -313,7 +317,22 @@ export class NetworkAcademyService implements OnModuleInit {
 
         const saved = await this.lessonRepo.save(lesson);
         this.networkGateway.broadcastLessonCatalogUpdated();
+        if (saved.isPublished) {
+            this.emitLessonPublished(saved);
+        }
         return saved;
+    }
+
+    private emitLessonPublished(lesson: NetworkVideoLessonEntity) {
+        if (!lesson?.id || !lesson.isPublished || !this.eventEmitter) return;
+        this.eventEmitter.emit('network.lesson.published', {
+            lessonId: lesson.id,
+            title: lesson.title,
+            description: lesson.description || '',
+            category: lesson.category || 'Formação Principal',
+            durationLabel: lesson.durationLabel || null,
+            thumbnailUrl: lesson.thumbnailUrl || null,
+        });
     }
 
     async adminUpdateLesson(id: string, dto: Partial<AdminUpsertLessonDto>) {
@@ -321,6 +340,7 @@ export class NetworkAcademyService implements OnModuleInit {
         if (!existing) {
             throw new NotFoundException('Videoaula não encontrada.');
         }
+        const wasPublished = Boolean(existing.isPublished);
 
         if (dto.title !== undefined) {
             const cleanTitle = String(dto.title || '').trim();
@@ -369,6 +389,9 @@ export class NetworkAcademyService implements OnModuleInit {
 
         const saved = await this.lessonRepo.save(existing);
         this.networkGateway.broadcastLessonCatalogUpdated();
+        if (!wasPublished && saved.isPublished) {
+            this.emitLessonPublished(saved);
+        }
         return saved;
     }
 

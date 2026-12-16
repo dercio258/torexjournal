@@ -1,5 +1,6 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
+import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useAccount } from '../context/AccountContext';
 import { useTheme } from '../context/ThemeContext';
@@ -102,8 +103,41 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSidebar, isSidebarCollapse
     const [draftStart, setDraftStart] = useState(dateRange.customStart);
     const [draftEnd, setDraftEnd] = useState(dateRange.customEnd);
     const [symbolQuery, setSymbolQuery] = useState('');
+    const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
 
     const headerControlsRef = useRef<HTMLDivElement>(null);
+
+    useEffect(() => {
+        if (!user?.id) {
+            setUnreadNotificationsCount(0);
+            return;
+        }
+        let active = true;
+        api.get('/notifications', { params: { limit: 30 } })
+            .then((res) => {
+                if (!active || !Array.isArray(res.data)) return;
+                setUnreadNotificationsCount(res.data.filter((n: any) => !n.isRead).length);
+            })
+            .catch(() => {});
+
+        const handleNotifReceived = () => {
+            setUnreadNotificationsCount((c) => c + 1);
+        };
+        const handleNotifSynced = (evt: Event) => {
+            const count = (evt as CustomEvent<{ unreadCount?: number }>)?.detail?.unreadCount;
+            if (typeof count === 'number') {
+                setUnreadNotificationsCount(Math.max(0, count));
+            }
+        };
+
+        window.addEventListener('torex:notification-received', handleNotifReceived);
+        window.addEventListener('torex:notifications-read', handleNotifSynced);
+        return () => {
+            active = false;
+            window.removeEventListener('torex:notification-received', handleNotifReceived);
+            window.removeEventListener('torex:notifications-read', handleNotifSynced);
+        };
+    }, [user?.id]);
 
     useEffect(() => {
         setDraftStart(dateRange.customStart);
@@ -871,10 +905,16 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSidebar, isSidebarCollapse
 
                     <NavLink
                         to="/notifications"
-                        className="w-7 h-7 rounded-lg hover:bg-surface-2 text-fg-subtle hover:text-fg transition-colors flex items-center justify-center focus:outline-none"
+                        className="relative w-7 h-7 rounded-lg hover:bg-surface-2 text-fg-subtle hover:text-fg transition-colors flex items-center justify-center focus:outline-none"
                         title={isEn ? 'Notifications' : 'Notificações'}
                     >
                         <Bell size={14} />
+                        {unreadNotificationsCount > 0 && (
+                            <span
+                                aria-label={`${unreadNotificationsCount} unread notifications`}
+                                className="absolute top-1 right-1 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-canvas"
+                            />
+                        )}
                     </NavLink>
                 </div>
 

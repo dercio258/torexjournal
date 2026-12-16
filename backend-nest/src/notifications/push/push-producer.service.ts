@@ -103,6 +103,7 @@ const CATEGORY_COOLDOWN_MS: Record<string, number> = {
     'crm-retention': 24 * 3600_000,
     'behavior-alert': 2 * 3600_000,
     'sync-alert': 4 * 3600_000,
+    'academy-video': 5 * 60_000,
     'test-push': 10_000,
     broadcast: 2 * 3600_000,
     welcome: 365 * 86_400_000,
@@ -737,6 +738,72 @@ export class PushProducerService {
             tag: 'idle-account-warning',
         });
         return true;
+    }
+
+    @OnEvent('network.lesson.published', { async: true })
+    async handleLessonPublished(event: {
+        lessonId: string;
+        title: string;
+        category?: string;
+        durationLabel?: string | null;
+    }) {
+        if (!event?.lessonId || !event?.title) return;
+
+        const lockOk = await this.redisSecurity
+            .setIfAbsent(`push:lesson_pub:${event.lessonId}`, '1', 30 * 24 * 3600_000)
+            .catch(() => true);
+        if (!lockOk) return;
+
+        const activeRows = await this.subRepo
+            .createQueryBuilder('ps')
+            .select('DISTINCT ps.userId', 'userId')
+            .where('ps.isActive = true')
+            .getRawMany();
+        const userIds: string[] = Array.from(
+            new Set(activeRows.map((r: any) => String(r?.userId || '').trim()).filter(Boolean)),
+        );
+        if (userIds.length === 0) return;
+
+        const users = await this.userRepo.find({
+            where: { id: In(userIds), isBlocked: false },
+            select: ['id', 'preferredLocale', 'notificationPreferences'],
+        });
+
+        const shortTitle = String(event.title || '').trim().slice(0, 65);
+        const category = String(event.category || 'Formação Principal').trim();
+        const duration = event.durationLabel ? String(event.durationLabel).trim() : '';
+
+        let pushQueued = 0;
+        for (const u of users) {
+            const prefs = (u.notificationPreferences || {}) as Record<string, any>;
+            if (prefs.system === false) continue;
+
+            const allowed = await this.reservePushQuota(u.id, 'academy-video', {
+                bypassGlobalCooldown: true,
+            });
+            if (!allowed) continue;
+
+            const isEn = u.preferredLocale === 'en';
+            await this.enqueueRawPush(
+                {
+                    userId: u.id,
+                    title: isEn ? `New video: ${shortTitle}` : `Novo vídeo: ${shortTitle}`,
+                    body: isEn
+                        ? `${category}${duration ? ` (${duration})` : ''} — Now live in Torex Academy. Tap to watch.`
+                        : `${category}${duration ? ` (${duration})` : ''} — Já disponível na Academia Torex. Toque para assistir.`,
+                    url: `/network/watch/${encodeURIComponent(event.lessonId)}?from=push_lesson`,
+                    tag: `academy-video-${event.lessonId}`,
+                    actionLabel: isEn ? 'Watch now' : 'Assistir agora',
+                    priority: 'high',
+                },
+                { jobId: `push-lesson:${event.lessonId}:${u.id}` },
+            );
+            pushQueued++;
+        }
+
+        this.logger.log(
+            `Queued ${pushQueued} web push notification(s) for published video lesson ${event.lessonId}`,
+        );
     }
 
     async enqueueSystemTriggerPush(params: {

@@ -162,7 +162,9 @@ export const AdminLessons: React.FC = () => {
                 await api.post('/admin/lessons', payload);
                 setFeedback({
                     type: 'success',
-                    text: 'Nova videoaula publicada em /network!',
+                    text: payload.isPublished
+                        ? 'Nova videoaula publicada em /network e usuários notificados!'
+                        : 'Videoaula salva como rascunho.',
                 });
             }
 
@@ -185,15 +187,22 @@ export const AdminLessons: React.FC = () => {
     };
 
     const handleTogglePublish = async (item: VideoLessonItem) => {
+        const nextPublished = !item.isPublished;
         try {
             await api.patch(`/admin/lessons/${item.id}`, {
-                isPublished: !item.isPublished,
+                isPublished: nextPublished,
             });
             setLessons((prev) =>
                 prev.map((l) =>
-                    l.id === item.id ? { ...l, isPublished: !l.isPublished } : l
+                    l.id === item.id ? { ...l, isPublished: nextPublished } : l
                 )
             );
+            if (nextPublished) {
+                setFeedback({
+                    type: 'success',
+                    text: `Videoaula "${item.title}" publicada e usuários notificados!`,
+                });
+            }
         } catch {
             // ignore
         }

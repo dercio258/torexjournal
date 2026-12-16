@@ -236,6 +236,22 @@ export class Mt5Gateway implements OnGatewayInit, OnGatewayConnection, OnGateway
         this.telemetry?.setWsActiveClients(this.clients.size);
     }
 
+    @OnEvent('notification.created')
+    handleNotificationCreated(payload: { userId?: string; notification?: any }) {
+        if (!payload?.userId || !payload?.notification) return;
+        for (const [client, meta] of this.clients.entries()) {
+            if (meta?.userId === payload.userId) {
+                try {
+                    if (typeof client.emit === 'function') {
+                        client.emit('notification', payload.notification);
+                    }
+                } catch {
+                    // ignore closed socket errors
+                }
+            }
+        }
+    }
+
     async handleConnection(client: Socket) {
         const handshakeToken =
             extractSocketTokenFromHandshake(client.handshake) ||

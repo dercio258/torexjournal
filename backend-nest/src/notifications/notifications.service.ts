@@ -1,11 +1,12 @@
-import { Injectable, NotFoundException, Logger } from '@nestjs/common';
+import { Injectable, NotFoundException, Logger, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { NotificationEntity, NotificationType } from './notification.entity';
 import { AccountEntity } from '../account/account.entity';
 import { UserEntity } from '../users/user.entity';
 import { EmailProducerService } from '../email/email-producer.service';
-import { EventEmitter2 } from '@nestjs/event-emitter';
+import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
+import { RedisSecurityService } from '../common/security/redis-security.service';
 
 @Injectable()
 export class NotificationsService {
@@ -20,6 +21,8 @@ export class NotificationsService {
         private userRepo: Repository<UserEntity>,
         private emailProducer: EmailProducerService,
         private readonly eventEmitter: EventEmitter2,
+        @Optional()
+        private readonly redisSecurity?: RedisSecurityService,
     ) {}
 
     async findAll(
@@ -184,6 +187,101 @@ export class NotificationsService {
             notificationsEnabled: account.notificationsEnabled,
             notificationPreferences: user?.notificationPreferences || {},
         };
+    }
+
+    @OnEvent('network.lesson.published', { async: true })
+    async handleLessonPublished(event: {
+        lessonId: string;
+        title: string;
+        description?: string;
+        category?: string;
+        durationLabel?: string | null;
+        thumbnailUrl?: string | null;
+    }) {
+        if (!event?.lessonId || !event?.title) return;
+
+        if (this.redisSecurity) {
+            const firstRun = await this.redisSecurity
+                .setIfAbsent(`notif:lesson_pub:${event.lessonId}`, '1', 30 * 24 * 3600_000)
+                .catch(() => true);
+            if (!firstRun) return;
+        }
+
+        const [users, accounts] = await Promise.all([
+            this.userRepo.find({
+                where: { isBlocked: false },
+                select: ['id', 'preferredLocale', 'notificationPreferences'],
+            }),
+            this.accountRepo.find({
+                select: ['id', 'userId', 'isPrimary', 'notificationsEnabled'],
+            }),
+        ]);
+
+        const primaryAccountByUser = new Map<string, AccountEntity>();
+        for (const acc of accounts) {
+            if (!acc.userId) continue;
+            const prev = primaryAccountByUser.get(acc.userId);
+            if (!prev || (!prev.isPrimary && acc.isPrimary)) {
+                primaryAccountByUser.set(acc.userId, acc);
+            }
+        }
+
+        const cleanTitle = String(event.title || '').trim().slice(0, 120);
+        const category = String(event.category || 'Formação Principal').trim();
+        const duration = event.durationLabel ? String(event.durationLabel).trim() : '';
+
+        const toInsert: { userId: string; entity: NotificationEntity }[] = [];
+        for (const user of users) {
+            const account = primaryAccountByUser.get(user.id);
+            if (!account || account.notificationsEnabled === false) continue;
+
+            const prefs = (user.notificationPreferences || {}) as Record<string, any>;
+            if (prefs[NotificationType.SYSTEM] === false) continue;
+
+            const isEn = user.preferredLocale === 'en';
+            const title = (isEn
+                ? `New video published: ${cleanTitle}`
+                : `Novo vídeo publicado: ${cleanTitle}`
+            ).slice(0, 120);
+            const message = isEn
+                ? `The lesson "${cleanTitle}" (${category}${duration ? ` · ${duration}` : ''}) is now live in Torex Academy. Tap to watch.`
+                : `A aula "${cleanTitle}" (${category}${duration ? ` · ${duration}` : ''}) já está disponível na Academia Torex. Toque para assistir.`;
+
+            const entity = this.notificationRepo.create({
+                accountId: account.id,
+                title,
+                message,
+                type: NotificationType.SYSTEM,
+                metadata: {
+                    kind: 'video_lesson_published',
+                    lessonId: event.lessonId,
+                    category,
+                    durationLabel: event.durationLabel || null,
+                    thumbnailUrl: event.thumbnailUrl || null,
+                    actionUrl: `/network/watch/${event.lessonId}`,
+                    actionLabel: isEn ? 'Watch Video' : 'Assistir Vídeo',
+                },
+            });
+            toInsert.push({ userId: user.id, entity });
+        }
+
+        const BATCH_SIZE = 200;
+        let savedTotal = 0;
+        for (let i = 0; i < toInsert.length; i += BATCH_SIZE) {
+            const slice = toInsert.slice(i, i + BATCH_SIZE);
+            const savedRows = await this.notificationRepo.save(slice.map((s) => s.entity));
+            savedTotal += savedRows.length;
+            for (let j = 0; j < savedRows.length; j++) {
+                this.eventEmitter.emit('notification.created', {
+                    userId: slice[j].userId,
+                    notification: savedRows[j],
+                });
+            }
+        }
+
+        this.logger.log(
+            `Notified ${savedTotal} users in-app for published video lesson ${event.lessonId} ("${cleanTitle}")`,
+        );
     }
 
     private async getAccount(userId: string) {

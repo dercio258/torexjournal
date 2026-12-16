@@ -118,6 +118,12 @@ export const SocketProvider = ({ children }: { children: ReactNode }) => {
             }
         });
 
+        ioSocket.on('notification', (data: any) => {
+            if (data) {
+                window.dispatchEvent(new CustomEvent('torex:notification-received', { detail: data }));
+            }
+        });
+
         ioSocket.on('mt5_packet', (rawPayload: ArrayBuffer | Uint8Array) => {
             try {
                 const buffer =

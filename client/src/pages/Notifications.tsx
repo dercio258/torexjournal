@@ -12,6 +12,7 @@ import {
     Clock,
     ArrowRight,
     Copy,
+    PlayCircle,
     QrCode,
 } from 'lucide-react';
 import api from '../api';
@@ -146,7 +147,7 @@ const TraderHealthScore = ({
     );
 };
 
-const NotificationItem = ({ item, onRead, onDelete, onResolve, onOpenCheckout }: any) => {
+const NotificationItem = ({ item, onRead, onDelete, onResolve, onOpenCheckout, onNavigate }: any) => {
     const { locale } = useLocale();
     const isEn = locale === 'en';
     const isAlert = 'severity' in item;
@@ -432,7 +433,26 @@ const NotificationItem = ({ item, onRead, onDelete, onResolve, onOpenCheckout }:
                         </div>
                     )}
 
-                    <div className="flex items-center gap-2 pt-1">
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                        {!isAlert && item.metadata?.actionUrl && (
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    if (!item.read) onRead(item.id);
+                                    if (onNavigate) onNavigate(item.metadata.actionUrl);
+                                }}
+                                className="h-7 px-3 rounded-lg text-[11px] font-bold text-accent-on bg-accent hover:opacity-95 transition-opacity inline-flex items-center gap-1.5 cursor-pointer"
+                            >
+                                {item.metadata?.kind === 'video_lesson_published' ? (
+                                    <PlayCircle size={12} />
+                                ) : (
+                                    <ArrowRight size={12} />
+                                )}
+                                <span>
+                                    {item.metadata?.actionLabel || (isEn ? 'Watch Video' : 'Assistir Vídeo')}
+                                </span>
+                            </button>
+                        )}
                         {isAlert && !item.resolved ? (
                             <button
                                 type="button"
@@ -485,6 +505,31 @@ export const Notifications = () => {
 
     useEffect(() => {
         fetchData();
+
+        const handleRealtimeNotif = (evt: Event) => {
+            const incoming = (evt as CustomEvent<any>)?.detail;
+            if (!incoming || !incoming.id) return;
+            setNotifications((prev) => {
+                if (prev.some((n) => n.id === incoming.id)) return prev;
+                return [
+                    {
+                        id: incoming.id,
+                        type: incoming.type?.toLowerCase() || 'system',
+                        title: incoming.title,
+                        message: incoming.message,
+                        metadata: incoming.metadata || null,
+                        read: Boolean(incoming.isRead),
+                        createdAt: incoming.createdAt || new Date().toISOString(),
+                    },
+                    ...prev,
+                ];
+            });
+        };
+
+        window.addEventListener('torex:notification-received', handleRealtimeNotif);
+        return () => {
+            window.removeEventListener('torex:notification-received', handleRealtimeNotif);
+        };
     }, []);
 
     const fetchData = async () => {
@@ -519,6 +564,13 @@ export const Notifications = () => {
 
     const unreadCount = notifications.filter((n) => !n.read).length;
     const pendingAlertsCount = alerts.filter((a) => !a.resolved).length;
+
+    useEffect(() => {
+        if (loading) return;
+        window.dispatchEvent(
+            new CustomEvent('torex:notifications-read', { detail: { unreadCount } }),
+        );
+    }, [loading, unreadCount]);
 
     const markAllAsRead = async () => {
         const hasUnread = notifications.some((n) => !n.read);
@@ -683,6 +735,7 @@ export const Notifications = () => {
                                 onDelete={deleteItem}
                                 onResolve={resolveAlert}
                                 onOpenCheckout={(url: string) => navigate(url)}
+                                onNavigate={(url: string) => navigate(url)}
                             />
                         ))
                     ) : (
