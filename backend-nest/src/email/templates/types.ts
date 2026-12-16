@@ -239,6 +239,11 @@ export interface EmailTemplatePayloadMap {
         ctaUrl?: string;
         metrics?: Array<{ label: string; value: string; mono?: boolean }>;
     };
+    FREE_TRIAL_INVITATION: {
+        userName?: string;
+        pricingUrl?: string;
+        subject?: string;
+    };
     GENERAL_NOTIFICATION: EmailTemplateData;
 }
 

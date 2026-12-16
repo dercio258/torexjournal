@@ -1,4 +1,3 @@
-#!/usr/bin/env node
 /**
  * Torex Journal - Script Standalone de Auditoria & Limpeza Financeira
  *

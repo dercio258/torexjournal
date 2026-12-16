@@ -10,14 +10,16 @@ import {
     renderHeading,
     renderKeyValueTable,
     renderStatusEyebrow,
+    renderStepList,
 } from './layout';
 import { EmailTemplateDefinition, EmailTemplatePayloadMap } from './types';
 import { buildAppUrl, normalizeEmailLocale, renderCleanParagraphs } from './utils';
 
 export const lifecycleTemplates: {
-    [K in 'LIFECYCLE_REENGAGEMENT' | 'BEHAVIORAL_TRIGGER_EMAIL']: EmailTemplateDefinition<
-        EmailTemplatePayloadMap[K]
-    >;
+    [K in
+        | 'LIFECYCLE_REENGAGEMENT'
+        | 'BEHAVIORAL_TRIGGER_EMAIL'
+        | 'FREE_TRIAL_INVITATION']: EmailTemplateDefinition<EmailTemplatePayloadMap[K]>;
 } = {
     LIFECYCLE_REENGAGEMENT: {
         category: '',
@@ -107,6 +109,99 @@ export const lifecycleTemplates: {
                         : ''
                 }
                 ${renderActionButton(buttonLabel, targetUrl, tone)}
+            `;
+        },
+    },
+
+    FREE_TRIAL_INVITATION: {
+        category: '',
+        tone: 'emerald',
+        subject: (data, locale) => {
+            if (data.subject) return String(data.subject).trim();
+            const isEn = normalizeEmailLocale(locale ?? (data as any)?.locale) === 'en';
+            const firstName = String(data.userName || '').trim().split(/\s+/)[0];
+            if (isEn) {
+                return firstName
+                    ? `${firstName}, unlock any Torex Journal plan for free today`
+                    : 'A personal invitation: try any Torex Journal plan for free';
+            }
+            return firstName
+                ? `${firstName}, você já pode testar qualquer plano do Torex gratuitamente`
+                : 'Convite especial: escolha qualquer plano do Torex Journal gratuitamente';
+        },
+        preheader: (_data, locale) => {
+            const isEn = normalizeEmailLocale(locale) === 'en';
+            return isEn
+                ? 'Choose Basic, Pro, or Premium in 1 click with zero charge today.'
+                : 'Escolha entre Básico, Pro ou Premium em 1 clique, sem pagar nada hoje.';
+        },
+        renderBody: (data, locale) => {
+            const resolvedLocale = normalizeEmailLocale(locale ?? (data as any)?.locale);
+            const isEn = resolvedLocale === 'en';
+            const targetUrl = buildAppUrl(
+                data.pricingUrl || '/dashboard?plans=1',
+                undefined,
+                resolvedLocale,
+            );
+
+            if (isEn) {
+                return `
+                    ${renderHeading('Choose any Torex Journal plan to try for free')}
+                    ${renderGreeting(data.userName, resolvedLocale)}
+                    <p class="body-p">
+                        We noticed you registered on <strong>Torex Journal</strong>, but you haven't activated a plan or claimed your free trial yet.
+                    </p>
+                    <p class="body-p">
+                        So you can experience the entire workspace with zero commitment, your account has an open invitation to activate <strong>any plan for free today</strong> — Basic, Pro, or Premium — with one click and <strong>$0.00 charged today</strong>.
+                    </p>
+                    ${renderStepList('What unlocks immediately when you choose your plan:', [
+                        {
+                            title: 'Automatic Trade Sync',
+                            description: 'Connect MT5, Deriv, cTrader, or import CSV/Excel statements in seconds.',
+                        },
+                        {
+                            title: 'Live Edge & Risk Metrics',
+                            description: 'Spot your best trading hours, winning pairs, drawdown, and emotional leaks.',
+                        },
+                        {
+                            title: 'Torex AI Coach & Backtesting',
+                            description: 'Get direct feedback on your real executions and practice setups on historical charts.',
+                        },
+                    ])}
+                    ${renderActionButton('Choose my free plan', targetUrl, 'emerald')}
+                    <p class="muted-note">
+                        Activation takes under 15 seconds. Pick the plan you want and start reviewing your sessions right away.
+                    </p>
+                `;
+            }
+
+            return `
+                ${renderHeading('Você já pode ativar qualquer plano gratuitamente')}
+                ${renderGreeting(data.userName, resolvedLocale)}
+                <p class="body-p">
+                    Notamos que já tem conta no <strong>Torex Journal</strong>, mas ainda não experimentou nenhum plano nem utilizou o seu período gratuito.
+                </p>
+                <p class="body-p">
+                    Queremos que sinta na prática a diferença de acompanhar os seus trades com dados reais. Por isso, deixamos disponível um convite para ativar <strong>qualquer plano gratuitamente hoje</strong> — Básico, Pro ou Premium — em 1 clique e com <strong>custo zero hoje</strong>.
+                </p>
+                ${renderStepList('O que é liberado na hora após escolher o seu plano:', [
+                    {
+                        title: 'Sincronização Automática',
+                        description: 'Conecte MetaTrader 5, Deriv ou suba extratos CSV/Excel em poucos segundos.',
+                    },
+                    {
+                        title: 'Diagnóstico de Consistência',
+                        description: 'Veja exatamente em que horários e ativos você lucra mais — e onde está perdendo sem perceber.',
+                    },
+                    {
+                        title: 'Torex AI & Backtesting',
+                        description: 'Converse com uma IA treinada nos seus próprios trades e teste estratégias no gráfico.',
+                    },
+                ])}
+                ${renderActionButton('Escolher meu plano gratuito', targetUrl, 'emerald')}
+                <p class="muted-note">
+                    Leva menos de 15 segundos: basta escolher o plano que prefere e entrar direto no painel.
+                </p>
             `;
         },
     },

@@ -199,6 +199,7 @@ describe('audit-and-clean-finance.js standalone script helpers', () => {
                     cycle: 'MONTHLY',
                     status: 'ACTIVE',
                     paymentMethod: 'ADMIN_MANUAL',
+                    paymentGateway: 'internal',
                     paymentReference: 'ADMIN_PREMIUM_1',
                     amountUsd: 39.99, // inflated legacy manual grant
                     createdAt: new Date('2026-12-11T10:00:00.000Z'),

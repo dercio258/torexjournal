@@ -183,7 +183,7 @@ describe('Institutional Email Templates Registry (18 Situations)', () => {
         },
         BEHAVIORAL_TRIGGER_EMAIL: {
             userName: 'Carlos Silva',
-            eyebrow: 'Guardrail de Risco',
+            eyebrow: 'Atenção no Risco',
             headline: 'Proteção de disciplina após sequência de perdas',
             message: 'Registou 3 perdas consecutivas em XAUUSD. Faça uma pausa antes da próxima entrada.',
             callout: 'Sinal preventivo ativado com base no seu histórico operacional.',
@@ -192,12 +192,16 @@ describe('Institutional Email Templates Registry (18 Situations)', () => {
             ctaUrl: '/trades',
             metrics: [{ label: 'Sequência', value: '3 perdas', mono: true }],
         },
+        FREE_TRIAL_INVITATION: {
+            userName: 'Carlos Silva',
+            pricingUrl: '/dashboard?plans=1',
+        },
     };
 
     const allTemplateNames = Object.keys(EmailTemplateRegistry) as EmailTemplateName[];
 
-    it('registers all 23 institutional templates', () => {
-        expect(allTemplateNames).toHaveLength(23);
+    it('registers all 24 institutional templates', () => {
+        expect(allTemplateNames).toHaveLength(24);
     });
 
     it.each(allTemplateNames)(
@@ -394,5 +398,28 @@ describe('Institutional Email Templates Registry (18 Situations)', () => {
             locale: 'en',
         });
         expect(withoutUnsub.html).not.toContain('Unsubscribe in 1 click');
+    });
+
+    it('renders FREE_TRIAL_INVITATION persuasively in PT and EN without technical terms', () => {
+        const ptInvite = renderEmailTemplate('FREE_TRIAL_INVITATION', {
+            userName: 'Carlos Silva',
+            pricingUrl: '/dashboard?plans=1',
+        });
+        expect(ptInvite.subject).toContain('Carlos');
+        expect(ptInvite.html).toContain('Escolher meu plano gratuito');
+        expect(ptInvite.html.toLowerCase()).not.toContain('campanha');
+        expect(ptInvite.html.toLowerCase()).not.toContain('script');
+
+        const enInvite = renderEmailTemplate(
+            'FREE_TRIAL_INVITATION',
+            {
+                userName: 'Alex Morgan',
+                pricingUrl: '/dashboard?plans=1',
+            },
+            { locale: 'en' },
+        );
+        expect(enInvite.subject).toContain('Alex');
+        expect(enInvite.html).toContain('Choose my free plan');
+        expect(enInvite.html).toContain('/en/dashboard?plans=1');
     });
 });
