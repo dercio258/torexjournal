@@ -1,7 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { useLocation, useNavigate, useSearchParams, Navigate } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useSearchParams, Navigate } from 'react-router-dom';
 import {
-    ShieldCheck,
     ChevronLeft,
     Smartphone,
     Loader2,
@@ -282,6 +281,8 @@ export const Checkout = () => {
         'processing' | 'pending' | 'success' | 'failed' | 'timeout'
     >('processing');
     const [mobilePopupMessage, setMobilePopupMessage] = useState<string>('');
+    const [mobilePopupTitle, setMobilePopupTitle] = useState<string>('');
+    const [mobilePopupFailureCode, setMobilePopupFailureCode] = useState<string | null>(null);
     const [mobilePendingRef, setMobilePendingRef] = useState<string | null>(null);
 
     // Unified Failed Payment Modal (triggered when gateway callback returns failed/cancelled/expired)
@@ -294,8 +295,13 @@ export const Checkout = () => {
     }>({ open: false, title: '', message: '' });
 
     const openFailureModal = useCallback(
-        (opts: { reason?: string | null; method?: string | null; reference?: string | null }) => {
-            const copy = resolvePaymentFailureCopy(opts.reason, isEn);
+        (opts: {
+            reason?: string | null;
+            failureCode?: string | null;
+            method?: string | null;
+            reference?: string | null;
+        }) => {
+            const copy = resolvePaymentFailureCopy(opts.reason, isEn, opts.failureCode);
             setFailedModal({
                 open: true,
                 title: copy.title,
@@ -334,6 +340,15 @@ export const Checkout = () => {
     const [pendingCreditsUsd, setPendingCreditsUsd] = useState(0);
     const [useReferralCredits, setUseReferralCredits] = useState(false);
     const [redeemingCredits, setRedeemingCredits] = useState(false);
+    const [upgradePreview, setUpgradePreview] = useState<{
+        allowed: boolean;
+        mode: string;
+        catalogUsd: number;
+        payableUsd: number;
+        hasSpecialPrice: boolean;
+        hasBonusPeriod: boolean;
+        bonusDays: number;
+    } | null>(null);
 
     // Crypto payment states (persisted independently across reloads)
     const [cryptoCurrencies, setCryptoCurrencies] = useState<CryptoCurrencyOption[]>(
@@ -732,6 +747,25 @@ export const Checkout = () => {
         };
     }, [user?.id]);
 
+    useEffect(() => {
+        if (!user?.id || !plan?.tier) return;
+        let mounted = true;
+        const cycleQuery = normalizeBillingCycle(billingCycle, 'YEARLY');
+        api.get('/subscription/pricing-preview', {
+            params: { tier: plan.tier, cycle: cycleQuery },
+        })
+            .then((res) => {
+                if (!mounted || !res.data) return;
+                setUpgradePreview(res.data);
+            })
+            .catch(() => {
+                if (mounted) setUpgradePreview(null);
+            });
+        return () => {
+            mounted = false;
+        };
+    }, [user?.id, plan?.tier, billingCycle]);
+
     // Demand-aware adaptive polling for M-Pesa / e-Mola Popup (reconciles via check-status)
     const pollMobileStatus = useCallback(async () => {
         if (!mobilePendingRef) {
@@ -754,13 +788,15 @@ export const Checkout = () => {
             return { settled: true, nextPollAfterMs: 0 };
         }
         if (st === 'CANCELLED' || st === 'EXPIRED') {
-            setMobilePopupState('failed');
-            setMobilePopupMessage(
-                resolvePaymentFailureCopy(
-                    data.failureReason || (st === 'EXPIRED' ? 'expired' : 'failed'),
-                    isEn,
-                ).message,
+            const copy = resolvePaymentFailureCopy(
+                data.failureReason || (st === 'EXPIRED' ? 'expired' : 'failed'),
+                isEn,
+                data.failureCode,
             );
+            setMobilePopupState('failed');
+            setMobilePopupTitle(copy.title);
+            setMobilePopupMessage(copy.message);
+            setMobilePopupFailureCode(data.failureCode || null);
             return { settled: true, nextPollAfterMs: 0 };
         }
         return {
@@ -983,7 +1019,11 @@ export const Checkout = () => {
 
     const normalizedCycle = normalizeBillingCycle(billingCycle, 'YEARLY');
     const cyclePricing = calculatePlanCyclePricing(plan, normalizedCycle);
-    const baseTotalUSD = cyclePricing.totalUsd;
+    const upgradeBlocked = Boolean(upgradePreview && upgradePreview.allowed === false);
+    const baseTotalUSD =
+        upgradePreview && upgradePreview.allowed
+            ? Number(upgradePreview.payableUsd)
+            : cyclePricing.totalUsd;
     const appliedCreditUSD = useReferralCredits
         ? Number(Math.min(referralCreditsUsd, baseTotalUSD).toFixed(2))
         : 0;
@@ -1064,7 +1104,9 @@ export const Checkout = () => {
         setMethodError(null);
         setMobilePopupOpen(true);
         setMobilePopupState('processing');
+        setMobilePopupTitle('');
         setMobilePopupMessage('');
+        setMobilePopupFailureCode(null);
         setMobilePendingRef(null);
 
         trackButtonClick({
@@ -1201,7 +1243,9 @@ export const Checkout = () => {
         setProcessing(true);
         setMethodError(null);
         setMobilePendingRef(null);
+        setMobilePopupTitle('');
         setMobilePopupMessage('');
+        setMobilePopupFailureCode(null);
         setMobilePopupState('processing');
         setMobilePopupOpen(true);
 
@@ -1637,6 +1681,10 @@ export const Checkout = () => {
                             total={summaryTotalUSD}
                             baseTotal={baseTotalUSD}
                             appliedCredit={summaryCreditUSD}
+                            specialOfferOriginalTotal={
+                                upgradePreview?.hasSpecialPrice ? upgradePreview.catalogUsd : null
+                            }
+                            bonusDays={upgradePreview?.bonusDays || 0}
                             isEn={isEn}
                             onChangeBillingCycle={handleChangeBillingCycle}
                         />
@@ -1662,7 +1710,30 @@ export const Checkout = () => {
                                     </p>
                                 </header>
 
-                                {(referralCreditsUsd > 0 || pendingCreditsUsd > 0) && (
+                                {upgradeBlocked ? (
+                                    <div className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-center space-y-3 my-4">
+                                        <AlertCircle className="w-8 h-8 text-amber-600 mx-auto" />
+                                        <h3 className="text-sm font-black text-slate-900">
+                                            {isEn
+                                                ? 'Plan already covered by your active subscription'
+                                                : 'Este plano já está incluído na sua assinatura ativa'}
+                                        </h3>
+                                        <p className="text-xs text-slate-600">
+                                            {isEn
+                                                ? 'While your current paid plan is active, you can extend your current tier or upgrade to a higher plan.'
+                                                : 'Enquanto seu plano atual estiver ativo, você pode estender a vigência atual ou fazer upgrade para um plano superior.'}
+                                        </p>
+                                        <button
+                                            type="button"
+                                            onClick={() => navigate('/dashboard?plans=1')}
+                                            className="px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
+                                        >
+                                            {isEn ? 'View Available Plans' : 'Ver Planos Disponíveis'}
+                                        </button>
+                                    </div>
+                                ) : (
+                                    <>
+                                        {(referralCreditsUsd > 0 || pendingCreditsUsd > 0) && (
                                     <div className="mb-5 rounded-2xl border border-indigo-200 bg-indigo-50/70 p-3.5 sm:p-4 space-y-2.5">
                                         <div className="flex flex-wrap items-center justify-between gap-2">
                                             <div className="flex items-center gap-2 text-xs font-bold text-indigo-700 uppercase tracking-wider">
@@ -1861,20 +1932,22 @@ export const Checkout = () => {
                                         </motion.div>
                                     </AnimatePresence>
                                 </div>
+                                    </>
+                                )}
 
-                                <footer className="mt-5 pt-4 border-t border-slate-200 flex items-center justify-between gap-4 opacity-80">
-                                    <div className="flex items-center gap-2">
-                                        <ShieldCheck
-                                            className="text-indigo-600"
-                                            size={15}
-                                        />
-                                        <span className="text-[9px] font-bold uppercase tracking-widest text-slate-500">
-                                            {isEn ? 'Encrypted Checkout' : 'Pagamento Seguro'}
-                                        </span>
-                                    </div>
-                                    <span className="text-[10px] font-mono font-bold text-slate-500">
-                                        USD
-                                    </span>
+                                <footer className="mt-5 pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-4 text-[11px] font-semibold text-slate-500">
+                                    <Link
+                                        to="/privacy"
+                                        className="hover:text-slate-900 underline-offset-4 hover:underline transition-colors"
+                                    >
+                                        {isEn ? 'Privacy Policy' : 'Política de Privacidade'}
+                                    </Link>
+                                    <Link
+                                        to="/refund-policy"
+                                        className="hover:text-slate-900 underline-offset-4 hover:underline transition-colors"
+                                    >
+                                        {isEn ? 'Refund Policy' : 'Política de Reembolso'}
+                                    </Link>
                                 </footer>
                             </div>
                         </div>
@@ -1948,9 +2021,10 @@ export const Checkout = () => {
                                                   ? isEn
                                                       ? 'Confirmation Timeout'
                                                       : 'Tempo Limite Atingido'
-                                                  : isEn
-                                                    ? 'Payment Failed'
-                                                    : 'Pagamento Não Concluído'}
+                                                  : mobilePopupTitle ||
+                                                    (isEn
+                                                      ? 'Payment Failed'
+                                                      : 'Pagamento Não Concluído')}
                                     </h3>
 
                                     <p className="text-slate-600 text-xs leading-relaxed">
@@ -2016,6 +2090,14 @@ export const Checkout = () => {
                                             mobilePopupMessage
                                         )}
                                     </p>
+                                    {mobilePopupState === 'failed' && mobilePopupFailureCode && (
+                                        <div className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 bg-rose-50 px-2.5 py-1 text-[10px] font-mono font-semibold text-rose-700">
+                                            <span>
+                                                {isEn ? 'Code:' : 'Código:'}{' '}
+                                                {mobilePopupFailureCode}
+                                            </span>
+                                        </div>
+                                    )}
                                 </div>
 
                                 {mobilePopupState === 'pending' && (
@@ -2045,7 +2127,9 @@ export const Checkout = () => {
                                                     onClick={() => {
                                                         setMobilePopupOpen(false);
                                                         setMobilePendingRef(null);
+                                                        setMobilePopupTitle('');
                                                         setMobilePopupMessage('');
+                                                        setMobilePopupFailureCode(null);
                                                     }}
                                                     className="w-full h-11 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-black uppercase tracking-wider transition-colors cursor-pointer shadow-md shadow-indigo-500/20"
                                                 >
@@ -2057,6 +2141,8 @@ export const Checkout = () => {
                                                 onClick={() => {
                                                     setMobilePopupOpen(false);
                                                     setMobilePendingRef(null);
+                                                    setMobilePopupTitle('');
+                                                    setMobilePopupFailureCode(null);
                                                 }}
                                                 className="w-full px-6 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-[11px] text-slate-800 font-bold uppercase tracking-wider transition-colors cursor-pointer"
                                             >

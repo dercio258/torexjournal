@@ -1,4 +1,8 @@
-require('dotenv').config();
+const path = require('path');
+const dotenv = require('dotenv');
+
+dotenv.config({ path: path.resolve(__dirname, '../.env'), override: false });
+dotenv.config({ path: path.resolve(__dirname, '../../../../.env'), override: false });
 
 class EPayClient {
   /**
@@ -7,11 +11,11 @@ class EPayClient {
    * @param {string} [config.baseUrl]
    */
   constructor(config = {}) {
-    this.apiKey = config.apiKey || process.env.EPAY_API_KEY;
+    this.apiKey = config.apiKey || process.env.EPAY_SECRET_KEY || process.env.EPAY_API_KEY;
     this.baseUrl = (config.baseUrl || process.env.EPAY_BASE_URL || 'https://checkout.epay.co.mz/api/v1').replace(/\/$/, '');
 
     if (!this.apiKey) {
-      console.warn('[ePayClient] Aviso: EPAY_API_KEY não foi configurada.');
+      console.warn('[ePayClient] Aviso: EPAY_SECRET_KEY / EPAY_API_KEY não foi configurada.');
     }
   }
 
@@ -36,19 +40,45 @@ class EPayClient {
       description: paymentData.description,
       external_reference: paymentData.external_reference,
       customer_email: paymentData.customer_email || process.env.DEFAULT_BUYER_EMAIL,
-      return_url: paymentData.return_url || process.env.DEFAULT_RETURN_URL,
-      callback_url: paymentData.callback_url || process.env.DEFAULT_CALLBACK_URL
+      ...(paymentData.customer_name ? { customer_name: paymentData.customer_name } : {}),
+      ...(paymentData.customer_phone ? { customer_phone: paymentData.customer_phone } : {}),
+      ...(paymentData.payment_type ? { payment_type: paymentData.payment_type } : {}),
     };
+
+    const callbackCandidate = String(
+      paymentData.callback_url ||
+        process.env.EPAY_CALLBACK_URL ||
+        process.env.DEFAULT_CALLBACK_URL ||
+        '',
+    ).trim();
+    if (callbackCandidate.startsWith('https://')) {
+      payload.callback_url = callbackCandidate;
+    }
+
+    const returnCandidate = String(
+      paymentData.return_url ||
+        process.env.EPAY_RETURN_URL ||
+        process.env.DEFAULT_RETURN_URL ||
+        '',
+    ).trim();
+    if (returnCandidate.startsWith('https://')) {
+      payload.return_url = returnCandidate;
+    }
 
     console.log(`[ePayClient] Criando pagamento para referência "${payload.external_reference}" no valor de ${payload.amount} ${payload.currency}...`);
 
+    const headers = {
+      'Authorization': `Bearer ${this.apiKey}`,
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+    };
+    if (payload.external_reference) {
+      headers['Idempotency-Key'] = String(payload.external_reference);
+    }
+
     const response = await fetch(url, {
       method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${this.apiKey}`,
-        'Content-Type': 'application/json',
-        'Accept': 'application/json'
-      },
+      headers,
       body: JSON.stringify(payload)
     });
 
@@ -59,10 +89,13 @@ class EPayClient {
       throw new Error(`Falha ao criar pagamento na ePay (${response.status}): ${errorMsg} - Detalhes: ${JSON.stringify(responseData)}`);
     }
 
-    console.log(`[ePayClient] Pagamento criado com sucesso! ID: ${responseData.id}, Status: ${responseData.status}`);
-    console.log(`[ePayClient] URL de Checkout: ${responseData.payment_url}`);
+    const normalized = responseData?.data && typeof responseData.data === 'object'
+      ? responseData.data
+      : responseData;
 
-    return responseData;
+    console.log(`[ePayClient] Pagamento criado com sucesso! ID: ${normalized?.id || normalized?.payment_id}, Status: ${normalized?.status}`);
+
+    return normalized;
   }
 
   /**

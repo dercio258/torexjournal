@@ -57,7 +57,7 @@ export interface UnifiedTransactionRow {
     paymentGateway: string;
     paymentReference: string | null;
     externalTransactionId: string | null;
-    status: 'PAID' | 'PENDING' | 'FAILED' | 'EXPIRED' | 'CANCELLED' | 'TRIAL';
+    status: 'PAID' | 'SCHEDULED' | 'PENDING' | 'FAILED' | 'EXPIRED' | 'CANCELLED' | 'TRIAL';
     isTrial: boolean;
     createdAt: string;
     paidAt: string | null;
@@ -540,6 +540,9 @@ export class AdminFinanceService implements OnModuleInit {
         if (status === SubscriptionStatus.ACTIVE || status === SubscriptionStatus.APPROVED) {
             return 'PAID';
         }
+        if (status === SubscriptionStatus.SCHEDULED) {
+            return 'SCHEDULED';
+        }
         if (status === SubscriptionStatus.APPROVAL_PENDING) {
             return 'PENDING';
         }
@@ -684,9 +687,13 @@ export class AdminFinanceService implements OnModuleInit {
             if (s.externalTransactionId) knownRefs.add(s.externalTransactionId.trim().toLowerCase());
 
             const isTrial = this.isTrialSubscription(s);
+            const isRefunded = Boolean((s.gatewayMetadata as any)?.refund?.refunded);
             const isNonPaid = this.isNonPaidRevenue(s);
             const method = isTrial ? 'trial' : this.inferPaymentMethod(s);
-            const gateway = isTrial || isNonPaid ? 'internal' : this.inferPaymentGateway(s, method);
+            const gateway =
+                isTrial || (isNonPaid && !isRefunded)
+                    ? 'internal'
+                    : this.inferPaymentGateway(s, method);
             const crypto = cryptoBySub.get(s.id);
             const pix = pixBySub.get(s.id);
             const amountUsd =
@@ -736,6 +743,7 @@ export class AdminFinanceService implements OnModuleInit {
             const mappedStatus = this.mapSubscriptionStatus(s.status, isTrial);
             const isPaidOrEnded =
                 mappedStatus === 'PAID' ||
+                mappedStatus === 'SCHEDULED' ||
                 mappedStatus === 'TRIAL' ||
                 mappedStatus === 'EXPIRED';
 
@@ -1049,6 +1057,7 @@ export class AdminFinanceService implements OnModuleInit {
             const isSucceeded =
                 row.sourceType === 'SUBSCRIPTION'
                     ? row.status === 'PAID' ||
+                      row.status === 'SCHEDULED' ||
                       (row.status === 'EXPIRED' && row.amountUsd > 0)
                     : row.status === 'PAID';
 
@@ -1332,7 +1341,11 @@ export class AdminFinanceService implements OnModuleInit {
         let failedCount = 0;
         for (const r of filtered) {
             if (r.isTrial) continue;
-            if (r.status === 'PAID' || (r.sourceType === 'SUBSCRIPTION' && r.status === 'EXPIRED' && r.amountUsd > 0)) {
+            if (
+                r.status === 'PAID' ||
+                r.status === 'SCHEDULED' ||
+                (r.sourceType === 'SUBSCRIPTION' && r.status === 'EXPIRED' && r.amountUsd > 0)
+            ) {
                 totalPaidUsd = round2(totalPaidUsd + r.amountUsd);
                 paidCount += 1;
             } else if (r.status === 'PENDING') {
@@ -1461,6 +1474,37 @@ export class AdminFinanceService implements OnModuleInit {
         return { success: true, subscription: saved };
     }
 
+    async refundSubscriptionTransaction(
+        subscriptionId: string,
+        reason?: string,
+        adminEmail?: string,
+        ip?: string | null,
+    ) {
+        const result = await this.subscriptionService.adminRefundAndRevokeSubscription(
+            subscriptionId,
+            {
+                reason,
+                adminEmail,
+            },
+        );
+
+        void this.adminAuditService?.record({
+            adminEmail,
+            action: 'FINANCE_REFUND_REVOKE_SUBSCRIPTION',
+            targetType: 'subscription',
+            targetId: subscriptionId,
+            ip: ip || null,
+            details: {
+                userId: result.userId,
+                refundedAmountUsd: result.refundedAmountUsd,
+                refundedAt: result.refundedAt,
+                reason: reason || null,
+            },
+        });
+
+        return result;
+    }
+
     async getEarningsCalendar(month?: string) {
         const now = new Date();
         const defaultMonthKey = `${now.getUTCFullYear()}-${String(now.getUTCMonth() + 1).padStart(2, '0')}`;
@@ -1488,7 +1532,7 @@ export class AdminFinanceService implements OnModuleInit {
             if (row.isTrial || row.amountUsd <= 0) continue;
             const isRealized =
                 row.sourceType === 'SUBSCRIPTION'
-                    ? row.status === 'PAID' || row.status === 'EXPIRED'
+                    ? row.status === 'PAID' || row.status === 'SCHEDULED' || row.status === 'EXPIRED'
                     : row.status === 'PAID';
             if (isRealized && row.createdAt.startsWith(monthKey)) {
                 const dateKey = row.createdAt.slice(0, 10);

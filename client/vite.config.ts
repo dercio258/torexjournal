@@ -13,9 +13,16 @@ export default defineConfig({
         skipWaiting: true,
         clientsClaim: true,
         importScripts: ['/push-sw.js'],
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
+        globPatterns: ['index.html', 'manifest.webmanifest', 'favicon.ico', 'pwa-192x192.png'],
         navigateFallback: '/index.html',
-        navigateFallbackDenylist: [/^\/api\//, /^\/uploads\//, /^\/download\//, /^\/socket\.io\//],
+        navigateFallbackDenylist: [
+          /^\/api\//,
+          /^\/uploads\//,
+          /^\/download\//,
+          /^\/socket\.io\//,
+          /^\/robots\.txt$/,
+          /^\/sitemap\.xml$/,
+        ],
         runtimeCaching: [
           {
             // Never cache Cloudflare Turnstile scripts/challenges in Service Worker so offline PWA never stalls
@@ -33,6 +40,24 @@ export default defineConfig({
             handler: 'NetworkOnly',
           },
           {
+            // Cache visited static JS/CSS/media assets on-demand instead of eagerly precaching 200+ chunks on public `/`
+            urlPattern: ({ url }: { url: URL }) =>
+              typeof self !== 'undefined' &&
+              url.origin === self.location.origin &&
+              url.pathname.startsWith('/assets/'),
+            handler: 'StaleWhileRevalidate',
+            options: {
+              cacheName: 'torex-assets-on-demand-v1',
+              expiration: {
+                maxEntries: 90,
+                maxAgeSeconds: 30 * 24 * 60 * 60,
+              },
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
+            },
+          },
+          {
             urlPattern: /^https:\/\/fonts\.(?:googleapis|gstatic)\.com\/.*/i,
             handler: 'CacheFirst',
             options: {
@@ -48,7 +73,7 @@ export default defineConfig({
           },
         ],
       },
-      includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'masked-icon.svg', 'push-sw.js'],
+      includeAssets: ['favicon.ico', 'apple-touch-icon.png', 'masked-icon.svg', 'push-sw.js', 'robots.txt', 'sitemap.xml'],
       manifest: {
         name: 'TOREX JOURNAL',
         short_name: 'TOREX JOURNAL',

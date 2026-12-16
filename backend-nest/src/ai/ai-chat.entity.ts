@@ -43,9 +43,10 @@ export interface AiMessageMetadata {
     accountLabel?: string;
     creditsUsed?: number;
     tokensUsed?: number;
-    /** Why the assistant fell back (NO_CREDITS, EXCEPTION, JOB_CRASH, LLM_FAILED, ...); null on success. */
+    /** Why the assistant fell back (NO_CREDITS, EXCEPTION, JOB_CRASH, LLM_FAILED, TIMEOUT, ...); null on success. */
     failureReason?: string | null;
     failureDetail?: string;
+    timeoutSeconds?: number;
     analystTruncated?: boolean;
     /** Figures in the analyst reply checked against the audited data (see ai-numeric-grounding.ts). */
     numericGrounding?: { checked: number; ungrounded: number[]; grounded: boolean; retried: boolean } | null;
@@ -149,7 +150,7 @@ export class AiChatJobEntity {
     assistantMessageId: string | null;
 
     @Column({ type: 'varchar', length: 20, default: 'PROCESSING' })
-    status: 'PROCESSING' | 'COMPLETED';
+    status: 'PROCESSING' | 'COMPLETED' | 'FAILED';
 
     @Column({ name: 'credits_used', type: 'int', default: 0 })
     creditsUsed: number;

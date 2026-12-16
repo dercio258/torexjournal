@@ -808,7 +808,9 @@ export class AnalyticsService {
                     const trimmedHref = rawHref.trim();
                     if (
                         !/^https?:\/\//i.test(trimmedHref) ||
-                        trimmedHref.includes('/api/track/email/')
+                        trimmedHref.includes('/api/track/email/') ||
+                        trimmedHref.includes('/api/email/unsubscribe') ||
+                        /\/unsubscribe(\?|$|\/)/i.test(trimmedHref)
                     ) {
                         return fullMatch;
                     }

@@ -5,8 +5,10 @@ import {
     UseGuards,
     Request,
     Get,
+    Patch,
     Put,
     Delete,
+    Param,
     Res,
     Logger,
     Query,
@@ -31,7 +33,9 @@ import { maskEmailAddress, maskPhoneNumber } from '../common/security/payload-en
 import {
     clearUserSessionCookies,
     extractUserAccessToken,
+    extractUserDeviceToken,
     extractUserRefreshToken,
+    isPwaClientRequest,
     setUserSessionCookies,
 } from '../common/security/cookie-security.util';
 import {
@@ -49,6 +53,7 @@ import {
     Update2faDto,
     Verify2faSetupDto,
     OnboardingSurveyDto,
+    UpdateOnboardingProgressDto,
     OAuthExchangeDto,
     RegisterInitiateDto,
     VerifyRegistrationDto,
@@ -68,6 +73,13 @@ export class AuthController {
         private readonly turnstileService: TurnstileService,
     ) { }
 
+    private getDeviceContext(req: any) {
+        return {
+            deviceToken: extractUserDeviceToken(req),
+            isPwa: isPwaClientRequest(req),
+        };
+    }
+
     @Post('login')
     @Throttle({ default: { limit: 9, ttl: 60000 } })
     async login(
@@ -79,18 +91,27 @@ export class AuthController {
         const userAgent = req.headers['user-agent'];
         await this.turnstileService.verifyOrThrow(body.turnstileToken, ip, 'login');
 
-        const result: any = await this.authService.authenticateAndLogin(body.email, body.password, ip, userAgent);
+        const result: any = await this.authService.authenticateAndLogin(
+            body.email,
+            body.password,
+            ip,
+            userAgent,
+            this.getDeviceContext(req),
+        );
         if (result?.token) {
             setUserSessionCookies(res, req, {
                 accessToken: result.token,
                 refreshToken: result.refreshToken,
+                accessMaxAgeSeconds: result.accessMaxAgeSeconds,
+                refreshMaxAgeSeconds: result.refreshMaxAgeSeconds,
+                deviceToken: result.deviceToken,
             });
         }
         return result;
     }
 
     @Post('refresh')
-    @Throttle({ default: { limit: 15, ttl: 60000 } })
+    @Throttle({ default: { limit: 25, ttl: 60000 } })
     async refresh(
         @Body() body: RefreshTokenDto,
         @Request() req,
@@ -99,11 +120,19 @@ export class AuthController {
         const ip = extractTrustedClientIp(req);
         const userAgent = req.headers['user-agent'];
         const tokenToUse = extractUserRefreshToken(req, body?.refreshToken) || '';
-        const result: any = await this.authService.refresh(tokenToUse, ip, userAgent);
+        const result: any = await this.authService.refresh(
+            tokenToUse,
+            ip,
+            userAgent,
+            this.getDeviceContext(req),
+        );
         if (result?.token) {
             setUserSessionCookies(res, req, {
                 accessToken: result.token,
                 refreshToken: result.refreshToken,
+                accessMaxAgeSeconds: result.accessMaxAgeSeconds,
+                refreshMaxAgeSeconds: result.refreshMaxAgeSeconds,
+                deviceToken: result.deviceToken,
             });
         }
         return result;
@@ -133,11 +162,20 @@ export class AuthController {
     ) {
         const ip = extractTrustedClientIp(req);
         const userAgent = req.headers['user-agent'];
-        const result: any = await this.authService.verifyRegistration(body.verificationToken, body.otp, ip, userAgent);
+        const result: any = await this.authService.verifyRegistration(
+            body.verificationToken,
+            body.otp,
+            ip,
+            userAgent,
+            this.getDeviceContext(req),
+        );
         if (result?.token) {
             setUserSessionCookies(res, req, {
                 accessToken: result.token,
                 refreshToken: result.refreshToken,
+                accessMaxAgeSeconds: result.accessMaxAgeSeconds,
+                refreshMaxAgeSeconds: result.refreshMaxAgeSeconds,
+                deviceToken: result.deviceToken,
             });
         }
         return result;
@@ -159,11 +197,19 @@ export class AuthController {
         const ip = extractTrustedClientIp(req);
         const userAgent = req.headers['user-agent'];
         await this.turnstileService.verifyOrThrow(body.turnstileToken, ip, 'register');
-        const result: any = await this.authService.register(body, ip, userAgent);
+        const result: any = await this.authService.register(
+            body,
+            ip,
+            userAgent,
+            this.getDeviceContext(req),
+        );
         if (result?.token) {
             setUserSessionCookies(res, req, {
                 accessToken: result.token,
                 refreshToken: result.refreshToken,
+                accessMaxAgeSeconds: result.accessMaxAgeSeconds,
+                refreshMaxAgeSeconds: result.refreshMaxAgeSeconds,
+                deviceToken: result.deviceToken,
             });
         }
         return result;
@@ -342,11 +388,20 @@ export class AuthController {
     ) {
         const ip = extractTrustedClientIp(req);
         const userAgent = req.headers['user-agent'];
-        const result: any = await this.authService.verify2fa(body.twoFactorToken || body.userId || '', body.otp, ip, userAgent);
+        const result: any = await this.authService.verify2fa(
+            body.twoFactorToken || body.userId || '',
+            body.otp,
+            ip,
+            userAgent,
+            this.getDeviceContext(req),
+        );
         if (result?.token) {
             setUserSessionCookies(res, req, {
                 accessToken: result.token,
                 refreshToken: result.refreshToken,
+                accessMaxAgeSeconds: result.accessMaxAgeSeconds,
+                refreshMaxAgeSeconds: result.refreshMaxAgeSeconds,
+                deviceToken: result.deviceToken,
             });
         }
         return result;
@@ -425,6 +480,39 @@ export class AuthController {
         return this.authService.saveOnboardingSurvey(req.user.id, body);
     }
 
+    @UseGuards(JwtAuthGuard)
+    @Get('onboarding/progress')
+    async getOnboardingProgress(@Request() req) {
+        return this.authService.getOnboardingProgress(req.user.id);
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Patch('onboarding/progress')
+    async updateOnboardingProgress(
+        @Request() req,
+        @Body() body: UpdateOnboardingProgressDto,
+    ) {
+        return this.authService.updateOnboardingProgress(req.user.id, body);
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Get('devices')
+    async getDevices(@Request() req) {
+        return this.authService.listUserDevices(req.user.id, extractUserDeviceToken(req));
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Post('devices/:id/trust')
+    async trustDevice(@Request() req, @Param('id') id: string) {
+        return this.authService.trustUserDevice(req.user.id, id);
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Delete('devices/:id')
+    async revokeDevice(@Request() req, @Param('id') id: string) {
+        return this.authService.revokeUserDevice(req.user.id, id);
+    }
+
     @Post('oauth/exchange')
     @Throttle({ default: { limit: 10, ttl: 60000 } })
     async exchangeOAuthCode(
@@ -434,7 +522,13 @@ export class AuthController {
     ) {
         const result: any = await this.authService.exchangeOAuthCode(body.code);
         if (result?.token) {
-            setUserSessionCookies(res, req, { accessToken: result.token });
+            setUserSessionCookies(res, req, {
+                accessToken: result.token,
+                refreshToken: result.refreshToken,
+                accessMaxAgeSeconds: result.accessMaxAgeSeconds || undefined,
+                refreshMaxAgeSeconds: result.refreshMaxAgeSeconds || undefined,
+                deviceToken: result.deviceToken || extractUserDeviceToken(req),
+            });
         }
         return result;
     }
@@ -450,7 +544,12 @@ export class AuthController {
     async googleAuthRedirect(@Request() req, @Res() res: FastifyReply) {
         const ip = extractTrustedClientIp(req);
         const userAgent = req.headers['user-agent'];
-        const result = await this.authService.validateGoogleUser(req.user, ip, userAgent);
+        const result: any = await this.authService.validateGoogleUser(
+            req.user,
+            ip,
+            userAgent,
+            this.getDeviceContext(req),
+        );
         
         const frontendUrl = this.configService.get<string>('FRONTEND_URL');
         if (!frontendUrl) {
@@ -460,6 +559,10 @@ export class AuthController {
 
         const code = await this.authService.createOAuthExchangeCode({
             token: result.token || null,
+            refreshToken: result.refreshToken || null,
+            deviceToken: result.deviceToken || null,
+            accessMaxAgeSeconds: result.accessMaxAgeSeconds || null,
+            refreshMaxAgeSeconds: result.refreshMaxAgeSeconds || null,
             twoFactorRequired: 'twoFactorRequired' in result ? Boolean(result.twoFactorRequired) : false,
             twoFactorType: 'twoFactorType' in result ? result.twoFactorType || null : null,
             twoFactorToken: 'twoFactorToken' in result ? result.twoFactorToken || null : null,
@@ -482,7 +585,12 @@ export class AuthController {
     async githubAuthRedirect(@Request() req, @Res() res: FastifyReply) {
         const ip = extractTrustedClientIp(req);
         const userAgent = req.headers['user-agent'];
-        const result = await this.authService.validateGithubUser(req.user, ip, userAgent);
+        const result: any = await this.authService.validateGithubUser(
+            req.user,
+            ip,
+            userAgent,
+            this.getDeviceContext(req),
+        );
 
         const frontendUrl = this.configService.get<string>('FRONTEND_URL');
         if (!frontendUrl) {
@@ -492,6 +600,10 @@ export class AuthController {
 
         const code = await this.authService.createOAuthExchangeCode({
             token: result.token || null,
+            refreshToken: result.refreshToken || null,
+            deviceToken: result.deviceToken || null,
+            accessMaxAgeSeconds: result.accessMaxAgeSeconds || null,
+            refreshMaxAgeSeconds: result.refreshMaxAgeSeconds || null,
             twoFactorRequired: 'twoFactorRequired' in result ? Boolean(result.twoFactorRequired) : false,
             twoFactorType: 'twoFactorType' in result ? result.twoFactorType || null : null,
             twoFactorToken: 'twoFactorToken' in result ? result.twoFactorToken || null : null,

@@ -1,4 +1,5 @@
 import {
+    IsArray,
     IsBoolean,
     IsEmail,
     IsIn,
@@ -12,7 +13,7 @@ import {
     Min,
     MinLength,
 } from 'class-validator';
-import { Transform } from 'class-transformer';
+import { Transform, Type } from 'class-transformer';
 
 const trimString = ({ value }: { value: unknown }) =>
     typeof value === 'string' ? value.trim() : value;
@@ -264,6 +265,10 @@ export class UpdatePreferencesDto {
     @IsString()
     @MaxLength(32)
     referralCode?: string;
+
+    @IsOptional()
+    @IsObject()
+    notificationPreferences?: Record<string, boolean>;
 }
 
 export class Update2faDto {
@@ -317,6 +322,64 @@ export class OnboardingSurveyDto {
     @IsOptional()
     @IsIn(['social', 'youtube', 'friend', 'search', 'other'])
     referral?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(40)
+    preferredBroker?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(40)
+    tradingSession?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(24)
+    riskPerTrade?: string;
+
+    @IsOptional()
+    @Type(() => Number)
+    @IsNumber()
+    @Min(0)
+    @Max(10000000)
+    dailyLossLimit?: number;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(40)
+    primaryInterest?: string;
+
+    @IsOptional()
+    @IsIn(['pt', 'en'])
+    preferredLocale?: 'pt' | 'en';
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(64)
+    timezone?: string;
+
+    @IsOptional()
+    @IsBoolean()
+    guideCompleted?: boolean;
+
+    @IsOptional()
+    @IsArray()
+    @IsString({ each: true })
+    completedChecklistIds?: string[];
+}
+
+export class UpdateOnboardingProgressDto extends OnboardingSurveyDto {
+    @IsOptional()
+    @IsBoolean()
+    markCompleted?: boolean;
+
+    @IsOptional()
+    @Type(() => Number)
+    @IsNumber()
+    @Min(0)
+    @Max(10)
+    lastPhase?: number;
 }
 
 export class OAuthExchangeDto {

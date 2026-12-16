@@ -1,4 +1,5 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
     Download,
     Printer,
@@ -33,7 +34,7 @@ import { TradingCalendarView } from '../components/reports/TradingCalendarView';
 import { ShareablePerformanceCard } from '../components/reports/ShareablePerformanceCard';
 import { exportTradingDocument, DocumentFormat, TOREX_LOGO_URL } from '../utils/documentExporter';
 import { formatTradeDate, formatTradeTime, getLocalWeekdayIndex, toLocalDateKey } from '../utils/timezone';
-import { ReportsBodySkeleton } from '../components/ui/Skeleton';
+import { Skeleton, TableRowsSkeleton } from '../components/ui/Skeleton';
 import api from '../api';
 import {
     Chart as ChartJS,
@@ -103,8 +104,6 @@ export const Reports = () => {
     } = useDashboardFilters();
     const printRef = useRef<HTMLDivElement>(null);
 
-    const [loading, setLoading] = useState(true);
-    const [rawReportData, setReportData] = useState<any>(null);
     const [executionChartMode, setExecutionChartMode] = useState<'executions' | 'cumulative'>('executions');
     const [showShareModal, setShowShareModal] = useState(false);
     const [sendingEmailReport, setSendingEmailReport] = useState(false);
@@ -118,19 +117,16 @@ export const Reports = () => {
     const [currentPage, setCurrentPage] = useState(1);
     const pageSize = 15;
 
-    // Fetch report data whenever active account or global Header date range changes
-    useEffect(() => {
-        fetchReport();
-    }, [selectedAccountId, dateRange.preset, queryDates.start, queryDates.end]);
-
-    // Reset ledger pagination when operational filters change
-    useEffect(() => {
-        setCurrentPage(1);
-    }, [filters]);
-
-    const fetchReport = async () => {
-        try {
-            setLoading(true);
+    const { data: rawReportData = null, isLoading: isReportLoading } = useQuery<any>({
+        queryKey: [
+            'dashboard',
+            'report',
+            selectedAccountId || 'all',
+            dateRange.preset,
+            dateRange.preset === 'all' ? 'all' : queryDates.start,
+            dateRange.preset === 'all' ? 'all' : queryDates.end,
+        ],
+        queryFn: async () => {
             const params: Record<string, string> = {};
             if (selectedAccountId && selectedAccountId !== 'all') {
                 params.accountId = selectedAccountId;
@@ -139,18 +135,19 @@ export const Reports = () => {
                 params.startDate = queryDates.start;
                 params.endDate = queryDates.end;
             }
-
             const res = await api.get('/dashboard/report', { params });
-            if (res.data) {
-                setReportData(res.data);
-                setCurrentPage(1);
-            }
-        } catch (error) {
-            console.error('Falha ao carregar relatório:', error);
-        } finally {
-            setLoading(false);
-        }
-    };
+            return res.data ?? null;
+        },
+        staleTime: 2 * 60_000,
+        placeholderData: keepPreviousData,
+    });
+
+    const loading = !rawReportData && isReportLoading;
+
+    // Reset ledger pagination when active account, date range, or operational filters change
+    useEffect(() => {
+        setCurrentPage(1);
+    }, [selectedAccountId, dateRange.preset, queryDates.start, queryDates.end, filters]);
 
     const handleSendEmailReport = async () => {
         if (normalizedTier !== 'PRO' && normalizedTier !== 'PREMIUM') {
@@ -851,9 +848,81 @@ export const Reports = () => {
                     </div>
                 )}
 
-                {/* Primary KPIs 4-Card Grid */}
+                {/* Primary KPIs 4-Card Grid — intact headers with inline data-slot skeletons */}
                 {loading ? (
-                    <ReportsBodySkeleton />
+                    <div className="space-y-4">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                            {[
+                                { label: isEn ? 'Net P&L' : 'Lucro Líquido', icon: TrendingUp },
+                                { label: isEn ? 'Win Rate' : 'Taxa de Acerto', icon: Percent },
+                                { label: isEn ? 'Profit Factor' : 'Fator de Lucro', icon: Activity },
+                                { label: isEn ? 'Max Drawdown' : 'Drawdown Máximo', icon: ShieldAlert },
+                            ].map((card) => {
+                                const CardIcon = card.icon;
+                                return (
+                                    <div
+                                        key={card.label}
+                                        className="bg-canvas-subtle p-3.5 rounded-xl border border-line-subtle"
+                                    >
+                                        <div className="flex justify-between items-center mb-1.5">
+                                            <span className="text-[10px] text-fg-subtle uppercase font-semibold tracking-wider">
+                                                {card.label}
+                                            </span>
+                                            <div className="p-1 rounded-md bg-surface-2 text-fg-muted">
+                                                <CardIcon size={13} />
+                                            </div>
+                                        </div>
+                                        <Skeleton className="h-6 w-28 rounded-md my-1" />
+                                        <div className="flex justify-between mt-2 pt-2 border-t border-line-subtle">
+                                            <Skeleton className="h-3 w-20 rounded" />
+                                            <Skeleton className="h-3 w-20 rounded" />
+                                        </div>
+                                    </div>
+                                );
+                            })}
+                        </div>
+
+                        <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                            {[
+                                isEn ? 'Equity Curve' : 'Curva de Capital',
+                                isEn ? 'Execution Distribution' : 'Distribuição de Execuções',
+                            ].map((title) => (
+                                <div
+                                    key={title}
+                                    className="bg-canvas-subtle p-4 rounded-xl border border-line-subtle h-[260px] flex flex-col justify-between"
+                                >
+                                    <span className="text-xs font-bold uppercase tracking-wider text-fg">
+                                        {title}
+                                    </span>
+                                    <Skeleton className="flex-1 w-full mt-3 rounded-lg" />
+                                </div>
+                            ))}
+                        </div>
+
+                        <div className="bg-canvas-subtle rounded-xl border border-line-subtle overflow-hidden">
+                            <div className="px-4 py-3 border-b border-line-subtle">
+                                <h3 className="text-xs font-bold uppercase tracking-wider text-fg">
+                                    {isEn ? 'Trade Ledger' : 'Livro de Ordens (Trade Ledger)'}
+                                </h3>
+                            </div>
+                            <table className="w-full text-left text-xs border-collapse">
+                                <thead className="bg-surface text-fg-subtle font-semibold border-b border-line-subtle uppercase tracking-wider text-[10px]">
+                                    <tr>
+                                        <th className="px-3.5 py-2.5">Ticket</th>
+                                        <th className="px-3.5 py-2.5">{isEn ? 'Symbol' : 'Ativo'}</th>
+                                        <th className="px-3.5 py-2.5">{isEn ? 'Side' : 'Tipo'}</th>
+                                        <th className="px-3.5 py-2.5">{isEn ? 'Size' : 'Lote'}</th>
+                                        <th className="px-3.5 py-2.5">{isEn ? 'Entry Time' : 'Abertura'}</th>
+                                        <th className="px-3.5 py-2.5">{isEn ? 'Exit Time' : 'Fechamento'}</th>
+                                        <th className="px-3.5 py-2.5 text-right">{isEn ? 'Net P&L' : 'Resultado'}</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-line-subtle">
+                                    <TableRowsSkeleton columns={7} rows={6} />
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
                 ) : !kpis || kpis.totalTrades === 0 ? (
                     <div className="py-14 text-center space-y-2">
                         <ShieldAlert size={32} className="mx-auto text-fg-subtle" />

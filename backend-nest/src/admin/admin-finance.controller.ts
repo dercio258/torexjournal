@@ -92,6 +92,20 @@ export class AdminFinanceController {
         );
     }
 
+    @Post('transactions/:subscriptionId/refund')
+    refundTransaction(
+        @Param('subscriptionId') subscriptionId: string,
+        @Body() body: { reason?: string },
+        @Req() req: any,
+    ) {
+        return this.financeService.refundSubscriptionTransaction(
+            subscriptionId,
+            body?.reason,
+            req?.admin?.email,
+            extractTrustedClientIp(req),
+        );
+    }
+
     @Get('calendar')
     getCalendar(@Query('month') month?: string) {
         return this.financeService.getEarningsCalendar(month);

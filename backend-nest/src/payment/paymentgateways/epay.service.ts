@@ -3,6 +3,91 @@ import { ConfigService } from '@nestjs/config';
 import axios from 'axios';
 import * as crypto from 'crypto';
 
+export type EPayFailureCode =
+    | 'customer_cancelled'
+    | 'customer_timeout'
+    | 'insufficient_funds'
+    | 'pin_incorrect'
+    | 'customer_declined'
+    | 'duplicate_attempt'
+    | 'wallet_not_registered'
+    | 'wallet_restricted'
+    | 'invalid_phone'
+    | 'amount_over_limit'
+    | 'operator_declined'
+    | 'operator_error'
+    | 'operator_unavailable'
+    | 'unknown';
+
+export const EPAY_FAILURE_MESSAGES: Record<EPayFailureCode, string> = {
+    customer_cancelled:
+        'Cancelou o pagamento no seu telemóvel. Pode tentar novamente quando quiser.',
+    customer_timeout:
+        'O tempo para confirmar o PIN no telemóvel expirou. Tente novamente e confirme a notificação USSD.',
+    insufficient_funds:
+        'Saldo insuficiente na sua carteira móvel para concluir este pagamento.',
+    pin_incorrect:
+        'O PIN introduzido está incorreto. Tente novamente com o PIN correto da sua carteira.',
+    customer_declined:
+        'Pagamento recusado na carteira (verifique o saldo, o PIN ou a confirmação no telemóvel).',
+    duplicate_attempt:
+        'Já existe uma tentativa recente com este número. Aguarde 60 segundos antes de tentar novamente.',
+    wallet_not_registered:
+        'Este número de telefone não tem uma carteira móvel ativa para o método selecionado.',
+    wallet_restricted:
+        'A conta da carteira móvel tem uma restrição ativa na operadora. Contacte a operadora ou use outro método.',
+    invalid_phone:
+        'O número de telefone informado é inválido. Verifique os 9 dígitos e tente novamente.',
+    amount_over_limit:
+        'O valor ultrapassa o limite permitido pela sua carteira móvel. Use outro método (ex: Cartão) ou ajuste o limite.',
+    operator_declined:
+        'A transação foi recusada pela operadora móvel. Tente novamente ou escolha outro método.',
+    operator_error:
+        'Ocorreu um erro temporário no sistema da operadora móvel. Tente novamente em instantes.',
+    operator_unavailable:
+        'A operadora móvel não respondeu a tempo. Tente novamente dentro de alguns instantes.',
+    unknown:
+        'O pagamento não pôde ser concluído por um motivo não especificado pela operadora.',
+};
+
+export interface EPayFailureInfo {
+    failureCode: string | null;
+    failureCause: string | null;
+    failureMessage: string | null;
+}
+
+export function resolveEPayFailureInfo(payload: any): EPayFailureInfo {
+    if (!payload || typeof payload !== 'object') {
+        return { failureCode: null, failureCause: null, failureMessage: null };
+    }
+    const data =
+        payload.data && typeof payload.data === 'object' ? payload.data : payload;
+    const rawCode = String(data?.failure_code || payload?.failure_code || '')
+        .trim()
+        .toLowerCase();
+    const failureCode = rawCode || null;
+    const rawCause = String(data?.failure_cause || payload?.failure_cause || '').trim();
+    const failureCause = rawCause || null;
+    const rawMessage = String(
+        data?.failure_message ||
+            data?.failure_reason ||
+            payload?.failure_message ||
+            payload?.failure_reason ||
+            data?.reason ||
+            data?.message ||
+            '',
+    ).trim();
+    const mappedMessage =
+        failureCode && failureCode in EPAY_FAILURE_MESSAGES
+            ? EPAY_FAILURE_MESSAGES[failureCode as EPayFailureCode]
+            : null;
+    return {
+        failureCode,
+        failureCause,
+        failureMessage: mappedMessage || rawMessage || null,
+    };
+}
+
 export interface EPayCreatePaymentParams {
     amountMzn: number;
     currency?: string;
@@ -23,6 +108,7 @@ export interface EPayCreatePaymentResult {
     channel: 'local_playwright' | 'direct_api';
     paymentType: 'M' | 'E';
     amountMzn: number;
+    checkoutUrl: null;
     message: string;
     rawData?: Record<string, any> | null;
 }
@@ -39,6 +125,9 @@ export interface EPayStatusResult {
     externalReference?: string;
     paymentType?: string;
     message?: string;
+    failureCode?: string | null;
+    failureCause?: string | null;
+    failureMessage?: string | null;
     data?: Record<string, any> | null;
 }
 
@@ -59,16 +148,35 @@ export class EPayService {
     constructor(private readonly configService: ConfigService) {}
 
     private getLocalApiUrl(): string {
-        return String(
-            this.configService.get<string>('EPAY_LOCAL_API_URL') || 'http://localhost:3005',
-        )
-            .trim()
-            .replace(/\/+$/, '');
+        const configured = this.configService.get<string>('EPAY_LOCAL_API_URL');
+        if (configured !== undefined && configured !== null) {
+            const trimmed = String(configured).trim().replace(/\/+$/, '');
+            if (
+                !trimmed ||
+                trimmed.toLowerCase() === 'disabled' ||
+                trimmed.toLowerCase() === 'false'
+            ) {
+                return '';
+            }
+            return trimmed;
+        }
+        const rawPort = Number(
+            this.configService.get<string>('EPAY_LOCAL_PORT') ||
+                this.configService.get<string>('EPAY_PORT') ||
+                3009,
+        );
+        const port =
+            Number.isInteger(rawPort) && rawPort > 0 && rawPort <= 65535
+                ? rawPort
+                : 3009;
+        return `http://localhost:${port}`;
     }
 
     private getApiSecretKey(): string {
         return String(
-            this.configService.get<string>('EPAY_API_SECRET_KEY') || 'ratixpay_secret_2026',
+            this.configService.get<string>('EPAY_API_SECRET_KEY') ||
+                this.configService.get<string>('API_SECRET_KEY') ||
+                'ratixpay_secret_2026',
         ).trim();
     }
 
@@ -100,8 +208,53 @@ export class EPayService {
         ).trim();
     }
 
+    private getCallbackUrl(override?: string): string | undefined {
+        const explicit = String(
+            this.configService.get<string>('EPAY_CALLBACK_URL') || '',
+        ).trim();
+        const candidateOverride = String(override || '').trim();
+        const backendBase = String(
+            this.configService.get<string>('BACKEND_PUBLIC_URL') ||
+                this.configService.get<string>('BACKEND_URL') ||
+                this.configService.get<string>('API_URL') ||
+                '',
+        )
+            .trim()
+            .replace(/\/+$/, '');
+        const derived = backendBase ? `${backendBase}/api/webhook/epay` : '';
+
+        for (const url of [explicit, candidateOverride, derived]) {
+            if (url && url.startsWith('https://')) {
+                return url;
+            }
+        }
+        return undefined;
+    }
+
+    private getReturnUrl(override?: string): string | undefined {
+        const explicit = String(
+            this.configService.get<string>('EPAY_RETURN_URL') || '',
+        ).trim();
+        const candidateOverride = String(override || '').trim();
+        const frontendBase = String(
+            this.configService.get<string>('FRONTEND_URL') || '',
+        )
+            .trim()
+            .replace(/\/+$/, '');
+        const derived = frontendBase ? `${frontendBase}/subscription/success` : '';
+
+        for (const url of [explicit, candidateOverride, derived]) {
+            if (url && url.startsWith('https://')) {
+                return url;
+            }
+        }
+        return undefined;
+    }
+
     isConfigured(): boolean {
-        return Boolean(this.getLocalApiUrl() || this.getApiKey());
+        return Boolean(
+            this.getLocalApiUrl() || this.getStoreSecretKey() || this.getApiKey(),
+        );
     }
 
     /**
@@ -139,25 +292,40 @@ export class EPayService {
             `[ePay] Initiating ${params.method.toUpperCase()} (${paymentType}) payment for ref=${params.reference} (${safeAmount} ${currency})`,
         );
 
+        const callbackUrl = this.getCallbackUrl(params.callbackUrl);
+        const returnUrl = this.getReturnUrl(params.returnUrl);
+        const customerName =
+            String(params.customerName || '').trim() || 'Cliente Torex Journal';
+        const customerEmail = String(params.customerEmail || '').trim();
+
         // 1. Primary path: local Playwright microservice (backend-nest/src/payment/paymentgateways/epay)
         const localApiUrl = this.getLocalApiUrl();
         if (localApiUrl) {
             try {
                 const localEndpoint = `${localApiUrl}/api/v1/checkout`;
-                const payload = {
+                const secretKey = this.getApiSecretKey();
+                const payload: Record<string, any> = {
                     amount: safeAmount,
                     currency,
                     description,
                     external_reference: params.reference,
-                    buyer_name: params.customerName || 'Cliente Torex Journal',
-                    buyer_phone: formattedPhone,
-                    buyer_email: (params.customerEmail || '').trim(),
                     payment_type: paymentType,
+                    method: params.method,
+                    buyer_name: customerName,
+                    buyer_phone: formattedPhone,
+                    buyer_email: customerEmail,
+                    customer_name: customerName,
+                    customer_phone: formattedPhone,
+                    customer_email: customerEmail,
+                    ...(callbackUrl ? { callback_url: callbackUrl } : {}),
+                    ...(returnUrl ? { return_url: returnUrl } : {}),
                 };
 
                 const response = await axios.post(localEndpoint, payload, {
                     headers: {
-                        Authorization: `Bearer ${this.getApiSecretKey()}`,
+                        Authorization: `Bearer ${secretKey}`,
+                        'x-api-key': secretKey,
+                        'Idempotency-Key': params.reference,
                         'Content-Type': 'application/json',
                         Accept: 'application/json',
                     },
@@ -166,23 +334,32 @@ export class EPayService {
 
                 if (response.status === 200 || response.status === 201) {
                     const resData = response.data || {};
+                    const {
+                        checkout_url: _omitCheckoutUrl,
+                        payment_url: _omitPaymentUrl,
+                        ...sanitizedResData
+                    } = resData;
+                    const paymentId = String(
+                        resData.payment_id || resData.transaction_id || params.reference,
+                    );
                     const txId = String(
                         resData.transaction_id || resData.payment_id || params.reference,
                     );
                     this.logger.log(
-                        `[ePay] Local Playwright checkout submitted (ref=${params.reference}, txId=${txId})`,
+                        `[ePay] Local Playwright checkout submitted (ref=${params.reference}, paymentId=${paymentId}, txId=${txId})`,
                     );
                     return {
                         success: true,
-                        paymentId: txId,
+                        paymentId,
                         transactionId: txId,
                         channel: 'local_playwright',
                         paymentType,
                         amountMzn: safeAmount,
+                        checkoutUrl: null,
                         message:
                             resData.message ||
                             'Pagamento iniciado com sucesso. Por favor, confirme a notificação no seu telemóvel.',
-                        rawData: resData,
+                        rawData: sanitizedResData,
                     };
                 }
             } catch (localErr: any) {
@@ -193,10 +370,10 @@ export class EPayService {
         }
 
         // 2. Direct Fallback: official ePay REST API
-        const apiKey = this.getApiKey();
+        const apiKey = this.getStoreSecretKey() || this.getApiKey();
         if (!apiKey) {
             throw new BadRequestException(
-                'Gateway ePay indisponível no momento (microserviço local offline e EPAY_API_KEY não configurada).',
+                'Gateway ePay indisponível no momento (microserviço local offline e EPAY_SECRET_KEY / EPAY_API_KEY não configurada).',
             );
         }
 
@@ -207,20 +384,21 @@ export class EPayService {
                 currency,
                 description,
                 external_reference: params.reference,
-                customer_email: (params.customerEmail || '').trim(),
+                customer_email: customerEmail,
                 payment_type: paymentType,
                 customer_phone: formattedPhone,
             };
-            if (params.callbackUrl && params.callbackUrl.startsWith('https://')) {
-                directPayload.callback_url = params.callbackUrl;
+            if (callbackUrl) {
+                directPayload.callback_url = callbackUrl;
             }
-            if (params.returnUrl && params.returnUrl.startsWith('https://')) {
-                directPayload.return_url = params.returnUrl;
+            if (returnUrl) {
+                directPayload.return_url = returnUrl;
             }
 
             const directRes = await axios.post(directUrl, directPayload, {
                 headers: {
                     Authorization: `Bearer ${apiKey}`,
+                    'Idempotency-Key': params.reference,
                     'Content-Type': 'application/json',
                     Accept: 'application/json',
                 },
@@ -228,6 +406,11 @@ export class EPayService {
             });
 
             const paymentObj = directRes.data?.data || directRes.data || {};
+            const {
+                checkout_url: _omitDirectCheckoutUrl,
+                payment_url: _omitDirectPaymentUrl,
+                ...sanitizedPaymentObj
+            } = paymentObj;
             const paymentId = String(
                 paymentObj.id || paymentObj.payment_id || params.reference,
             );
@@ -243,9 +426,10 @@ export class EPayService {
                 channel: 'direct_api',
                 paymentType,
                 amountMzn: safeAmount,
+                checkoutUrl: null,
                 message:
                     'Pagamento iniciado com sucesso. Por favor, confirme a notificação no seu telemóvel.',
-                rawData: paymentObj,
+                rawData: sanitizedPaymentObj,
             };
         } catch (directErr: any) {
             const errMsg =
@@ -321,6 +505,7 @@ export class EPayService {
                 'expired',
                 'cancelado',
             ].includes(rawStatus);
+            const failureInfo = resolveEPayFailureInfo(payload);
 
             return {
                 success: true,
@@ -333,6 +518,10 @@ export class EPayService {
                 currency: payload.currency,
                 externalReference: payload.external_reference,
                 paymentType: payload.payment_type,
+                failureCode: failureInfo.failureCode,
+                failureCause: failureInfo.failureCause,
+                failureMessage: failureInfo.failureMessage,
+                message: isFailed ? (failureInfo.failureMessage || undefined) : undefined,
                 data: payload,
             };
         } catch (err: any) {

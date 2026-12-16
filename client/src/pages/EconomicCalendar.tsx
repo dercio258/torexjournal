@@ -1,4 +1,5 @@
-import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import { useNavigate } from 'react-router-dom';
 import {
     Calendar, Search, RefreshCw,
@@ -9,7 +10,7 @@ import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
 import { Button } from '../components/ui/Button';
 import { Modal } from '../components/ui/Modal';
-import { CalendarSkeleton } from '../components/ui/Skeleton';
+import { Skeleton } from '../components/ui/Skeleton';
 import { FeatureUpgradeGateCard } from '../components/subscription/FeatureUpgradeGateCard';
 import { isBasicPlanTier, openWorkspacePlansModal } from '../lib/planGate';
 import api from '../api';
@@ -84,10 +85,7 @@ const EconomicCalendar: React.FC = () => {
     const isEn = locale === 'en';
     const hasPromptedUpgradeRef = useRef(false);
 
-    const [loading, setLoading] = useState(true);
     const [isRefreshing, setIsRefreshing] = useState(false);
-    const [events, setEvents] = useState<EconomicEvent[]>([]);
-    const [lastUpdated, setLastUpdated] = useState<Date>(new Date());
 
     // Filters
     const [periodFilter, setPeriodFilter] = useState<'all' | 'today' | 'tomorrow' | 'this_week'>('all');
@@ -101,16 +99,16 @@ const EconomicCalendar: React.FC = () => {
 
     const delayedSyncTimerRef = useRef<number | null>(null);
 
-    const fetchCalendar = useCallback(async (isManualRefresh = false, silent = false) => {
-        try {
-            if (isManualRefresh) {
-                setIsRefreshing(true);
-                await api.post('/mt5/calendar/sync').catch(() => {});
-            } else if (!silent) {
-                setLoading(true);
-            }
-
-            const params: any = {
+    const {
+        data: calendarPayload,
+        isLoading: isQueryLoading,
+        isFetching: isQueryFetching,
+        dataUpdatedAt,
+        refetch,
+    } = useQuery<EconomicEvent[]>({
+        queryKey: ['economic-calendar', 'events', selectedAccountId || 'all'],
+        queryFn: async () => {
+            const params: Record<string, any> = {
                 limit: 500,
                 from: addDays(new Date(), -7).toISOString(),
                 to: addDays(new Date(), 14).toISOString(),
@@ -118,41 +116,41 @@ const EconomicCalendar: React.FC = () => {
             if (selectedAccountId && selectedAccountId !== 'all') {
                 params.accountId = selectedAccountId;
             }
-
             const res = await api.get('/economic-calendar/events', { params });
-            if (res.data) {
-                if (Array.isArray(res.data)) {
-                    setEvents(res.data);
-                } else if (res.data.data && Array.isArray(res.data.data)) {
-                    setEvents(res.data.data);
-                } else if (res.data.events && Array.isArray(res.data.events)) {
-                    setEvents(res.data.events);
-                } else {
-                    setEvents([]);
-                }
-            } else {
-                setEvents([]);
-            }
-            setLastUpdated(new Date());
+            if (Array.isArray(res.data)) return res.data;
+            if (Array.isArray(res.data?.data)) return res.data.data;
+            if (Array.isArray(res.data?.events)) return res.data.events;
+            return [];
+        },
+        enabled: !isBasic,
+        staleTime: 5 * 60_000,
+        refetchInterval: 10 * 60 * 1000,
+        placeholderData: keepPreviousData,
+    });
 
-            if (isManualRefresh) {
-                if (delayedSyncTimerRef.current) {
-                    window.clearTimeout(delayedSyncTimerRef.current);
-                }
-                delayedSyncTimerRef.current = window.setTimeout(() => {
-                    fetchCalendar(false, true);
-                }, 4500);
+    const events = calendarPayload ?? [];
+    const loading = !calendarPayload && isQueryLoading;
+    const lastUpdated = dataUpdatedAt ? new Date(dataUpdatedAt) : new Date();
+
+    const fetchCalendar = async (isManualRefresh = false) => {
+        if (!isManualRefresh) {
+            await refetch();
+            return;
+        }
+        try {
+            setIsRefreshing(true);
+            await api.post('/mt5/calendar/sync').catch(() => {});
+            await refetch();
+            if (delayedSyncTimerRef.current) {
+                window.clearTimeout(delayedSyncTimerRef.current);
             }
-        } catch (error) {
-            console.error('Falha ao carregar calendário econômico:', error);
-            if (!silent) {
-                setEvents([]);
-            }
+            delayedSyncTimerRef.current = window.setTimeout(() => {
+                void refetch();
+            }, 4500);
         } finally {
-            setLoading(false);
             setIsRefreshing(false);
         }
-    }, [selectedAccountId]);
+    };
 
     useEffect(() => {
         return () => {
@@ -163,20 +161,11 @@ const EconomicCalendar: React.FC = () => {
     }, []);
 
     useEffect(() => {
-        if (isBasic) {
-            setLoading(false);
-            if (!hasPromptedUpgradeRef.current) {
-                hasPromptedUpgradeRef.current = true;
-                openWorkspacePlansModal('economic_calendar_page');
-            }
-            return;
+        if (isBasic && !hasPromptedUpgradeRef.current) {
+            hasPromptedUpgradeRef.current = true;
+            openWorkspacePlansModal('economic_calendar_page');
         }
-        fetchCalendar(false);
-        const intervalId = window.setInterval(() => {
-            fetchCalendar(false);
-        }, 10 * 60 * 1000);
-        return () => window.clearInterval(intervalId);
-    }, [fetchCalendar, isBasic]);
+    }, [isBasic]);
 
     const availableCurrencies = useMemo(() => {
         const set = new Set<string>();
@@ -319,10 +308,10 @@ const EconomicCalendar: React.FC = () => {
                         {isEn ? 'Synced:' : 'Sincronizado:'} {lastUpdated.toLocaleTimeString(isEn ? 'en-US' : 'pt-BR', { hour: '2-digit', minute: '2-digit' })}
                     </span>
                     <button
-                        onClick={() => fetchCalendar(true)}
+                        onClick={() => void fetchCalendar(true)}
                         className="h-8 px-3 rounded-lg bg-surface hover:bg-surface-2 text-fg border border-line text-xs font-semibold flex items-center gap-1.5 transition-colors cursor-pointer"
                     >
-                        <RefreshCw size={13} className={isRefreshing || loading ? 'animate-spin text-accent-fg' : ''} />
+                        <RefreshCw size={13} className={isRefreshing || isQueryFetching ? 'animate-spin text-accent-fg' : ''} />
                         <span>{isEn ? 'Refresh' : 'Atualizar'}</span>
                     </button>
                 </div>
@@ -428,7 +417,36 @@ const EconomicCalendar: React.FC = () => {
 
             {/* Content Area */}
             {loading ? (
-                <CalendarSkeleton />
+                <div className="bg-surface border border-line rounded-xl overflow-hidden">
+                    <div className="px-4 py-2.5 border-b border-line-subtle bg-canvas-subtle flex items-center justify-between">
+                        <span className="text-xs font-bold text-fg">
+                            {isEn ? 'Economic Events Schedule' : 'Agenda de Eventos Econômicos'}
+                        </span>
+                        <Skeleton className="h-3.5 w-20 rounded" />
+                    </div>
+                    <div className="hidden md:grid grid-cols-12 gap-3 px-4 py-2 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle bg-canvas-subtle/60 border-b border-line-subtle">
+                        <div className="col-span-1">{isEn ? 'Time' : 'Hora'}</div>
+                        <div className="col-span-2">{isEn ? 'Currency' : 'Moeda'}</div>
+                        <div className="col-span-2">{isEn ? 'Impact' : 'Impacto'}</div>
+                        <div className="col-span-4">{isEn ? 'Event' : 'Notícia / Evento'}</div>
+                        <div className="col-span-1 text-right">{isEn ? 'Actual' : 'Atual'}</div>
+                        <div className="col-span-1 text-right">{isEn ? 'Forecast' : 'Previsão'}</div>
+                        <div className="col-span-1 text-right">{isEn ? 'Previous' : 'Anterior'}</div>
+                    </div>
+                    <div className="divide-y divide-line-subtle">
+                        {Array.from({ length: 8 }).map((_, idx) => (
+                            <div key={idx} className="grid grid-cols-12 gap-3 px-4 py-3 items-center">
+                                <div className="col-span-2 md:col-span-1"><Skeleton className="h-3.5 w-11 rounded" /></div>
+                                <div className="col-span-2"><Skeleton className="h-3.5 w-14 rounded" /></div>
+                                <div className="col-span-2"><Skeleton className="h-5 w-14 rounded-md" /></div>
+                                <div className="col-span-6 md:col-span-4"><Skeleton className="h-3.5 w-44 rounded" /></div>
+                                <div className="hidden md:block col-span-1"><Skeleton className="h-3.5 w-10 ml-auto rounded" /></div>
+                                <div className="hidden md:block col-span-1"><Skeleton className="h-3.5 w-10 ml-auto rounded" /></div>
+                                <div className="hidden md:block col-span-1"><Skeleton className="h-3.5 w-10 ml-auto rounded" /></div>
+                            </div>
+                        ))}
+                    </div>
+                </div>
             ) : sortedDates.length === 0 ? (
                 <div className="py-16 text-center space-y-2.5 bg-surface rounded-xl border border-line p-8">
                     <Calendar size={32} className="mx-auto text-fg-subtle" />

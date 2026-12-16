@@ -1,4 +1,4 @@
-import { NotFoundException } from '@nestjs/common';
+import { InternalServerErrorException, NotFoundException } from '@nestjs/common';
 import { randomUUID } from 'crypto';
 import {
     AiChatJobEntity,
@@ -76,9 +76,21 @@ describe('Phase 8: Persistent Session UUID Routing & DB Recovery', () => {
             find: jest.fn(async ({ where }: any) =>
                 messages.filter((m) => m.sessionId === where.sessionId)
             ),
-            delete: jest.fn(async ({ sessionId }: any) => {
+            findOne: jest.fn(async ({ where }: any) =>
+                messages.find(
+                    (m) =>
+                        (!where.id || m.id === where.id) &&
+                        (!where.sessionId || m.sessionId === where.sessionId)
+                ) || null
+            ),
+            delete: jest.fn(async ({ id, sessionId, intent }: any) => {
                 for (let i = messages.length - 1; i >= 0; i--) {
-                    if (messages[i].sessionId === sessionId) {
+                    const m = messages[i];
+                    if (
+                        (!id || m.id === id) &&
+                        (!sessionId || m.sessionId === sessionId) &&
+                        (!intent || m.intent === intent)
+                    ) {
                         messages.splice(i, 1);
                     }
                 }
@@ -390,5 +402,59 @@ describe('Phase 8: Persistent Session UUID Routing & DB Recovery', () => {
                 .length
         ).toBe(0);
         expect(jobs.size).toBe(0);
+    });
+
+    it('6. getJobStatus mantém PROCESSING até 400s+ e só marca FAILED/TIMEOUT após 420s', async () => {
+        const { chatService, sessions, messages, jobs } = buildChatHarness();
+        const sid = randomUUID();
+        const uid = 'user-timeout';
+        sessions.set(sid, {
+            id: sid,
+            userId: uid,
+            accountId: null,
+            title: 'Teste Timeout',
+            createdAt: new Date(),
+            updatedAt: new Date(),
+        });
+
+        const jobId = randomUUID();
+        // 399 segundos decorridos (< 400s mínimo): NÃO deve disparar fallback/timeout
+        jobs.set(jobId, {
+            id: jobId,
+            userId: uid,
+            sessionId: sid,
+            userMessageId: randomUUID(),
+            assistantMessageId: null,
+            status: 'PROCESSING',
+            creditsUsed: 0,
+            createdAt: new Date(Date.now() - 399_000),
+            updatedAt: new Date(),
+        });
+
+        const stillProcessing = await chatService.getJobStatus(uid, jobId);
+        expect(stillProcessing.status).toBe('PROCESSING');
+        expect(messages.length).toBe(0);
+
+        // 425 segundos decorridos (>= 420s): deve marcar FAILED com motivo TIMEOUT
+        const jobRef = jobs.get(jobId)!;
+        jobRef.createdAt = new Date(Date.now() - 425_000);
+        const timedOutRes: any = await chatService.getJobStatus(uid, jobId);
+        expect(timedOutRes.status).toBe('FAILED');
+        expect(timedOutRes.errorReason).toBe('TIMEOUT');
+        expect(timedOutRes.assistantMessage?.intent).toBe('support_fallback');
+    });
+
+    it('7. enqueueMessage lança InternalServerErrorException em falha real de servidor em vez de fallback instantâneo', async () => {
+        const { chatService, sessionRepo } = buildChatHarness();
+        sessionRepo.save.mockRejectedValueOnce(new Error('DB connection lost'));
+
+        await expect(
+            chatService.enqueueMessage({
+                userId: 'user-err',
+                userName: 'Dercio',
+                question: 'oi',
+                locale: 'pt',
+            }),
+        ).rejects.toThrow(InternalServerErrorException);
     });
 });

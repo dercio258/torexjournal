@@ -32,6 +32,16 @@ function decodeBase64Url(segment: string): string {
     return Buffer.from(padded, 'base64').toString('utf8');
 }
 
+export type AdminRoleType = 'SUPER_ADMIN' | 'AUDITOR';
+
+export interface AdminSessionInfo {
+    email: string;
+    name?: string;
+    adminType: AdminRoleType;
+    isAuditor: boolean;
+    isSuperAdmin: boolean;
+}
+
 export function isValidAdminToken(tokenOverride?: string | null): boolean {
     const usesStorage = tokenOverride === undefined;
     const token =
@@ -82,5 +92,34 @@ export function isValidAdminToken(tokenOverride?: string | null): boolean {
             localStorage.removeItem('adminToken');
         }
         return false;
+    }
+}
+
+export function getAdminSession(tokenOverride?: string | null): AdminSessionInfo | null {
+    const token =
+        tokenOverride !== undefined
+            ? tokenOverride
+            : typeof localStorage !== 'undefined'
+              ? localStorage.getItem('adminToken')
+              : null;
+
+    if (!isValidAdminToken(token)) {
+        return null;
+    }
+
+    try {
+        const parts = String(token).split('.');
+        const payload = JSON.parse(decodeBase64Url(parts[1]));
+        const adminType: AdminRoleType =
+            payload?.adminType === 'AUDITOR' ? 'AUDITOR' : 'SUPER_ADMIN';
+        return {
+            email: String(payload?.email || ''),
+            name: typeof payload?.name === 'string' ? payload.name : undefined,
+            adminType,
+            isAuditor: adminType === 'AUDITOR',
+            isSuperAdmin: adminType === 'SUPER_ADMIN',
+        };
+    } catch {
+        return null;
     }
 }

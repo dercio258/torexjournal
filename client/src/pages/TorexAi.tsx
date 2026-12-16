@@ -14,6 +14,7 @@ import {
     PanelLeftClose,
     PanelLeftOpen,
     Plus,
+    RotateCcw,
     Search,
     SendHorizontal,
     Sparkles,
@@ -127,14 +128,37 @@ function extractTranscriberSignals(
 }
 
 /**
- * Limite duro do polling no cliente. Deve ficar acima do guarda de timeout do servidor
- * (getJobStatus, 180s), para que a resposta persistida pelo servidor sempre vença.
+ * Limite duro do polling no cliente (450s >= 400s mínimo). Fica acima do guarda de timeout
+ * do servidor (getJobStatus, 420s), garantindo que o chat aguarde a resposta real da IA.
  */
-const POLL_GIVE_UP_MS = 240_000;
+const POLL_GIVE_UP_MS = 450_000;
 
 /** Mensagens de aviso criadas só no cliente; são descartadas quando a resposta real chega. */
 const isClientOnlyFallbackId = (id: string) =>
-    id.startsWith('net-fb-') || id.startsWith('fb-job-');
+    id.startsWith('net-fb-') ||
+    id.startsWith('fb-job-') ||
+    id.startsWith('support-') ||
+    id.startsWith('err-ai-');
+
+function formatElapsedDuration(ms: number): string {
+    const totalSec = Math.max(0, Math.floor(ms / 1000));
+    if (totalSec < 60) return `${totalSec}s`;
+    const mins = Math.floor(totalSec / 60);
+    const secs = totalSec % 60;
+    return `${mins}m ${String(secs).padStart(2, '0')}s`;
+}
+
+function findPreviousUserPrompt(
+    messages: ClientAiMessage[],
+    assistantIdx: number
+): string | null {
+    for (let i = assistantIdx - 1; i >= 0; i--) {
+        if (messages[i]?.role === 'user' && messages[i]?.content?.trim()) {
+            return messages[i].content.trim();
+        }
+    }
+    return null;
+}
 
 interface PendingSessionJob {
     jobId: string;
@@ -630,8 +654,10 @@ export const TorexAi: React.FC = () => {
     const [draftStageInfo, setDraftStageInfo] = useState<{
         stages: string[];
         stageIndex: number;
+        startedAt: number;
         questionText?: string;
     } | null>(null);
+    const [processingNowTs, setProcessingNowTs] = useState<number>(() => Date.now());
     const [isLoadingSession, setIsLoadingSession] = useState<boolean>(() =>
         Boolean(isValidSessionUuid(normalizedRouteSessionId))
     );
@@ -670,6 +696,7 @@ export const TorexAi: React.FC = () => {
     );
     const pollingInFlightRef = useRef<Set<string>>(new Set());
     const poll404CountRef = useRef<Record<string, number>>({});
+    const pollErrorCountRef = useRef<Record<string, number>>({});
     const inFlightCreationIdsRef = useRef<Set<string>>(new Set());
     const localUnsyncedIdsRef = useRef<Set<string>>(new Set());
     const messagesBySessionRef = useRef<Record<string, ClientAiMessage[]>>({});
@@ -1115,8 +1142,23 @@ export const TorexAi: React.FC = () => {
         navigate,
     ]);
 
-    // Motor assíncrono de avanço de etapas + polling resiliente por jobId/sessionId + detecção de presença
+    // Motor assíncrono de avanço de etapas + cronómetro em tempo real + polling resiliente
     const hasPendingJobs = Object.keys(pendingJobsBySession).length > 0;
+    const isSpinnerActive = hasPendingJobs || Boolean(draftStageInfo);
+
+    useEffect(() => {
+        if (!isSpinnerActive) return;
+        setProcessingNowTs(Date.now());
+        const tick = window.setInterval(() => {
+            setProcessingNowTs(Date.now());
+            setDraftStageInfo((prev) =>
+                prev && prev.stageIndex < prev.stages.length - 1
+                    ? { ...prev, stageIndex: prev.stageIndex + 1 }
+                    : prev
+            );
+        }, 1200);
+        return () => window.clearInterval(tick);
+    }, [isSpinnerActive]);
 
     useEffect(() => {
         if (!hasPendingJobs || typeof document === 'undefined') return;
@@ -1172,21 +1214,59 @@ export const TorexAi: React.FC = () => {
                         });
                         if (!isMountedRef.current) return;
                         delete poll404CountRef.current[job.jobId];
+                        delete pollErrorCountRef.current[job.jobId];
 
-                        if (
-                            res.data?.status === 'PROCESSING' ||
-                            (res.data?.status !== 'COMPLETED' && !res.data?.assistantMessage)
-                        ) {
+                        const elapsedFromStart = Date.now() - job.startedAt;
+
+                        if (res.data?.status === 'PROCESSING') {
                             return;
                         }
 
-                        const elapsed = Date.now() - job.startedAt;
-                        if (elapsed < job.minSpinnerMs) {
-                            await new Promise((r) =>
-                                window.setTimeout(r, job.minSpinnerMs - elapsed)
-                            );
+                        if (res.data?.status === 'FAILED') {
+                            if (res.data?.credits) {
+                                setCredits(res.data.credits as ClientAiCreditStatus);
+                            }
+                            if (res.data?.errorReason === 'NO_CREDITS') {
+                                setPendingJobsBySession((prev) => {
+                                    const clone = { ...prev };
+                                    delete clone[job.sessionId];
+                                    return clone;
+                                });
+                                setIsNoCreditsModalOpen(true);
+                                return;
+                            }
+
+                            const targetFailedSessionId: string =
+                                res.data?.sessionId || job.sessionId;
+                            const failedMsg: ClientAiMessage = res.data?.assistantMessage || {
+                                id: `err-ai-${Date.now()}`,
+                                role: 'assistant',
+                                intent: 'support_fallback',
+                                provider: 'system_error',
+                                content: res.data?.errorMessage || supportFallback,
+                                createdAt: new Date().toISOString(),
+                            };
+                            setMessagesBySession((prev) => ({
+                                ...prev,
+                                [targetFailedSessionId]: mergeUniqueMessages(
+                                    prev[targetFailedSessionId] || [],
+                                    [failedMsg]
+                                ),
+                            }));
+                            setPendingJobsBySession((prev) => {
+                                const clone = { ...prev };
+                                delete clone[targetFailedSessionId];
+                                return clone;
+                            });
+                            if (activeSessionIdRef.current === targetFailedSessionId) {
+                                startTypewriterForSession(
+                                    targetFailedSessionId,
+                                    failedMsg.id,
+                                    failedMsg.content
+                                );
+                            }
+                            return;
                         }
-                        if (!isMountedRef.current) return;
 
                         const targetSessionId: string =
                             res.data?.sessionId || job.sessionId;
@@ -1207,9 +1287,23 @@ export const TorexAi: React.FC = () => {
                             }
                         }
 
+                        // Nunca injetar fallback prematuro enquanto o backend ainda não atingiu >= 450s
+                        if (!resolvedAssistant && elapsedFromStart < POLL_GIVE_UP_MS) {
+                            return;
+                        }
+
+                        const elapsed = Date.now() - job.startedAt;
+                        if (elapsed < job.minSpinnerMs) {
+                            await new Promise((r) =>
+                                window.setTimeout(r, job.minSpinnerMs - elapsed)
+                            );
+                        }
+                        if (!isMountedRef.current) return;
+
                         const assistantMsg: ClientAiMessage = resolvedAssistant || {
-                            id: `fb-job-${Date.now()}`,
+                            id: `err-ai-${Date.now()}`,
                             role: 'assistant',
+                            intent: 'support_fallback',
                             content: supportFallback,
                             createdAt: new Date().toISOString(),
                         };
@@ -1255,22 +1349,27 @@ export const TorexAi: React.FC = () => {
                         }
                     } catch (err: any) {
                         if (!isMountedRef.current) return;
-                        // Falhas transitórias ou 404 isolado NÃO encerram imediatamente o processamento:
-                        // tentamos confirmar 3 vezes ou recuperar a resposta diretamente da sessão.
+                        // Falhas transitórias de rede/gateway mantêm o chat em processamento até
+                        // erro de servidor confirmado (>= 5 falhas 5xx/404 seguidas) ou timeout real >= 450s.
                         const status = err?.response?.status;
                         let confirmedGone = false;
                         if (status === 404) {
                             const strikes = (poll404CountRef.current[job.jobId] || 0) + 1;
                             poll404CountRef.current[job.jobId] = strikes;
-                            confirmedGone = strikes >= 3;
+                            confirmedGone = strikes >= 5;
+                        } else if (status && status >= 500 && status !== 502 && status !== 503 && status !== 504) {
+                            const errStrikes = (pollErrorCountRef.current[job.jobId] || 0) + 1;
+                            pollErrorCountRef.current[job.jobId] = errStrikes;
+                            confirmedGone = errStrikes >= 5;
                         }
-                        const timedOut = Date.now() - job.startedAt > POLL_GIVE_UP_MS;
+                        const timedOut = Date.now() - job.startedAt >= POLL_GIVE_UP_MS;
                         if (confirmedGone || timedOut) {
                             try {
                                 const sessProbe = await api.get(`/ai/chat/sessions/${job.sessionId}`);
                                 const activeJobId = sessProbe.data?.activeJob?.jobId;
                                 if (activeJobId && !timedOut) {
                                     delete poll404CountRef.current[job.jobId];
+                                    delete pollErrorCountRef.current[job.jobId];
                                     return;
                                 }
                                 const fetchedMsgs: ClientAiMessage[] = Array.isArray(sessProbe.data?.messages)
@@ -1281,6 +1380,7 @@ export const TorexAi: React.FC = () => {
                                     .find((m) => m.role === 'assistant' && !isClientOnlyFallbackId(m.id));
                                 if (recovered) {
                                     delete poll404CountRef.current[job.jobId];
+                                    delete pollErrorCountRef.current[job.jobId];
                                     setMessagesBySession((prev) => ({
                                         ...prev,
                                         [job.sessionId]: mergeUniqueMessages(
@@ -1296,13 +1396,15 @@ export const TorexAi: React.FC = () => {
                                     return;
                                 }
                             } catch {
-                                // prossegue para fallback apenas após falha justificada
+                                // prossegue para aviso apenas após erro confirmado ou timeout >= 450s
                             }
 
                             delete poll404CountRef.current[job.jobId];
+                            delete pollErrorCountRef.current[job.jobId];
                             const fallbackMsg: ClientAiMessage = {
-                                id: `net-fb-${Date.now()}`,
+                                id: `err-ai-${Date.now()}`,
                                 role: 'assistant',
+                                intent: 'support_fallback',
                                 content: supportFallback,
                                 createdAt: new Date().toISOString(),
                             };
@@ -1725,20 +1827,29 @@ export const TorexAi: React.FC = () => {
             ],
         }));
 
-        setDraftStageInfo({ stages: processingStages, stageIndex: 0, questionText: text });
+        setDraftStageInfo({
+            stages: processingStages,
+            stageIndex: 0,
+            startedAt: sendStartedAt,
+            questionText: text,
+        });
 
         try {
             if (!token) {
                 throw new Error('NO_AUTH_TOKEN');
             }
 
-            const res = await api.post('/ai/chat/message', {
-                sessionId: targetInitialId,
-                message: text,
-                accountId: selectedAccountId || null,
-                locale,
-                async: true,
-            });
+            const res = await api.post(
+                '/ai/chat/message',
+                {
+                    sessionId: targetInitialId,
+                    message: text,
+                    accountId: selectedAccountId || null,
+                    locale,
+                    async: true,
+                },
+                { timeout: 60_000 }
+            );
 
             inFlightCreationIdsRef.current.delete(targetInitialId);
             localUnsyncedIdsRef.current.delete(targetInitialId);
@@ -1863,20 +1974,31 @@ export const TorexAi: React.FC = () => {
                 return;
             }
 
-            // Em erros transitórios de rede/gateway (ou sem código terminal do backend),
-            // sonda a sessão assincronamente aguardando o backend enquanto o spinner permanece visível.
-            const shouldProbeAsync =
+            // Em falhas transitórias de rede/gateway (sem código terminal do backend), mantém o chat
+            // em processamento e sonda a sessão continuamente até receber o job/resposta ou atingir >= 400s.
+            const shouldProbeUntilTimeout =
                 token &&
                 err?.message !== 'NO_AUTH_TOKEN' &&
-                (!errStatus || errStatus === 502 || errStatus === 504 || errStatus === 408);
+                (!errStatus ||
+                    errStatus === 408 ||
+                    errStatus === 502 ||
+                    errStatus === 503 ||
+                    errStatus === 504);
 
-            if (shouldProbeAsync) {
-                const probeDelays = [1500, 2500, 3000, 3500, 4000];
-                for (const delayMs of probeDelays) {
+            if (shouldProbeUntilTimeout) {
+                let serverErrorStrikes = 0;
+                while (
+                    isMountedRef.current &&
+                    Date.now() - sendStartedAt < POLL_GIVE_UP_MS
+                ) {
+                    const elapsed = Date.now() - sendStartedAt;
+                    const delayMs = elapsed < 15_000 ? 2500 : 4000;
+                    await new Promise((r) => window.setTimeout(r, delayMs));
                     if (!isMountedRef.current) return;
+
                     try {
-                        await new Promise((r) => window.setTimeout(r, delayMs));
                         const probe = await api.get(`/ai/chat/sessions/${targetInitialId}`);
+                        serverErrorStrikes = 0;
                         const activeJobId = probe.data?.activeJob?.jobId;
                         const fetchedMsgs: ClientAiMessage[] = Array.isArray(probe.data?.messages)
                             ? probe.data.messages
@@ -1903,8 +2025,14 @@ export const TorexAi: React.FC = () => {
                             return;
                         }
 
-                        const lastMsg = fetchedMsgs[fetchedMsgs.length - 1];
-                        if (lastMsg && lastMsg.role === 'assistant') {
+                        const realAssistant = [...fetchedMsgs]
+                            .reverse()
+                            .find(
+                                (m) =>
+                                    m.role === 'assistant' &&
+                                    !isClientOnlyFallbackId(String(m.id))
+                            );
+                        if (realAssistant) {
                             inFlightCreationIdsRef.current.delete(targetInitialId);
                             setDraftStageInfo(null);
                             setMessagesBySession((prev) => ({
@@ -1914,17 +2042,25 @@ export const TorexAi: React.FC = () => {
                                     fetchedMsgs
                                 ),
                             }));
+                            if (activeSessionIdRef.current === targetInitialId) {
+                                startTypewriterForSession(
+                                    targetInitialId,
+                                    realAssistant.id,
+                                    realAssistant.content
+                                );
+                            }
                             return;
                         }
-                    } catch {
-                        // Continua a sondar até esgotar as tentativas assíncronas
+                    } catch (probeErr: any) {
+                        const probeStatus = probeErr?.response?.status;
+                        if (probeStatus && probeStatus >= 500 && probeStatus !== 502 && probeStatus !== 503 && probeStatus !== 504) {
+                            serverErrorStrikes += 1;
+                            if (serverErrorStrikes >= 5) break;
+                        }
                     }
                 }
             }
 
-            // Só exibe fallback se o erro persistir após o tempo mínimo assíncrono de espera pelo backend
-            const remainingGraceMs = Math.max(450, 2500 - (Date.now() - sendStartedAt));
-            await new Promise((r) => window.setTimeout(r, remainingGraceMs));
             if (!isMountedRef.current) return;
 
             inFlightCreationIdsRef.current.delete(targetInitialId);
@@ -1934,10 +2070,20 @@ export const TorexAi: React.FC = () => {
                 localUnsyncedIdsRef.current.add(targetInitialId);
             }
 
+            const serverMsg = String(err?.response?.data?.message || '').trim();
+            const isConfirmedTimeout = Date.now() - sendStartedAt >= POLL_GIVE_UP_MS;
+            const errorContent = isConfirmedTimeout
+                ? isEn
+                    ? `The Torex AI response timed out after ${Math.round(POLL_GIVE_UP_MS / 1000)}s. Please try again.`
+                    : `A resposta da Torex AI atingiu o tempo limite após ${Math.round(POLL_GIVE_UP_MS / 1000)}s. Tente novamente.`
+                : serverMsg || supportFallback;
+
             const fallbackAssistantMsg: ClientAiMessage = {
-                id: `support-${Date.now()}`,
+                id: `err-ai-${Date.now()}`,
                 role: 'assistant',
-                content: supportFallback,
+                intent: 'support_fallback',
+                provider: 'system_error',
+                content: errorContent,
                 createdAt: new Date().toISOString(),
             };
 
@@ -2045,9 +2191,13 @@ export const TorexAi: React.FC = () => {
         ? {
               stages: activePendingJob.stages,
               stageIndex: activePendingJob.stageIndex,
+              startedAt: activePendingJob.startedAt,
               questionText: activePendingJob.questionText,
           }
         : draftStageInfo;
+    const spinnerElapsedMs = visibleSpinnerInfo
+        ? Math.max(0, processingNowTs - visibleSpinnerInfo.startedAt)
+        : 0;
 
     const activeTranscribingQuestion = useMemo(() => {
         if (visibleSpinnerInfo?.questionText) {
@@ -2882,11 +3032,20 @@ export const TorexAi: React.FC = () => {
                                         const assistantBadge =
                                             resolveAssistantBadge(msg, isEn);
 
+                                        const isErrorOrFallback =
+                                            msg.intent === 'support_fallback' ||
+                                            msg.provider === 'support_fallback' ||
+                                            msg.provider === 'system_error' ||
+                                            msg.provider === 'system_timeout_guard' ||
+                                            isClientOnlyFallbackId(msg.id);
+
+                                        const previousUserPrompt = isErrorOrFallback
+                                            ? findPreviousUserPrompt(activeMessages, idx)
+                                            : null;
+
                                         const canRateMessage =
                                             !isCurrentlyTyping &&
-                                            msg.intent !== 'support_fallback' &&
-                                            msg.provider !==
-                                                'support_fallback' &&
+                                            !isErrorOrFallback &&
                                             isPersistedMessageUuid(msg.id);
                                         const currentFeedback =
                                             msg.metadata?.userFeedback || null;
@@ -3105,6 +3264,18 @@ export const TorexAi: React.FC = () => {
                                                                     </>
                                                                 )}
                                                             </button>
+
+                                                            {isErrorOrFallback && previousUserPrompt && (
+                                                                <button
+                                                                    type="button"
+                                                                    disabled={!isOnline || isCurrentSessionBusy}
+                                                                    onClick={() => void handleSendPrompt(previousUserPrompt)}
+                                                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-accent-fg bg-accent/10 hover:bg-accent/20 border border-accent/30 transition-colors cursor-pointer disabled:opacity-50"
+                                                                >
+                                                                    <RotateCcw className="w-3 h-3" />
+                                                                    <span>{isEn ? 'Retry' : 'Tentar novamente'}</span>
+                                                                </button>
+                                                            )}
 
                                                             {canRateMessage && (
                                                                 <>
@@ -3430,6 +3601,9 @@ export const TorexAi: React.FC = () => {
                                                     </span>
                                                 </div>
                                                 <span className="text-[10px] font-mono tabular-nums text-fg-subtle shrink-0">
+                                                    {spinnerElapsedMs >= 5000
+                                                        ? `${formatElapsedDuration(spinnerElapsedMs)} · `
+                                                        : ''}
                                                     {Math.min(
                                                         visibleSpinnerInfo.stageIndex + 1,
                                                         visibleSpinnerInfo.stages.length

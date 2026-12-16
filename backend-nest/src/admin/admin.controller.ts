@@ -4,6 +4,7 @@ import {
     Get,
     Body,
     UnauthorizedException,
+    ForbiddenException,
     Logger,
     UseGuards,
     Patch,
@@ -57,7 +58,15 @@ import {
     AdminVerifyOtpDto,
     ToggleTrialCampaignDto,
     AdjustUserSubscriptionDto,
+    CreateAdminAccountDto,
+    UpdateAdminAccountDto,
 } from './dto/admin.dto';
+import {
+    AdminAccountsService,
+    readConfiguredEnvAdminAccounts,
+    ResolvedAdminIdentity,
+} from './admin-accounts.service';
+import type { AdminRoleType } from './entities/admin-account.entity';
 
 @Controller('admin')
 export class AdminController {
@@ -88,30 +97,71 @@ export class AdminController {
         @Optional() private turnstileService?: TurnstileService,
         @Optional() private emailService?: EmailService,
         @Optional() private adminFinanceService?: AdminFinanceService,
+        @Optional() private adminAccountsService?: AdminAccountsService,
     ) {}
 
-    private readNormalizedAdminEnv(): { adminEmail: string; adminPass: string } {
-        const rawEmail = this.configService.get<string>('ADMIN_EMAIL') ?? process.env.ADMIN_EMAIL ?? '';
-        const rawPass =
-            this.configService.get<string>('ADMIN_PASS') ??
-            this.configService.get<string>('ADMIN_PASSWORD') ??
-            process.env.ADMIN_PASS ??
-            process.env.ADMIN_PASSWORD ??
-            '';
-        const stripQuotes = (v: string) => {
-            const clean = v.replace(/\r/g, '').trim();
-            if (
-                (clean.startsWith('"') && clean.endsWith('"') && clean.length >= 2) ||
-                (clean.startsWith("'") && clean.endsWith("'") && clean.length >= 2)
-            ) {
-                return clean.slice(1, -1);
+    private async resolveLoginIdentity(
+        submittedEmail: string,
+        submittedPassword: string,
+    ): Promise<ResolvedAdminIdentity | null> {
+        const envAccounts = readConfiguredEnvAdminAccounts(this.configService).all;
+        for (const acc of envAccounts) {
+            if (!acc.password) continue;
+            const emailMatch = timingSafeEqualStr(submittedEmail, acc.email);
+            const passMatch =
+                timingSafeEqualStr(submittedPassword, acc.password) ||
+                (submittedPassword !== submittedPassword.trim() &&
+                    timingSafeEqualStr(submittedPassword.trim(), acc.password));
+            if (emailMatch && passMatch) {
+                return {
+                    id: null,
+                    email: acc.email,
+                    name: acc.name,
+                    adminType: acc.adminType,
+                    source: 'env',
+                };
             }
-            return clean;
-        };
-        return {
-            adminEmail: stripQuotes(String(rawEmail)).toLowerCase(),
-            adminPass: stripQuotes(String(rawPass)),
-        };
+        }
+
+        if (this.adminAccountsService) {
+            return this.adminAccountsService.verifyDbCredentials(
+                submittedEmail,
+                submittedPassword,
+            );
+        }
+
+        return null;
+    }
+
+    private async resolveAdminIdentityByEmail(
+        submittedEmail: string,
+    ): Promise<ResolvedAdminIdentity | null> {
+        const envAccounts = readConfiguredEnvAdminAccounts(this.configService).all;
+        for (const acc of envAccounts) {
+            if (acc.password && timingSafeEqualStr(submittedEmail, acc.email)) {
+                return {
+                    id: null,
+                    email: acc.email,
+                    name: acc.name,
+                    adminType: acc.adminType,
+                    source: 'env',
+                };
+            }
+        }
+
+        if (this.adminAccountsService) {
+            return this.adminAccountsService.findActiveDbAccountByEmail(submittedEmail);
+        }
+
+        return null;
+    }
+
+    private assertSuperAdmin(req: any): void {
+        if ((req?.admin?.adminType || 'SUPER_ADMIN') !== 'SUPER_ADMIN') {
+            throw new ForbiddenException(
+                'Apenas Super Admin pode executar esta operação.',
+            );
+        }
     }
 
     // --- Auth ---
@@ -126,13 +176,12 @@ export class AdminController {
                 'admin_login',
             );
         }
-        const { adminEmail, adminPass } = this.readNormalizedAdminEnv();
 
-        if (!adminEmail || !adminPass) {
-            this.logger.error(
-                `ADMIN_EMAIL or ADMIN_PASS is not configured (emailSet=${Boolean(adminEmail)}, passSet=${Boolean(adminPass)}).`,
+        const envAccounts = readConfiguredEnvAdminAccounts(this.configService);
+        if (!envAccounts.superAdmin?.email || !envAccounts.superAdmin?.password) {
+            this.logger.warn(
+                `ADMIN_EMAIL or ADMIN_PASS is not configured (emailSet=${Boolean(envAccounts.superAdmin?.email)}, passSet=${Boolean(envAccounts.superAdmin?.password)}).`,
             );
-            throw new UnauthorizedException('Autenticação administrativa indisponível');
         }
 
         const submittedEmail = String(body.email || '').trim().toLowerCase();
@@ -146,37 +195,46 @@ export class AdminController {
             throw new UnauthorizedException('Muitas tentativas falhadas. Tente novamente dentro de 10 minutos.');
         }
 
-        const emailMatch = timingSafeEqualStr(submittedEmail, adminEmail);
-        const passMatch =
-            timingSafeEqualStr(submittedPass, adminPass) ||
-            (submittedPass !== submittedPass.trim() &&
-                timingSafeEqualStr(submittedPass.trim(), adminPass));
-
-        if (!emailMatch || !passMatch) {
+        const matchedIdentity = await this.resolveLoginIdentity(submittedEmail, submittedPass);
+        if (!matchedIdentity) {
             const { count } = await this.redisSecurity.incrementWithWindow(attemptKey, 10 * 60 * 1000);
             this.logger.warn(
-                `[AdminAuth] Credenciais inválidas (emailMatch=${emailMatch}, passMatch=${passMatch}, submittedPassLen=${submittedPass.length}, envPassLen=${adminPass.length}, fails=${count}/5, ip=${clientIp})`,
+                `[AdminAuth] Credenciais inválidas (submittedEmail=${submittedEmail}, fails=${count}/5, ip=${clientIp})`,
             );
             throw new UnauthorizedException('Credenciais de administrador inválidas');
+        }
+
+        if (body.adminType && body.adminType !== matchedIdentity.adminType) {
+            throw new ForbiddenException(
+                matchedIdentity.adminType === 'AUDITOR'
+                    ? 'Esta conta pertence ao perfil Auditor (Somente Leitura). Selecione "Auditor" no login.'
+                    : 'Esta conta pertence ao perfil Super Admin. Selecione "Super Admin" no login.',
+            );
         }
 
         await this.redisSecurity.deleteKey(attemptKey);
 
         const otp = randomInt(100000, 1000000).toString();
-        await this.redisSecurity.setValue(`admin_otp:${adminEmail}`, otp, 300000); // 5 mins
-        await this.redisSecurity.deleteKey(`admin_otp_fail:${adminEmail}`);
+        await this.redisSecurity.setValue(`admin_otp:${matchedIdentity.email}`, otp, 300000); // 5 mins
+        await this.redisSecurity.setValue(
+            `admin_otp_role:${matchedIdentity.email}`,
+            matchedIdentity.adminType,
+            300000,
+        );
+        await this.redisSecurity.deleteKey(`admin_otp_fail:${matchedIdentity.email}`);
 
         const otpPayload = {
             otp,
             expiresInMinutes: 5,
             purpose: 'ADMIN_LOGIN' as const,
+            adminType: matchedIdentity.adminType,
         };
         const enqueued = await this.emailProducer
-            .enqueue(adminEmail, 'OTP_CODE', otpPayload)
+            .enqueue(matchedIdentity.email, 'OTP_CODE', otpPayload)
             .catch(() => false);
         if (!enqueued && this.emailService) {
             const sentDirect = await this.emailService
-                .sendTemplatedEmail(adminEmail, 'OTP_CODE', otpPayload, { throwOnError: false })
+                .sendTemplatedEmail(matchedIdentity.email, 'OTP_CODE', otpPayload, { throwOnError: false })
                 .catch(() => false);
             if (!sentDirect) {
                 this.logger.error('[AdminAuth] Falha ao enviar OTP administrativo (fila e SMTP direto falharam).');
@@ -186,6 +244,7 @@ export class AdminController {
         return {
             success: true,
             otpRequired: true,
+            adminType: matchedIdentity.adminType,
             message: 'Código de verificação enviado ao e-mail cadastrado.',
         };
     }
@@ -197,27 +256,37 @@ export class AdminController {
         @Req() req: any,
         @Res({ passthrough: true }) res: FastifyReply,
     ) {
-        const { adminEmail } = this.readNormalizedAdminEnv();
         const submittedEmail = String(body.email || '').trim().toLowerCase();
+        const identity = await this.resolveAdminIdentityByEmail(submittedEmail);
 
-        if (!adminEmail || !timingSafeEqualStr(submittedEmail, adminEmail)) {
+        if (!identity) {
             this.logger.warn(`[AdminAuth] Verify OTP rejeitado: emailMatch=false`);
             throw new UnauthorizedException('E-mail inválido');
         }
 
-        const otpFailKey = `admin_otp_fail:${adminEmail}`;
+        const expectedRole =
+            ((await this.redisSecurity.getValue(`admin_otp_role:${identity.email}`)) as AdminRoleType | null) ||
+            identity.adminType;
+
+        if (body.adminType && body.adminType !== expectedRole) {
+            throw new ForbiddenException('Perfil administrativo não corresponde à conta autenticada.');
+        }
+
+        const otpFailKey = `admin_otp_fail:${identity.email}`;
         const currentFails = Number((await this.redisSecurity.getValue(otpFailKey)) || '0');
         if (currentFails >= 5) {
-            await this.redisSecurity.deleteKey(`admin_otp:${adminEmail}`);
+            await this.redisSecurity.deleteKey(`admin_otp:${identity.email}`);
+            await this.redisSecurity.deleteKey(`admin_otp_role:${identity.email}`);
             throw new UnauthorizedException('Código invalidado por excesso de tentativas. Faça login novamente.');
         }
 
-        const storedOtp = await this.redisSecurity.getValue(`admin_otp:${adminEmail}`);
+        const storedOtp = await this.redisSecurity.getValue(`admin_otp:${identity.email}`);
         const submittedOtp = String(body.otp || '').trim();
         if (!storedOtp || !timingSafeEqualStr(storedOtp, submittedOtp)) {
             const { count } = await this.redisSecurity.incrementWithWindow(otpFailKey, 300000);
             if (count >= 5) {
-                await this.redisSecurity.deleteKey(`admin_otp:${adminEmail}`);
+                await this.redisSecurity.deleteKey(`admin_otp:${identity.email}`);
+                await this.redisSecurity.deleteKey(`admin_otp_role:${identity.email}`);
             }
             this.logger.warn(
                 `[AdminAuth] Verify OTP falhou (storedPresent=${Boolean(storedOtp)}, fails=${count}/5)`,
@@ -226,33 +295,156 @@ export class AdminController {
         }
 
         // Consume OTP atomically (single-use)
-        const consumed = await this.redisSecurity.consumeOnce(`admin_otp:${adminEmail}`);
+        const consumed = await this.redisSecurity.consumeOnce(`admin_otp:${identity.email}`);
         if (!consumed) {
             throw new UnauthorizedException('Código já utilizado ou expirado');
         }
         await this.redisSecurity.deleteKey(otpFailKey);
+        await this.redisSecurity.deleteKey(`admin_otp_role:${identity.email}`);
+
+        if (identity.id) {
+            void this.adminAccountsService?.markLastLogin(identity.id);
+        }
 
         const secret = getAdminJwtSecret(this.configService);
         const jti = randomUUID();
         const token = this.jwtService.sign(
-            { email: adminEmail, role: 'admin', isAdmin: true, otpVerified: true, jti },
+            {
+                email: identity.email,
+                name: identity.name,
+                role: 'admin',
+                isAdmin: true,
+                adminType: identity.adminType,
+                otpVerified: true,
+                jti,
+            },
             { secret, expiresIn: '12h' },
         );
 
         setAdminSessionCookie(res, req, token);
         void this.adminAuditService?.record({
-            adminEmail,
+            adminEmail: identity.email,
             action: 'ADMIN_LOGIN_SUCCESS',
             targetType: 'session',
             targetId: jti,
             ip: extractTrustedClientIp(req),
+            details: {
+                adminType: identity.adminType,
+                source: identity.source,
+            },
         });
 
         return {
             success: true,
             token,
-            user: { email: adminEmail, role: 'admin' },
+            user: {
+                email: identity.email,
+                name: identity.name,
+                role: 'admin',
+                adminType: identity.adminType,
+            },
         };
+    }
+
+    @UseGuards(AdminAuthGuard)
+    @Get('auth/me')
+    async getAdminMe(@Req() req: any) {
+        const adminType: AdminRoleType =
+            req?.admin?.adminType === 'AUDITOR' ? 'AUDITOR' : 'SUPER_ADMIN';
+        return {
+            email: req?.admin?.email || null,
+            name: req?.admin?.name || null,
+            role: 'admin',
+            adminType,
+            permissions: {
+                canRead: true,
+                canWrite: adminType === 'SUPER_ADMIN',
+                canManageAdmins: adminType === 'SUPER_ADMIN',
+            },
+        };
+    }
+
+    @UseGuards(AdminAuthGuard)
+    @Get('accounts')
+    async listAdminAccounts() {
+        if (!this.adminAccountsService) {
+            return { accounts: [] };
+        }
+        return {
+            accounts: await this.adminAccountsService.listAllAccounts(),
+        };
+    }
+
+    @UseGuards(AdminAuthGuard)
+    @Post('accounts')
+    async createAdminAccount(@Body() body: CreateAdminAccountDto, @Req() req: any) {
+        this.assertSuperAdmin(req);
+        if (!this.adminAccountsService) {
+            throw new BadRequestException('Serviço de contas administrativas indisponível.');
+        }
+        const created = await this.adminAccountsService.createAccount({
+            ...body,
+            createdBy: req?.admin?.email,
+        });
+        void this.adminAuditService?.record({
+            adminEmail: req?.admin?.email,
+            action: 'ADMIN_ACCOUNT_CREATED',
+            targetType: 'admin_account',
+            targetId: created.id,
+            ip: extractTrustedClientIp(req),
+            details: {
+                email: created.email,
+                adminType: created.adminType,
+            },
+        });
+        return created;
+    }
+
+    @UseGuards(AdminAuthGuard)
+    @Patch('accounts/:id')
+    async updateAdminAccount(
+        @Param('id') id: string,
+        @Body() body: UpdateAdminAccountDto,
+        @Req() req: any,
+    ) {
+        this.assertSuperAdmin(req);
+        if (!this.adminAccountsService) {
+            throw new BadRequestException('Serviço de contas administrativas indisponível.');
+        }
+        const updated = await this.adminAccountsService.updateAccount(id, body);
+        void this.adminAuditService?.record({
+            adminEmail: req?.admin?.email,
+            action: 'ADMIN_ACCOUNT_UPDATED',
+            targetType: 'admin_account',
+            targetId: updated.id,
+            ip: extractTrustedClientIp(req),
+            details: {
+                email: updated.email,
+                adminType: updated.adminType,
+                isActive: updated.isActive,
+                passwordChanged: Boolean(body.password),
+            },
+        });
+        return updated;
+    }
+
+    @UseGuards(AdminAuthGuard)
+    @Delete('accounts/:id')
+    async deleteAdminAccount(@Param('id') id: string, @Req() req: any) {
+        this.assertSuperAdmin(req);
+        if (!this.adminAccountsService) {
+            throw new BadRequestException('Serviço de contas administrativas indisponível.');
+        }
+        const res = await this.adminAccountsService.deleteAccount(id);
+        void this.adminAuditService?.record({
+            adminEmail: req?.admin?.email,
+            action: 'ADMIN_ACCOUNT_DELETED',
+            targetType: 'admin_account',
+            targetId: res.id,
+            ip: extractTrustedClientIp(req),
+            details: { email: res.email },
+        });
+        return res;
     }
 
     @UseGuards(AdminAuthGuard)

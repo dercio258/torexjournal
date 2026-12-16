@@ -308,8 +308,8 @@ export const EarningsCalendar = () => {
 
             {/* Calendar Grid */}
             <AdminSectionCard
-                title="Calendário Diário de Ganhos, Renovações & Saídas (USD)"
-                subtitle="Clique em qualquer dia para inspecionar os recebimentos, vencimentos e pagamentos da equipe."
+                title="Calendário Diário (USD)"
+                subtitle="Clique num dia para detalhes"
                 actions={
                     <div className="flex flex-wrap items-center gap-3 text-[11px]">
                         <span className="flex items-center gap-1.5 text-emerald-400">

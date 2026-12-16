@@ -18,6 +18,7 @@ import { AnalyticsModule } from '../analytics/analytics.module';
 import { AuditLogEntity } from './audit-log.entity';
 import { AuditLogService } from './audit-log.service';
 import { SessionEntity } from './session.entity';
+import { UserDeviceEntity } from './user-device.entity';
 import { getJwtSecret } from '../common/security/security.config';
 
 @Module({
@@ -25,7 +26,7 @@ import { getJwtSecret } from '../common/security/security.config';
         UsersModule,
         AccountModule,
         PassportModule,
-        TypeOrmModule.forFeature([AccountEntity, AuditLogEntity, SessionEntity]),
+        TypeOrmModule.forFeature([AccountEntity, AuditLogEntity, SessionEntity, UserDeviceEntity]),
         JwtModule.registerAsync({
             imports: [ConfigModule],
             useFactory: async (configService: ConfigService) => ({

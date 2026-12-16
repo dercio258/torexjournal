@@ -36,6 +36,21 @@ export class SubscriptionController {
     }
 
     @UseGuards(JwtAuthGuard)
+    @Throttle({ default: { limit: 60, ttl: 60000 } })
+    @Get('pricing-preview')
+    async getPricingPreview(
+        @Request() req,
+        @Query('tier') tier: string,
+        @Query('cycle') cycle?: string,
+    ) {
+        return this.subscriptionService.getUpgradePricingPreview(
+            req.user.id,
+            tier,
+            ((cycle || 'MONTHLY').toUpperCase() as any),
+        );
+    }
+
+    @UseGuards(JwtAuthGuard)
     @Throttle({ default: { limit: 10, ttl: 60000 } })
     @Post('subscribe/mobile')
     async subscribeMobile(@Request() req, @Body() body: SubscribeMobileDto) {
@@ -280,6 +295,7 @@ export class SubscriptionController {
             cycle: outcome.cycle,
             nextPollAfterMs: outcome.nextPollAfterMs,
             failureReason: outcome.failureReason,
+            failureCode: outcome.failureCode || null,
             serverCheckedAt: outcome.serverCheckedAt,
         };
     }

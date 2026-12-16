@@ -251,9 +251,9 @@ export const AdminPlans = () => {
     return (
         <div className="space-y-6 animate-in fade-in duration-300">
             <AdminPageHeader
-                badge="Clientes & Receita"
-                title="Planos, Preços & Câmbio USD"
-                subtitle="Configure cotações por moeda (MZN, BRL, ZAR, EUR), matriz de preços em USD, limites de IA e trials."
+                badge="Financeiro"
+                title="Planos & Câmbio"
+                subtitle="Preços USD, moedas locais e trials."
                 icon={<CreditCard className="h-5 w-5" />}
                 actions={
                     <Button

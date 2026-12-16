@@ -1,0 +1,301 @@
+import { ConfigService } from '@nestjs/config';
+import {
+    buildListUnsubscribeHeaders,
+    getEmailChannelClass,
+    isPermanentHardBounceError,
+    isUserSuppressedForChannel,
+    signUnsubscribeToken,
+    verifyUnsubscribeToken,
+} from './email-deliverability.util';
+import { EmailService } from './email.service';
+import { EmailUnsubscribeService } from './email-unsubscribe.service';
+
+describe('Email Deliverability (RFC 8058, Suppression, Hard Bounce & Auto-Locale)', () => {
+    const createConfigService = (overrides: Record<string, string> = {}) =>
+        ({
+            get: (key: string) => {
+                const defaults: Record<string, string> = {
+                    JWT_SECRET: 'unit-test-jwt-secret-key-at-least-32-chars',
+                    EMAIL_UNSUBSCRIBE_SECRET: 'unit-test-unsub-secret-key-32-chars',
+                    BASE_URL: 'https://api.torexjournal.com',
+                    FRONTEND_URL: 'https://torexjournal.com',
+                    MAIL_USER: 'noreply@torexjournal.com',
+                    MAIL_PASS: 'smtp-secret-pass',
+                    MAIL_FROM: '"Torex Journal" <noreply@torexjournal.com>',
+                    MAIL_MARKETING_FROM: '"Torex Journal" <news@news.torexjournal.com>',
+                    MAIL_UNSUBSCRIBE_EMAIL: 'unsubscribe@torexjournal.com',
+                    ...overrides,
+                };
+                return defaults[key];
+            },
+        }) as unknown as ConfigService;
+
+    it('signs and verifies unsubscribe tokens while rejecting tampered or expired tokens', () => {
+        const secret = 'unit-test-unsub-secret-key-32-chars';
+        const token = signUnsubscribeToken(
+            {
+                email: 'Trader@Example.com',
+                userId: 'user-123',
+                category: 'marketing',
+                locale: 'en',
+            },
+            secret,
+        );
+
+        const verified = verifyUnsubscribeToken(token, secret);
+        expect(verified).toMatchObject({
+            valid: true,
+            email: 'trader@example.com',
+            userId: 'user-123',
+            category: 'marketing',
+            locale: 'en',
+        });
+
+        const tampered = `${token.slice(0, -4)}xxxx`;
+        expect(verifyUnsubscribeToken(tampered, secret)).toBeNull();
+
+        const expiredToken = signUnsubscribeToken(
+            {
+                email: 'trader@example.com',
+                category: 'digests',
+                locale: 'pt',
+            },
+            secret,
+            -1000,
+        );
+        expect(verifyUnsubscribeToken(expiredToken, secret)).toBeNull();
+    });
+
+    it('classifies template channels and builds RFC 8058 headers properly', () => {
+        expect(getEmailChannelClass('OTP_CODE')).toBe('transactional');
+        expect(getEmailChannelClass('PAYMENT_SUCCESS')).toBe('transactional');
+        expect(getEmailChannelClass('WEEKLY_SUMMARY')).toBe('digest');
+        expect(getEmailChannelClass('LIFECYCLE_REENGAGEMENT')).toBe('marketing');
+
+        expect(isUserSuppressedForChannel({ marketingEmails: false }, 'marketing')).toBe(true);
+        expect(isUserSuppressedForChannel({ marketingEmails: false }, 'transactional')).toBe(false);
+        expect(isUserSuppressedForChannel({ digestEmails: false }, 'digest')).toBe(true);
+
+        const headers = buildListUnsubscribeHeaders(
+            'https://api.torexjournal.com/api/email/unsubscribe?token=abc',
+            'unsubscribe@torexjournal.com',
+        );
+        expect(headers['List-Unsubscribe']).toBe(
+            '<mailto:unsubscribe@torexjournal.com>, <https://api.torexjournal.com/api/email/unsubscribe?token=abc>',
+        );
+        expect(headers['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click');
+    });
+
+    it('EmailUnsubscribeService updates preferences via 1-click and allows granular re-opt-in', async () => {
+        const storedUsers = new Map<string, any>([
+            [
+                'u-1',
+                {
+                    id: 'u-1',
+                    email: 'alice@example.com',
+                    preferredLocale: 'en',
+                    notificationPreferences: {},
+                },
+            ],
+        ]);
+        const userRepo: any = {
+            findOne: jest.fn(async ({ where }: any) => storedUsers.get(where.id) || null),
+            createQueryBuilder: jest.fn(() => ({
+                where: jest.fn().mockReturnThis(),
+                getOne: jest.fn(async () => storedUsers.get('u-1') || null),
+            })),
+            save: jest.fn(async (u: any) => {
+                storedUsers.set(u.id, u);
+                return u;
+            }),
+        };
+        const redisMap = new Map<string, string>();
+        const redisSecurity: any = {
+            getValue: jest.fn(async (k: string) => redisMap.get(k) ?? null),
+            setValue: jest.fn(async (k: string, v: string) => {
+                redisMap.set(k, v);
+            }),
+            deleteKey: jest.fn(async (k: string) => {
+                redisMap.delete(k);
+            }),
+        };
+
+        const unsubService = new EmailUnsubscribeService(
+            createConfigService(),
+            userRepo,
+            redisSecurity,
+        );
+        const token = unsubService.createTokenForRecipient({
+            email: 'alice@example.com',
+            userId: 'u-1',
+            category: 'marketing',
+            locale: 'en',
+        });
+
+        const unsubResult = await unsubService.processOneClickUnsubscribe(token);
+        expect(unsubResult.ok).toBe(true);
+        expect(unsubResult.preferences.marketingEmails).toBe(false);
+        expect(storedUsers.get('u-1').notificationPreferences.marketingEmails).toBe(false);
+        expect(await unsubService.isEmailOptedOutInRedis('alice@example.com', 'marketing')).toBe(
+            true,
+        );
+
+        const reEnable = await unsubService.updatePreferencesByToken(token, {
+            marketingEmails: true,
+        });
+        expect(reEnable.preferences.marketingEmails).toBe(true);
+        expect(await unsubService.isEmailOptedOutInRedis('alice@example.com', 'marketing')).toBe(
+            false,
+        );
+    });
+
+    it('EmailService resolves user preferredLocale, attaches RFC 8058 headers for digests, and suppresses opted-out marketing', async () => {
+        const storedUser = {
+            id: 'u-en',
+            email: 'john@example.com',
+            preferredLocale: 'en',
+            notificationPreferences: { marketingEmails: false },
+        };
+        const userRepo: any = {
+            findOne: jest.fn(async () => storedUser),
+            createQueryBuilder: jest.fn(() => ({
+                select: jest.fn().mockReturnThis(),
+                where: jest.fn().mockReturnThis(),
+                getOne: jest.fn(async () => storedUser),
+            })),
+            save: jest.fn(async (u: any) => u),
+        };
+        const redisMap = new Map<string, string>();
+        const redisSecurity: any = {
+            getValue: jest.fn(async (k: string) => redisMap.get(k) ?? null),
+            setValue: jest.fn(async (k: string, v: string) => {
+                redisMap.set(k, v);
+            }),
+            deleteKey: jest.fn(async (k: string) => {
+                redisMap.delete(k);
+            }),
+        };
+
+        const cfg = createConfigService();
+        const unsubService = new EmailUnsubscribeService(cfg, userRepo, redisSecurity);
+        const emailService = new EmailService(
+            cfg,
+            undefined,
+            undefined,
+            userRepo,
+            unsubService,
+        );
+
+        const sendMailMock = jest.fn(async (_mail: any) => ({ messageId: 'msg-1' }));
+        (emailService as any).transporter = {
+            sendMail: sendMailMock,
+            close: jest.fn(),
+        };
+
+        // 1. Opted-out marketing email is suppressed before SMTP
+        const marketingResult = await emailService.sendTemplatedEmail(
+            'john@example.com',
+            'LIFECYCLE_REENGAGEMENT',
+            {
+                headline: 'Come back',
+                message: 'Test message',
+            },
+        );
+        expect(marketingResult).toBe(true);
+        expect(sendMailMock).not.toHaveBeenCalled();
+
+        // 2. Digest email is still allowed, rendered in EN automatically, and carries RFC 8058 headers + marketing From
+        await emailService.sendTemplatedEmail('john@example.com', 'WEEKLY_SUMMARY', {
+            totalPnL: 520,
+            currency: 'USD',
+            winRate: 65,
+            totalTrades: 12,
+            period: { start: '2026-11-02', end: '2026-11-08' },
+        });
+        expect(sendMailMock).toHaveBeenCalledTimes(1);
+        const sentDigest = sendMailMock.mock.calls[0][0];
+        expect(sentDigest.from).toContain('news@news.torexjournal.com');
+        expect(sentDigest.subject).toContain('Your weekly summary');
+        expect(sentDigest.html).toContain('<html lang="en">');
+        expect(sentDigest.html).toContain('/en/unsubscribe?token=');
+        expect(sentDigest.headers['List-Unsubscribe-Post']).toBe('List-Unsubscribe=One-Click');
+        expect(sentDigest.headers['List-Unsubscribe']).toContain(
+            'https://api.torexjournal.com/api/email/unsubscribe?token=',
+        );
+
+        // 3. Transactional email bypasses opt-out and omits List-Unsubscribe headers
+        sendMailMock.mockClear();
+        await emailService.sendTemplatedEmail('john@example.com', 'OTP_CODE', {
+            otp: '991122',
+            expiresInMinutes: 5,
+            purpose: 'TWO_FACTOR',
+        });
+        expect(sendMailMock).toHaveBeenCalledTimes(1);
+        const sentOtp = sendMailMock.mock.calls[0][0];
+        expect(sentOtp.subject).toContain('Your verification code: 991122');
+        expect(sentOtp.headers).toBeUndefined();
+    });
+
+    it('detects permanent SMTP 550 5.1.1 hard bounces and suppresses future non-essential emails', async () => {
+        const bounceErr = {
+            responseCode: 550,
+            response: '550 5.1.1 <dead@example.com>: Recipient address rejected: User unknown',
+        };
+        expect(isPermanentHardBounceError(bounceErr)).toBe(true);
+        expect(isPermanentHardBounceError({ code: 'ETIMEDOUT', message: 'timeout' })).toBe(false);
+
+        const storedUser: any = {
+            id: 'u-bounce',
+            email: 'dead@example.com',
+            preferredLocale: 'pt',
+            notificationPreferences: {},
+        };
+        const userRepo: any = {
+            findOne: jest.fn(async () => storedUser),
+            createQueryBuilder: jest.fn(() => ({
+                select: jest.fn().mockReturnThis(),
+                where: jest.fn().mockReturnThis(),
+                getOne: jest.fn(async () => storedUser),
+            })),
+            save: jest.fn(async (u: any) => u),
+        };
+        const redisMap = new Map<string, string>();
+        const redisSecurity: any = {
+            getValue: jest.fn(async (k: string) => redisMap.get(k) ?? null),
+            setValue: jest.fn(async (k: string, v: string) => {
+                redisMap.set(k, v);
+            }),
+            deleteKey: jest.fn(async (k: string) => {
+                redisMap.delete(k);
+            }),
+        };
+
+        const cfg = createConfigService();
+        const unsubService = new EmailUnsubscribeService(cfg, userRepo, redisSecurity);
+        const emailService = new EmailService(
+            cfg,
+            undefined,
+            undefined,
+            userRepo,
+            unsubService,
+        );
+        (emailService as any).transporter = {
+            sendMail: jest.fn(async () => {
+                throw bounceErr;
+            }),
+            close: jest.fn(),
+        };
+
+        const ok = await emailService.sendEmail(
+            'dead@example.com',
+            'Subject',
+            'Body',
+            '<p>Body</p>',
+            { throwOnError: false, userId: 'u-bounce' },
+        );
+        expect(ok).toBe(false);
+        expect(storedUser.notificationPreferences.emailHardBounced).toBe(true);
+        expect(storedUser.notificationPreferences.marketingEmails).toBe(false);
+        expect(await unsubService.isHardBounced('dead@example.com')).toBe(true);
+    });
+});

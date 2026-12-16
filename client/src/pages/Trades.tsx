@@ -9,7 +9,7 @@ import { useAccount } from '../context/AccountContext';
 import { useLocale } from '../context/LocaleContext';
 import { exportTradingDocument, DocumentFormat } from '../utils/documentExporter';
 import { formatTradeDateTime, formatTradeTime, getUserTimeZone, getUserUtcOffsetLabel } from '../utils/timezone';
-import { TableRowsSkeleton } from '../components/ui/Skeleton';
+import { Skeleton, TableRowsSkeleton } from '../components/ui/Skeleton';
 import {
     BehaviorMlBadge,
     extractTradeBehaviorFlags,
@@ -294,15 +294,24 @@ export const Trades = () => {
             {/* Top Summary & Actions Bar */}
             <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2.5 text-xs">
-                    <span className="text-fg-muted font-medium">
-                        <strong className="text-fg font-semibold tabular-nums">{totalFilteredCount}</strong> {isEn ? 'executions' : 'operações'}
+                    <span className="text-fg-muted font-medium inline-flex items-center gap-1.5">
+                        {!data && isLoading ? (
+                            <Skeleton className="h-3.5 w-10 rounded inline-block" />
+                        ) : (
+                            <strong className="text-fg font-semibold tabular-nums">{totalFilteredCount}</strong>
+                        )}{' '}
+                        {isEn ? 'executions' : 'operações'}
                     </span>
                     <span className="text-fg-subtle">·</span>
-                    <span className="text-fg-muted">
+                    <span className="text-fg-muted inline-flex items-center gap-1.5">
                         {isEn ? 'Filtered Net P&L:' : 'Resultado filtrado:'}{' '}
-                        <strong className={`font-mono font-semibold tabular-nums ${summaryNet >= 0 ? 'text-accent-fg' : 'text-danger-fg'}`}>
-                            {summaryNet >= 0 ? '+' : ''}${summaryNet.toFixed(2)}
-                        </strong>
+                        {!data && isLoading ? (
+                            <Skeleton className="h-3.5 w-16 rounded inline-block" />
+                        ) : (
+                            <strong className={`font-mono font-semibold tabular-nums ${summaryNet >= 0 ? 'text-accent-fg' : 'text-danger-fg'}`}>
+                                {summaryNet >= 0 ? '+' : ''}${summaryNet.toFixed(2)}
+                            </strong>
+                        )}
                     </span>
                 </div>
 

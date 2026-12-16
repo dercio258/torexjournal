@@ -4,6 +4,12 @@
  */
 
 export type EmailAccentTone = 'slate' | 'emerald' | 'amber' | 'crimson' | 'blue';
+export type EmailLocale = 'pt' | 'en';
+
+export interface EmailRenderOptions {
+    locale?: EmailLocale;
+    unsubscribeUrl?: string;
+}
 
 export interface EmailTemplateData {
     title: string;
@@ -14,6 +20,8 @@ export interface EmailTemplateData {
     userName?: string;
     footerText?: string;
     subject?: string;
+    locale?: EmailLocale;
+    unsubscribeUrl?: string;
     metadata?: Array<{ label: string; value: string; mono?: boolean }>;
 }
 
@@ -91,6 +99,24 @@ export interface EmailTemplatePayloadMap {
         amount?: string | number;
         currency?: string;
         reference?: string;
+        subject?: string;
+    };
+    ADMIN_PAYMENT_RECEIVED: {
+        customerName: string;
+        customerEmail: string;
+        plan: string;
+        cycle: string;
+        amountUsd: number;
+        chargedAmount?: number | null;
+        chargedCurrency?: string | null;
+        paymentMethod: string;
+        paymentGateway?: string | null;
+        reference: string;
+        transactionKind?: 'NEW' | 'UPGRADE' | 'EXTENSION' | 'RENEWAL';
+        expiryDate: string;
+        bonusDays?: number;
+        paidAt?: string;
+        adminFinanceUrl?: string;
         subject?: string;
     };
     PAYMENT_FAILED: {
@@ -189,10 +215,39 @@ export interface EmailTemplatePayloadMap {
         actionLabel?: string;
         subject?: string;
     };
+    LIFECYCLE_REENGAGEMENT: {
+        userName?: string;
+        eyebrow?: string;
+        headline: string;
+        message: string;
+        subject?: string;
+        tone?: EmailAccentTone;
+        ctaLabel?: string;
+        ctaUrl?: string;
+        metrics?: Array<{ label: string; value: string; mono?: boolean }>;
+        footerNote?: string;
+    };
+    BEHAVIORAL_TRIGGER_EMAIL: {
+        userName?: string;
+        eyebrow?: string;
+        headline: string;
+        message: string;
+        callout?: string;
+        subject?: string;
+        tone?: EmailAccentTone;
+        ctaLabel?: string;
+        ctaUrl?: string;
+        metrics?: Array<{ label: string; value: string; mono?: boolean }>;
+    };
     GENERAL_NOTIFICATION: EmailTemplateData;
 }
 
 export type EmailTemplateName = keyof EmailTemplatePayloadMap;
+
+export type EmailTemplatePayload<K extends EmailTemplateName> = EmailTemplatePayloadMap[K] & {
+    locale?: EmailLocale;
+    unsubscribeUrl?: string;
+};
 
 export interface EmailInlineQrSpec {
     cid: string;
@@ -211,9 +266,9 @@ export interface RenderedEmail {
 export interface EmailTemplateDefinition<T = any> {
     category: string;
     tone?: EmailAccentTone | ((data: T) => EmailAccentTone);
-    subject: (data: T) => string;
-    preheader: (data: T) => string;
-    renderBody: (data: T) => string;
-    footerNote?: (data: T) => string | undefined;
-    buildInlineQr?: (data: T) => EmailInlineQrSpec | undefined;
+    subject: (data: T, locale?: EmailLocale) => string;
+    preheader: (data: T, locale?: EmailLocale) => string;
+    renderBody: (data: T, locale?: EmailLocale) => string;
+    footerNote?: (data: T, locale?: EmailLocale) => string | undefined;
+    buildInlineQr?: (data: T, locale?: EmailLocale) => EmailInlineQrSpec | undefined;
 }

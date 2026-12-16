@@ -1,3 +1,4 @@
+import { Mail, MapPin } from 'lucide-react';
 import { Logo } from '../ui/Logo';
 import { cn } from '../../lib/cn';
 import { useLocale } from '../../context/LocaleContext';
@@ -12,10 +13,29 @@ export const LandingFooter = ({ locale = 'pt' }: { locale?: LandingLocale }) => 
     return (
         <footer className="relative z-10 mt-auto border-t border-line bg-raised px-4 pb-12 pt-16 sm:px-6 lg:px-8">
             <div className="mx-auto max-w-7xl">
-                <div className="mb-12 grid grid-cols-1 gap-10 md:grid-cols-4">
+                <div className="mb-12 grid grid-cols-1 gap-10 md:grid-cols-5">
                     <div className="md:col-span-2">
                         <Logo to={navbar.homeHref} ariaLabel={navbar.logoAriaLabel} size="sm" className="mb-4" />
                         <p className="max-w-sm text-sm leading-relaxed text-fg-subtle">{footer.tagline}</p>
+                        <div className="mt-4 space-y-1.5 text-xs text-fg-muted">
+                            <div className="flex items-center gap-1.5">
+                                <MapPin size={13} className="text-accent-fg shrink-0" aria-hidden />
+                                <span>
+                                    {locale === 'en'
+                                        ? 'Maputo, Mozambique · Serving Traders Worldwide'
+                                        : 'Maputo, Moçambique · Atuação Global (+20 países)'}
+                                </span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                                <Mail size={13} className="text-accent-fg shrink-0" aria-hidden />
+                                <a
+                                    href="mailto:info@torexjournal.com"
+                                    className="font-semibold text-accent-fg hover:underline"
+                                >
+                                    info@torexjournal.com
+                                </a>
+                            </div>
+                        </div>
                         <div className="mt-5 inline-flex items-center gap-2 text-xs font-semibold text-fg-subtle">
                             <button
                                 type="button"

@@ -1,18 +1,52 @@
-import { Injectable, Logger, NotFoundException, Optional } from '@nestjs/common';
+import { BadRequestException, Injectable, Logger, NotFoundException, OnModuleInit, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { BroadcastNotificationEntity, BroadcastStatus, BroadcastCategory, RecurrenceInterval } from './broadcast-notification.entity';
 import { UserEntity } from '../users/user.entity';
 import { Subscription, SubscriptionStatus } from '../payment/subscription.entity';
 import { EmailProducerService } from '../email/email-producer.service';
+import { normalizeEmailLocale } from '../email/templates';
+import { isUserSuppressedForChannel } from '../email/email-deliverability.util';
 import { RedisSecurityService } from '../common/security/redis-security.service';
 import { PushSubscriptionEntity } from './push/push-subscription.entity';
 import { PushProducerService } from './push/push-producer.service';
 import { NotificationsService } from './notifications.service';
 import { NotificationType } from './notification.entity';
 
+/**
+ * Blocks accidental test/placeholder broadcasts (e.g. title "torexjournal" with body "amanha" / "oi")
+ * from ever scheduling or dispatching mass emails to users.
+ */
+export function isBlockedStubBroadcast(title?: string | null, message?: string | null): boolean {
+    const normalize = (val?: string | null) =>
+        String(val || '')
+            .normalize('NFD')
+            .replace(/[\u0300-\u036f]/g, '')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .toLowerCase();
+
+    const normMsg = normalize(message);
+    const normTitle = normalize(title);
+    const compactMsg = normMsg.replace(/[^a-z0-9]/g, '');
+
+    if (!compactMsg || compactMsg.length < 12) {
+        return true;
+    }
+
+    if (/^(amanha|teste?|oi|ola|hello|hi|asdf|jhbui|tudobem)$/.test(compactMsg)) {
+        return true;
+    }
+
+    if (/^torex\s*journal$/.test(normTitle) && compactMsg.length < 25) {
+        return true;
+    }
+
+    return false;
+}
+
 @Injectable()
-export class BroadcastingService {
+export class BroadcastingService implements OnModuleInit {
     private readonly logger = new Logger(BroadcastingService.name);
 
     constructor(
@@ -33,8 +67,30 @@ export class BroadcastingService {
         private notificationsService?: NotificationsService,
     ) { }
 
+    async onModuleInit() {
+        try {
+            const rows = await this.broadcastRepo.find();
+            const stubIds = rows
+                .filter((row) => isBlockedStubBroadcast(row.title, row.message))
+                .map((row) => row.id);
+            if (stubIds.length > 0) {
+                await this.broadcastRepo.delete(stubIds);
+                this.logger.warn(
+                    `Purged ${stubIds.length} placeholder/stub broadcast record(s) from broadcast_notifications.`,
+                );
+            }
+        } catch (err: any) {
+            this.logger.debug(`Skipped stub broadcast cleanup: ${err?.message || err}`);
+        }
+    }
+
     async createBroadcast(data: any) {
         const { saveAsDraft, ...payload } = data || {};
+        if (isBlockedStubBroadcast(payload.title, payload.message)) {
+            throw new BadRequestException(
+                'Comunicado bloqueado: título ou mensagem de teste/vazia não pode ser agendada ou enviada aos usuários.',
+            );
+        }
         const hasSchedule = Boolean(payload.scheduledAt);
         const channels = Array.isArray(payload.channels) && payload.channels.length > 0 ? payload.channels : ['email'];
 
@@ -129,6 +185,16 @@ export class BroadcastingService {
                 if (!broadcast) {
                     throw new NotFoundException(`Comunicado ${broadcastId} não encontrado`);
                 }
+                if (isBlockedStubBroadcast(broadcast.title, broadcast.message)) {
+                    broadcast.status = BroadcastStatus.CANCELLED;
+                    broadcast.isRecurring = false;
+                    broadcast.nextRunAt = null as any;
+                    await this.broadcastRepo.save(broadcast);
+                    this.logger.warn(
+                        `Cancelled blocked stub broadcast ${broadcast.id} ("${broadcast.title}") without dispatching emails.`,
+                    );
+                    return { success: false, blockedStub: true, broadcastId };
+                }
                 if (broadcast.status === BroadcastStatus.SENT && !broadcast.isRecurring) {
                     return { success: false, alreadySent: true, broadcastId };
                 }
@@ -162,24 +228,36 @@ export class BroadcastingService {
 
                 if (channels.includes('email')) {
                     const emailItems = users
-                        .filter((u) => !!u.email)
-                        .map((user) => ({
-                            to: user.email,
-                            template: 'GENERAL_NOTIFICATION' as const,
-                            data: {
-                                userName: user.name || undefined,
-                                title: broadcast.title,
-                                message: broadcast.message,
-                                subtitle: 'Comunicado Institucional',
-                            },
-                            jobId: `broadcast:${broadcast.id}:${user.id}:${runStamp}`,
-                            trackingMeta: {
-                                broadcastId: broadcast.id,
-                                userId: user.id,
-                                utmCampaign: `broadcast_${broadcast.category.toLowerCase()}`,
-                                utmMedium: 'broadcast',
-                            },
-                        }));
+                        .filter(
+                            (u) =>
+                                Boolean(u.email) &&
+                                !isUserSuppressedForChannel(u.notificationPreferences, 'marketing'),
+                        )
+                        .map((user) => {
+                            const locale = normalizeEmailLocale(user.preferredLocale);
+                            return {
+                                to: user.email,
+                                template: 'GENERAL_NOTIFICATION' as const,
+                                locale,
+                                data: {
+                                    userName: user.name || undefined,
+                                    title: broadcast.title,
+                                    message: broadcast.message,
+                                    subtitle:
+                                        locale === 'en'
+                                            ? 'Institutional Announcement'
+                                            : 'Comunicado Institucional',
+                                    locale,
+                                },
+                                jobId: `broadcast:${broadcast.id}:${user.id}:${runStamp}`,
+                                trackingMeta: {
+                                    broadcastId: broadcast.id,
+                                    userId: user.id,
+                                    utmCampaign: `broadcast_${broadcast.category.toLowerCase()}`,
+                                    utmMedium: 'broadcast',
+                                },
+                            };
+                        });
 
                     emailsQueued = await this.emailProducer.enqueueBulk(emailItems, { priority: 3 });
                     this.logger.log(`Queued ${emailsQueued} broadcast emails for broadcast=${broadcast.id}`);

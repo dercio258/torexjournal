@@ -25,6 +25,7 @@ import {
     AdminPageHeader,
     AdminSectionCard,
     AdminStatCard,
+    AdminTabBar,
 } from './components/AdminPrimitives';
 
 interface TechnicalErrorItem {
@@ -244,9 +245,9 @@ export const AdminErrors = () => {
     return (
         <div className="space-y-6 animate-in fade-in duration-300">
             <AdminPageHeader
-                badge="Diagnóstico Técnico · Restrito ao Admin"
-                title="Erros Técnicos & Referências de Suporte"
-                subtitle="Pesquise pela referência reportada pelo utilizador (ex.: TRX-REG-9F7D6B81) para inspecionar a causa técnica real, stack trace e rota afetada — mantendo o backend público limpo e sem vazamento de arquitetura."
+                badge="Técnico"
+                title="Erros & Incidentes"
+                subtitle="Referências TRX, stack trace e auditoria."
                 icon={<Bug className="h-5 w-5" />}
                 actions={
                     <Button
@@ -269,46 +270,35 @@ export const AdminErrors = () => {
                 />
             )}
 
-            <div className="flex flex-wrap items-center gap-2">
-                <button
-                    type="button"
-                    onClick={() => setActiveTab('errors')}
-                    className={cn(
-                        'inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-xs font-semibold transition-all',
-                        activeTab === 'errors'
-                            ? 'border-accent bg-accent/15 text-accent-fg'
-                            : 'border-line bg-surface text-fg-muted hover:text-fg',
-                    )}
-                >
-                    <Bug className="h-3.5 w-3.5" />
-                    Erros Técnicos & Referências ({stats.open})
-                </button>
-                <button
-                    type="button"
-                    onClick={() => setActiveTab('audit')}
-                    className={cn(
-                        'inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-xs font-semibold transition-all',
-                        activeTab === 'audit'
-                            ? 'border-accent bg-accent/15 text-accent-fg'
-                            : 'border-line bg-surface text-fg-muted hover:text-fg',
-                    )}
-                >
-                    <Lock className="h-3.5 w-3.5" />
-                    Auditoria Admin Imutável (Hash-Chain)
-                </button>
-            </div>
+            <AdminTabBar
+                activeTab={activeTab}
+                onChange={setActiveTab}
+                tabs={[
+                    {
+                        id: 'errors',
+                        label: 'Incidentes',
+                        badge: stats.open,
+                        icon: <Bug className="h-3.5 w-3.5" />,
+                    },
+                    {
+                        id: 'audit',
+                        label: 'Auditoria SHA-256',
+                        icon: <Lock className="h-3.5 w-3.5" />,
+                    },
+                ]}
+            />
 
             {activeTab === 'audit' ? (
                 <AdminSectionCard
-                    title="Trilha de Auditoria Administrativa (Append-Only SHA-256)"
-                    subtitle="Cada ação administrativa é encadeada criptograficamente ao registo anterior para deteção imediata de adulteração."
-                    icon={<Lock className="h-5 w-5" />}
+                    title="Auditoria Administrativa (SHA-256)"
+                    subtitle="Registo encadeado à prova de adulteração."
+                    icon={<Lock className="h-4 w-4" />}
                     actions={
                         <div className="flex items-center gap-2">
                             <AdminBadge tone={auditIntegrity.valid ? 'success' : 'danger'} dot>
                                 {auditIntegrity.valid
-                                    ? `Cadeia Íntegra (${auditIntegrity.checked} verificados)`
-                                    : 'Alerta: Adulteração Detetada'}
+                                    ? `Íntegra (${auditIntegrity.checked})`
+                                    : 'Adulteração Detetada'}
                             </AdminBadge>
                             <Button
                                 variant="outline"
@@ -362,37 +352,54 @@ export const AdminErrors = () => {
                 <AdminStatCard
                     label="Críticos Abertos (5xx)"
                     value={stats.criticalOpen.toLocaleString('pt-PT')}
-                    hint="Exceções não tratadas e falhas internas"
+                    hint="Falhas internas 5xx"
                     icon={<ShieldAlert className="h-4 w-4" />}
                     tone={stats.criticalOpen > 0 ? 'danger' : 'accent'}
                 />
                 <AdminStatCard
-                    label="Vazamentos Sanitizados"
+                    label="Sanitizados"
                     value={stats.sanitizedCount.toLocaleString('pt-PT')}
-                    hint="Respostas técnicas substituídas antes de chegar ao cliente"
+                    hint="Ocultados ao cliente"
                     icon={<ShieldCheck className="h-4 w-4" />}
                     tone="info"
                 />
                 <AdminStatCard
-                    label="Incidentes (Últimas 24h)"
+                    label="Últimas 24h"
                     value={stats.last24h.toLocaleString('pt-PT')}
-                    hint={`${stats.open} em aberto no momento`}
+                    hint={`${stats.open} em aberto`}
                     icon={<AlertTriangle className="h-4 w-4" />}
                     tone={stats.last24h > 0 ? 'warning' : 'accent'}
                 />
                 <AdminStatCard
-                    label="Total Histórico Registado"
+                    label="Histórico Total"
                     value={stats.total.toLocaleString('pt-PT')}
-                    hint="Persistido no PostgreSQL + buffer em tempo real"
+                    hint="PostgreSQL + buffer"
                     icon={<Terminal className="h-4 w-4" />}
                     tone="info"
                 />
             </div>
 
             <AdminSectionCard
-                title="Pesquisa por Referência & Filtros Técnicos"
-                subtitle="Cole o código TRX-... enviado pelo cliente para info@torexjournal.com ou filtre por domínio/severidade."
-                icon={<Search className="h-5 w-5" />}
+                title="Filtros & Pesquisa"
+                subtitle="Código TRX-*, exceção ou rota"
+                icon={<Search className="h-4 w-4" />}
+                actions={
+                    search || domain !== 'ALL' || severity !== 'ALL' || status !== 'OPEN' ? (
+                        <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => {
+                                setSearch('');
+                                setDomain('ALL');
+                                setSeverity('ALL');
+                                setStatus('OPEN');
+                            }}
+                            icon={<RotateCcw className="h-3.5 w-3.5" />}
+                        >
+                            Limpar
+                        </Button>
+                    ) : undefined
+                }
             >
                 <div className="grid grid-cols-1 gap-3 md:grid-cols-12">
                     <div className="relative md:col-span-5">
@@ -401,7 +408,7 @@ export const AdminErrors = () => {
                             type="text"
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
-                            placeholder="Ex.: TRX-REG-9F7D6B81, QueryFailedError, /api/auth/..."
+                            placeholder="TRX-..., exceção ou rota"
                             className="w-full rounded-xl border border-line bg-surface-2/60 py-2 pl-9 pr-3 text-xs text-fg placeholder:text-fg-subtle focus:border-accent focus:outline-none"
                         />
                     </div>
@@ -424,7 +431,7 @@ export const AdminErrors = () => {
                         <option value="ALL">Todas severidades</option>
                         <option value="critical">Crítico (5xx)</option>
                         <option value="error">Sanitizado (4xx)</option>
-                        <option value="warning">Aviso Operacional</option>
+                        <option value="warning">Aviso</option>
                     </select>
                     <select
                         value={status}
@@ -439,9 +446,8 @@ export const AdminErrors = () => {
             </AdminSectionCard>
 
             <AdminSectionCard
-                title={`Registos Técnicos (${items.length})`}
-                subtitle="Detalhes completos de diagnóstico técnico visíveis exclusivamente para administradores autenticados."
-                icon={<Terminal className="h-5 w-5" />}
+                title={`Registos (${items.length})`}
+                icon={<Terminal className="h-4 w-4" />}
                 noPadding
             >
                 {items.length === 0 ? (

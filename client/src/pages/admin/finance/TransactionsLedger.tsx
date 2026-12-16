@@ -11,8 +11,10 @@ import {
     ChevronRight,
     Clock,
     AlertTriangle,
+    RotateCcw,
 } from 'lucide-react';
 import api from '../../../api';
+import { getAdminSession } from '../../../lib/adminAuth';
 import { Button } from '../../../components/ui/Button';
 import { Modal } from '../../../components/ui/Modal';
 import {
@@ -50,7 +52,7 @@ interface TransactionItem {
     paymentGateway: string;
     paymentReference: string | null;
     externalTransactionId: string | null;
-    status: 'PAID' | 'PENDING' | 'FAILED' | 'EXPIRED' | 'CANCELLED' | 'TRIAL';
+    status: 'PAID' | 'SCHEDULED' | 'PENDING' | 'FAILED' | 'EXPIRED' | 'CANCELLED' | 'TRIAL';
     isTrial: boolean;
     createdAt: string;
     paidAt: string | null;
@@ -75,6 +77,7 @@ const STATUS_BADGE: Record<
     { label: string; tone: 'success' | 'warning' | 'danger' | 'info' | 'neutral' }
 > = {
     PAID: { label: 'Pago', tone: 'success' },
+    SCHEDULED: { label: 'Agendado', tone: 'info' },
     PENDING: { label: 'Pendente', tone: 'warning' },
     FAILED: { label: 'Falhou', tone: 'danger' },
     EXPIRED: { label: 'Expirado', tone: 'neutral' },
@@ -110,6 +113,10 @@ export const TransactionsLedger = () => {
         tone: 'success' | 'warning' | 'danger' | 'info';
         message: string;
     } | null>(null);
+    const [refundTargetTx, setRefundTargetTx] = useState<TransactionItem | null>(null);
+    const [refundReason, setRefundReason] = useState('');
+    const [refundSubmitting, setRefundSubmitting] = useState(false);
+    const isSuperAdmin = getAdminSession()?.isSuperAdmin ?? false;
 
     // Filters
     const [search, setSearch] = useState('');
@@ -224,6 +231,51 @@ export const TransactionsLedger = () => {
         }
     };
 
+    const isRefundEligible7d = (tx: TransactionItem): boolean => {
+        if (!isSuperAdmin) return false;
+        if (tx.sourceType !== 'SUBSCRIPTION' || !tx.subscriptionId || tx.isTrial) return false;
+        if (tx.amountUsd <= 0) return false;
+        if (!['PAID', 'SCHEDULED', 'EXPIRED'].includes(tx.status)) return false;
+        if (tx.metadata?.refund?.refunded) return false;
+        const createdMs = new Date(tx.createdAt).getTime();
+        if (!Number.isFinite(createdMs)) return false;
+        return Date.now() - createdMs <= 7 * 24 * 60 * 60 * 1000;
+    };
+
+    const handleConfirmRefund = async () => {
+        if (!refundTargetTx?.subscriptionId || !isSuperAdmin) return;
+        setRefundSubmitting(true);
+        setBanner(null);
+        try {
+            const res = await api.post(
+                `/admin/finance/transactions/${refundTargetTx.subscriptionId}/refund`,
+                {
+                    reason:
+                        refundReason.trim() ||
+                        'Reembolso administrativo e revogação de acesso (janela de 7 dias)',
+                },
+            );
+            const refundedAmt = Number(res?.data?.refundedAmountUsd ?? refundTargetTx.amountUsd);
+            setBanner({
+                tone: 'success',
+                message: `Reembolso (${formatUsd(refundedAmt)}) registado e acesso removido com sucesso.`,
+            });
+            setRefundTargetTx(null);
+            setRefundReason('');
+            setSelectedTx(null);
+            await fetchTransactions();
+        } catch (err: any) {
+            setBanner({
+                tone: 'danger',
+                message:
+                    err?.response?.data?.message ||
+                    'Não foi possível concluir o reembolso e revogação.',
+            });
+        } finally {
+            setRefundSubmitting(false);
+        }
+    };
+
     const handleExportCsv = () => {
         downloadCsv(
             `torex-transacoes-usd-${new Date().toISOString().slice(0, 10)}.csv`,
@@ -323,12 +375,12 @@ export const TransactionsLedger = () => {
             </div>
 
             <AdminSectionCard
-                title="Livro-Razão de Transações & Pagamentos (USD)"
-                subtitle="Todas as assinaturas, faturas CRM, PIX, Cripto, M-Pesa, e-Mola, PayFast e Cartões."
+                title="Livro-Razão de Transações (USD)"
+                subtitle="Assinaturas, faturas e gateways"
                 actions={
                     <div className="flex items-center gap-2">
                         <Button
-                            variant="secondary"
+                            variant="outline"
                             size="sm"
                             onClick={handleExportCsv}
                             icon={<Download className="h-3.5 w-3.5" />}
@@ -336,7 +388,7 @@ export const TransactionsLedger = () => {
                             CSV
                         </Button>
                         <Button
-                            variant="secondary"
+                            variant="outline"
                             size="sm"
                             onClick={fetchTransactions}
                             icon={<RefreshCw className="h-3.5 w-3.5" />}
@@ -372,6 +424,7 @@ export const TransactionsLedger = () => {
                     >
                         <option value="ALL">Todos os Status</option>
                         <option value="PAID">Pagos (Sucedidos)</option>
+                        <option value="SCHEDULED">Agendados (Próx. Ciclo)</option>
                         <option value="PENDING">Pendentes</option>
                         <option value="FAILED">Falhados</option>
                         <option value="CANCELLED">Cancelados</option>
@@ -539,7 +592,9 @@ export const TransactionsLedger = () => {
                                                 </td>
                                                 <td className="px-4 py-3 whitespace-nowrap">
                                                     <AdminBadge tone={st.tone} dot>
-                                                        {st.label}
+                                                        {tx.metadata?.refund?.refunded
+                                                            ? 'Reembolsado'
+                                                            : st.label}
                                                     </AdminBadge>
                                                 </td>
                                                 <td className="px-4 py-3 whitespace-nowrap text-right">
@@ -552,7 +607,22 @@ export const TransactionsLedger = () => {
                                                         >
                                                             <Eye className="h-3.5 w-3.5" />
                                                         </button>
-                                                        {tx.sourceType === 'SUBSCRIPTION' &&
+                                                        {isSuperAdmin && isRefundEligible7d(tx) && (
+                                                            <button
+                                                                type="button"
+                                                                disabled={actionLoadingId === tx.id}
+                                                                onClick={() => {
+                                                                    setRefundReason('');
+                                                                    setRefundTargetTx(tx);
+                                                                }}
+                                                                className="p-1.5 rounded-lg border border-amber-500/30 text-amber-400 hover:bg-amber-500/10"
+                                                                title="Reembolsar e Remover Acesso (7d)"
+                                                            >
+                                                                <RotateCcw className="h-3.5 w-3.5" />
+                                                            </button>
+                                                        )}
+                                                        {isSuperAdmin &&
+                                                            tx.sourceType === 'SUBSCRIPTION' &&
                                                             tx.status === 'PENDING' &&
                                                             tx.subscriptionId && (
                                                                 <>
@@ -727,6 +797,73 @@ export const TransactionsLedger = () => {
                                 </pre>
                             </div>
                         )}
+                        {isSuperAdmin && isRefundEligible7d(selectedTx) && (
+                            <div className="flex items-center justify-between gap-3 pt-2 border-t border-line">
+                                <span className="text-[11px] text-fg-muted">
+                                    Elegível para reembolso e revogação de acesso (janela de 7 dias).
+                                </span>
+                                <Button
+                                    variant="secondary"
+                                    size="sm"
+                                    onClick={() => {
+                                        setRefundReason('');
+                                        setRefundTargetTx(selectedTx);
+                                    }}
+                                    icon={<RotateCcw className="h-3.5 w-3.5 text-amber-400" />}
+                                >
+                                    Reembolsar (7d)
+                                </Button>
+                            </div>
+                        )}
+                    </div>
+                )}
+            </Modal>
+
+            <Modal
+                isOpen={Boolean(refundTargetTx)}
+                onClose={() => !refundSubmitting && setRefundTargetTx(null)}
+                title="Confirmar Reembolso e Revogação de Acesso"
+                size="md"
+            >
+                {refundTargetTx && (
+                    <div className="space-y-4 text-xs">
+                        <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-amber-200 leading-relaxed">
+                            Esta ação cancela imediatamente o acesso do usuário{' '}
+                            <strong>{refundTargetTx.customerEmail}</strong> ao plano{' '}
+                            <strong>{refundTargetTx.tier}</strong> e remove o valor de{' '}
+                            <strong>{formatUsd(refundTargetTx.amountUsd)}</strong> da receita realizada.
+                        </div>
+                        <div>
+                            <label className="block text-[11px] font-bold uppercase text-fg-muted mb-1">
+                                Motivo do Reembolso (Auditável)
+                            </label>
+                            <textarea
+                                value={refundReason}
+                                onChange={(e) => setRefundReason(e.target.value)}
+                                rows={3}
+                                placeholder="Ex.: Pedido de reembolso dentro dos 7 dias após ativação..."
+                                className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
+                            />
+                        </div>
+                        <div className="flex items-center justify-end gap-2 pt-2">
+                            <Button
+                                variant="secondary"
+                                size="sm"
+                                disabled={refundSubmitting}
+                                onClick={() => setRefundTargetTx(null)}
+                            >
+                                Cancelar
+                            </Button>
+                            <Button
+                                variant="primary"
+                                size="sm"
+                                isLoading={refundSubmitting}
+                                onClick={handleConfirmRefund}
+                                icon={<RotateCcw className="h-3.5 w-3.5" />}
+                            >
+                                Confirmar Reembolso e Revogar Acesso
+                            </Button>
+                        </div>
                     </div>
                 )}
             </Modal>

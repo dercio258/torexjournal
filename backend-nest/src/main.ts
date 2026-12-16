@@ -80,6 +80,24 @@ async function bootstrap() {
   const enforceHttps = isHttpsEnforced(configService);
   const fastifyInstance = app.getHttpAdapter().getInstance();
 
+  // RFC 8058 One-Click List-Unsubscribe POSTs arrive as application/x-www-form-urlencoded
+  fastifyInstance.addContentTypeParser(
+    'application/x-www-form-urlencoded',
+    { parseAs: 'string' },
+    (_req: any, body: string, done: (err: Error | null, parsed?: any) => void) => {
+      try {
+        const params = new URLSearchParams(body || '');
+        const parsed: Record<string, string> = {};
+        params.forEach((value, key) => {
+          parsed[key] = value;
+        });
+        done(null, parsed);
+      } catch (err: any) {
+        done(err);
+      }
+    },
+  );
+
   // Fastify Correlation ID + HTTPS Enforcement + Structured HTTP Access Telemetry Hook
   fastifyInstance.addHook('onRequest', (req: any, reply: any, done: () => void) => {
     const incomingCid = req.headers['x-correlation-id'] || req.headers['x-request-id'];
@@ -433,7 +451,7 @@ async function bootstrap() {
     credentials: true,
     methods: 'GET,HEAD,PUT,PATCH,POST,DELETE',
     allowedHeaders:
-      'Content-Type, Accept, Authorization, App-Token, X-App-Token, X-Account-Id, X-Correlation-Id, X-Request-Id, X-Worker-Id, X-Worker-Key, X-Worker-Timestamp, X-Worker-Nonce, X-Worker-Signature, X-Idempotency-Key, X-Client-Updated-At, X-Sync-Replay, X-Torex-Kem, X-Torex-Timestamp, X-Torex-Nonce',
+      'Content-Type, Accept, Authorization, App-Token, X-App-Token, X-Account-Id, X-Correlation-Id, X-Request-Id, X-Worker-Id, X-Worker-Key, X-Worker-Timestamp, X-Worker-Nonce, X-Worker-Signature, X-Idempotency-Key, X-Client-Updated-At, X-Sync-Replay, X-Torex-Kem, X-Torex-Timestamp, X-Torex-Nonce, X-Torex-Device, X-Torex-Pwa',
     exposedHeaders:
       'X-Correlation-Id, X-Idempotency-Replayed, X-Torex-Enc, X-Torex-Kem-Invalid, X-Torex-Clock-Skew, X-Error-Ref, X-Torex-Signature, X-Torex-Signature-Kid, X-Torex-Content-Hash',
   });

@@ -192,6 +192,16 @@ export class SubscribeStripeMethodDto {
 }
 
 export class PayRenewalInvoiceDto {
+    @IsOptional()
+    @IsString()
+    @MaxLength(30)
+    tier?: string;
+
+    @IsOptional()
+    @IsString()
+    @IsIn(['MONTHLY', 'QUARTERLY', 'YEARLY', 'BIENNIAL'])
+    cycle?: string;
+
     @IsString()
     @IsIn([
         'mpesa',

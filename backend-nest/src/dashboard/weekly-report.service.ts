@@ -4,7 +4,8 @@ import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { AccountEntity } from '../account/account.entity';
 import { EmailProducerService } from '../email/email-producer.service';
-import { EmailTemplatePayloadMap } from '../email/templates';
+import { EmailLocale, EmailTemplatePayload, normalizeEmailLocale } from '../email/templates';
+import { isUserSuppressedForChannel } from '../email/email-deliverability.util';
 import { UserEntity } from '../users/user.entity';
 import { DashboardService } from './dashboard.service';
 import { RedisSecurityService } from '../common/security/redis-security.service';
@@ -41,12 +42,17 @@ export class WeeklyReportService {
         const batch: Array<{
             to: string;
             template: 'WEEKLY_SUMMARY' | 'MONTHLY_SUMMARY';
-            data: EmailTemplatePayloadMap['WEEKLY_SUMMARY'];
+            data: EmailTemplatePayload<'WEEKLY_SUMMARY'>;
             jobId: string;
+            locale: EmailLocale;
+            trackingMeta: { userId: string };
         }> = [];
 
         for (const user of users) {
             if (!user.email) continue;
+            if (isUserSuppressedForChannel(user.notificationPreferences, 'digest')) {
+                continue;
+            }
 
             try {
                 if (this.planPermissionService) {
@@ -71,6 +77,7 @@ export class WeeklyReportService {
                     ],
                 });
                 const currency = primaryAccount?.currency || 'USD';
+                const locale = normalizeEmailLocale(user.preferredLocale);
 
                 batch.push({
                     to: user.email,
@@ -83,8 +90,11 @@ export class WeeklyReportService {
                         totalTrades: Number(summary.totalTrades || 0),
                         topLessons: summary.topLessons || [],
                         period: summary.period,
+                        locale,
                     },
                     jobId: `${params.frequency === 'WEEKLY' ? 'weekly' : 'monthly'}-summary:${user.id}:${periodKey}`,
+                    locale,
+                    trackingMeta: { userId: user.id },
                 });
             } catch (error: any) {
                 this.logger.error(
@@ -198,16 +208,26 @@ export class WeeklyReportService {
         });
         const currency = primaryAccount?.currency || 'USD';
         const template = frequency === 'WEEKLY' ? 'WEEKLY_SUMMARY' : 'MONTHLY_SUMMARY';
+        const locale = normalizeEmailLocale(user.preferredLocale);
 
-        await this.emailProducer.enqueue(user.email, template, {
-            userName: user.name || user.username || undefined,
-            totalPnL: Number(summary.totalPnL || 0),
-            currency,
-            winRate: Number(summary.winRate || 0),
-            totalTrades: Number(summary.totalTrades || 0),
-            topLessons: summary.topLessons || [],
-            period: summary.period,
-        });
+        await this.emailProducer.enqueue(
+            user.email,
+            template,
+            {
+                userName: user.name || user.username || undefined,
+                totalPnL: Number(summary.totalPnL || 0),
+                currency,
+                winRate: Number(summary.winRate || 0),
+                totalTrades: Number(summary.totalTrades || 0),
+                topLessons: summary.topLessons || [],
+                period: summary.period,
+                locale,
+            },
+            {
+                locale,
+                trackingMeta: { userId: user.id },
+            },
+        );
 
         return {
             success: true,

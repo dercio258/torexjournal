@@ -6,6 +6,7 @@ import { useAuth } from '../context/AuthContext';
 import { DashboardFilterProvider } from '../context/DashboardFilterContext';
 import { WorkspacePricingModal } from '../components/subscription/WorkspacePricingModal';
 import { OnboardingSurvey } from '../components/onboarding/OnboardingSurvey';
+import { BeginnerGuideTour } from '../components/onboarding/BeginnerGuideTour';
 import { AccountManagerModal } from '../components/account/AccountManagerModal';
 import { Header } from '../components/Header';
 import { RouteSkeletonResolver } from '../components/ui/Skeleton';
@@ -19,6 +20,7 @@ export const MainLayout = () => {
     const isJournalPage = location.pathname.startsWith('/journal');
     const showOnboarding = !isLoading && user && user.onboardingCompleted === false;
     const [isPlansModalOpen, setIsPlansModalOpen] = useState(false);
+    const [isGuideOpen, setIsGuideOpen] = useState(false);
     const [isSidebarOpen, setIsSidebarOpen] = useState(false);
     const [isDesktopCollapsed, setIsDesktopCollapsed] = useState<boolean>(() => {
         try {
@@ -72,8 +74,13 @@ export const MainLayout = () => {
 
     useEffect(() => {
         const openHandler = () => setIsPlansModalOpen(true);
+        const openGuideHandler = () => setIsGuideOpen(true);
         window.addEventListener('torex:open-plans-modal', openHandler);
-        return () => window.removeEventListener('torex:open-plans-modal', openHandler);
+        window.addEventListener('torex:open-beginner-guide', openGuideHandler);
+        return () => {
+            window.removeEventListener('torex:open-plans-modal', openHandler);
+            window.removeEventListener('torex:open-beginner-guide', openGuideHandler);
+        };
     }, []);
 
     const handleClosePlansModal = () => {
@@ -97,6 +104,13 @@ export const MainLayout = () => {
                     trialEligible={Boolean(user?.trialEligible)}
                 />
                 {showOnboarding && <OnboardingSurvey onComplete={() => {}} />}
+                <BeginnerGuideTour
+                    isOpen={isGuideOpen}
+                    onClose={() => setIsGuideOpen(false)}
+                    onRequestOpen={() => setIsGuideOpen(true)}
+                    isBlocked={isPlansModalOpen || Boolean(showOnboarding) || isBacktestFullscreen}
+                    onEnsureSidebarExpanded={() => setIsDesktopCollapsed(false)}
+                />
                 <AccountManagerModal />
 
                 {/* Backdrop for drawer (mobile or when collapsed on /backtest) */}

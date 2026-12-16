@@ -695,9 +695,9 @@ export const AdminUsers = () => {
     return (
         <div className="space-y-6 animate-in fade-in duration-300">
             <AdminPageHeader
-                badge="Clientes & Inteligência"
-                title="Usuários, Planos & Atribuição"
-                subtitle="Contacto integrado, status real de assinatura (Ativo vs Já Expirado), conversão por rede social e Raio-X comportamental 360°."
+                badge="Usuários"
+                title="Usuários & Planos"
+                subtitle="Contas, assinaturas e conversão por canal."
                 icon={<Users className="h-5 w-5" />}
                 actions={
                     <>
@@ -775,9 +775,9 @@ export const AdminUsers = () => {
 
             {/* Origin & Conversion Breakdown Matrix */}
             <AdminSectionCard
-                title="Origem & Taxa de Conversão por Canal / Rede Social"
-                subtitle="Clique em qualquer canal para filtrar a tabela de usuários abaixo (Facebook e Instagram separados)."
-                icon={<Compass className="h-5 w-5" />}
+                title="Conversão por Canal / Rede Social"
+                subtitle="Clique num canal para filtrar"
+                icon={<Compass className="h-4 w-4" />}
                 actions={
                     sourceFilter !== 'ALL' ? (
                         <Button

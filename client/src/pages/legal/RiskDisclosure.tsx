@@ -1,119 +1,111 @@
-import { Link } from 'react-router-dom';
-import { ArrowLeft, AlertTriangle } from 'lucide-react';
+import { AlertTriangle } from 'lucide-react';
 import { useLocale } from '../../context/LocaleContext';
+import { usePageSeo } from '../../lib/seo';
+import { LegalPageLayout } from './LegalPageLayout';
 
 export const RiskDisclosure = () => {
     const { locale } = useLocale();
     const isEn = locale === 'en';
 
+    usePageSeo({
+        title: isEn
+            ? 'Risk Disclosure & Disclaimer — Torex Journal'
+            : 'Aviso de Risco e Disclaimer — Torex Journal',
+        description: isEn
+            ? 'Important risk disclosures for Forex, CFD, Crypto, and Futures traders using Torex Journal analytics and backtesting simulation.'
+            : 'Aviso legal de risco para operadores de Forex, Ouro, Índices Sintéticos e Cripto que utilizam o Torex Journal.',
+        keywords: 'trading risk disclosure, aviso de risco forex, disclaimer trading journal',
+        lang: isEn ? 'en' : 'pt',
+        canonicalPath: '/risk-disclosure',
+        ptPath: '/risk-disclosure',
+        enPath: '/risk-disclosure',
+    });
+
+    const sections = isEn
+        ? [
+              { id: 'market-risk', label: '1. Leveraged Market Risk' },
+              { id: 'backtesting', label: '2. Hypothetical & Simulated Data' },
+              { id: 'disclaimer', label: '3. Professional Non-Advisory Status' },
+          ]
+        : [
+              { id: 'market-risk', label: '1. Risco de Mercado & Alavancagem' },
+              { id: 'backtesting', label: '2. Simulações e Resultados Passados' },
+              { id: 'disclaimer', label: '3. Natureza Não Consultiva' },
+          ];
+
     return (
-        <div className="min-h-screen bg-canvas text-fg/80 py-20 px-6 font-sans">
-            <div className="max-w-3xl mx-auto bg-surface/40 p-8 md:p-12 rounded-3xl border border-line shadow-2xl">
-                <Link to="/legal" className="inline-flex items-center text-emerald-500 hover:text-accent-fg mb-8 transition-colors text-sm font-medium">
-                    <ArrowLeft className="w-4 h-4 mr-2" />
-                    {isEn ? 'Back to Legal Center' : 'Voltar para Central Legal'}
-                </Link>
-
-                <div className="flex items-center gap-4 mb-6">
-                    <div className="p-3 bg-red-500/10 rounded-xl text-red-500">
-                        <AlertTriangle size={32} />
-                    </div>
-                    <h1 className="text-3xl md:text-4xl font-bold text-fg">
-                        {isEn ? 'Risk Disclosure' : 'Aviso de Risco'}
-                    </h1>
-                </div>
-
-                <div className="p-4 mb-10 bg-red-500/10 border border-red-500/20 rounded-xl text-red-400 font-medium">
+        <LegalPageLayout
+            category={isEn ? 'Financial Risk Warning' : 'Aviso Legal Financeiro'}
+            title={isEn ? 'Risk Disclosure & Disclaimer' : 'Aviso de Risco e Disclaimer Profissional'}
+            subtitle={
+                isEn
+                    ? 'Trading leveraged financial instruments involves substantial risk of loss. Review our non-advisory software disclosures before operating live capital.'
+                    : 'Operar instrumentos alavancados envolve risco elevado de perda. Leia atentamente este aviso antes de tomar decisões com capital real.'
+            }
+            lastUpdated={isEn ? 'Last Updated: December 15, 2026' : 'Última Atualização: 15 de Dezembro de 2026'}
+            jurisdiction={isEn ? 'Informational & Educational Scope' : 'Software Educacional & Analítico'}
+            sections={sections}
+        >
+            <div className="flex items-start gap-3 rounded-2xl border border-rose-500/30 bg-rose-500/10 p-4 text-xs font-semibold text-rose-300">
+                <AlertTriangle size={18} className="shrink-0 mt-0.5" aria-hidden />
+                <span>
                     {isEn
-                        ? 'IMPORTANT: READ CAREFULLY BEFORE USING THE PLATFORM.'
-                        : 'IMPORTANTE: LEIA COM ATENÇÃO ANTES DE UTILIZAR A PLATAFORMA.'}
-                </div>
+                        ? 'IMPORTANT: Never trade with capital you cannot afford to lose. Past results or historical simulations do not guarantee future profits.'
+                        : 'IMPORTANTE: Nunca opere com capital que não possa perder. Resultados passados ou sessões de backtesting não garantem rentabilidade futura.'}
+                </span>
+            </div>
 
-                {isEn ? (
-                    <div className="space-y-8 text-base leading-relaxed">
-                        <section>
-                            <h2 className="text-xl font-bold text-fg mb-3">4.1 High Risk of Financial Loss</h2>
-                            <p>Trading leveraged financial instruments — including FX, indices, commodities, futures, and digital assets — carries substantial risk and may not be suitable for all participants. Leverage can amplify both gains and drawdowns.</p>
-                        </section>
-
-                        <section>
-                            <h2 className="text-xl font-bold text-fg mb-3">4.2 Risk Capital Only</h2>
-                            <p>You may sustain partial or total loss of initial capital. Never trade with funds you cannot afford to lose.</p>
-                        </section>
-
-                        <section>
-                            <h2 className="text-xl font-bold text-fg mb-3">4.3 Hypothetical & Historical Performance</h2>
-                            <p>Market replay sessions, backtesting statistics, and historical analytics rendered in <strong>Torex Journal</strong> are strictly informational and do not guarantee future execution outcomes or live liquidity fills.</p>
-                        </section>
-
-                        <section>
-                            <h2 className="text-xl font-bold text-fg mb-3">4.4 No Performance Guarantees</h2>
-                            <p>Torex Journal is a post-trade and simulation decision-support workspace. Using the software does not guarantee profitability or eliminate market risk.</p>
-                        </section>
-
-                        <hr className="border-line my-10" />
-
-                        <div className="flex items-center gap-3 mb-6">
-                            <h1 className="text-2xl md:text-3xl font-bold text-fg">Professional Disclaimer</h1>
-                        </div>
-
-                        <section>
-                            <h2 className="text-xl font-bold text-fg mb-3">5.1 Scope of Service</h2>
-                            <p className="mb-2">Torex Journal explicitly clarifies that it:</p>
-                            <ul className="list-disc pl-5 space-y-2">
-                                <li><strong>Is NOT a Broker:</strong> We do not intermediate market orders or custody client capital.</li>
-                                <li><strong>Is NOT Investment Advice:</strong> We issue zero buy/sell signals or portfolio recommendations; all telemetry is algorithmically derived from your own execution ledger.</li>
-                                <li><strong>Does NOT Manage Funds:</strong> We are not asset managers and never execute live trades in your brokerage account.</li>
-                                <li><strong>Does NOT Route Live Orders:</strong> Torex Journal operates purely as an analytical cloud workspace for journaling and market replay.</li>
-                            </ul>
-                        </section>
-                    </div>
-                ) : (
-                    <div className="space-y-8 text-base leading-relaxed">
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">4.1 O Trading Envolve Risco Significativo</h2>
-                        <p>A negociação de instrumentos financeiros, incluindo Forex, ações, commodities e criptoativos, possui um alto nível de risco e pode não ser adequada para todos os investidores. O uso de alavancagem pode aumentar tanto os lucros quanto as perdas.</p>
+            {isEn ? (
+                <>
+                    <section id="market-risk" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">1. High Risk of Financial Loss</h2>
+                        <p>
+                            Trading Forex, Commodities (XAUUSD), Indices, Synthetic Assets, Futures, and Cryptocurrencies carries substantial financial risk. Leverage magnifies both favorable and adverse price swings and can result in partial or full capital loss.
+                        </p>
                     </section>
 
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">4.2 Perdas Podem Exceder o Capital</h2>
-                        <p>Você pode sofrer uma perda parcial ou total do seu capital investido. Nunca negocie com dinheiro que você não pode se dar ao luxo de perder.</p>
+                    <section id="backtesting" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">2. Hypothetical &amp; Historical Performance</h2>
+                        <p>
+                            Market replay sessions, backtesting reports, and AI behavioral diagnostics displayed in <strong>Torex Journal</strong> reflect historical or user-submitted data. Simulated testing cannot fully capture live market slippage, spread expansion, or emotional execution pressure.
+                        </p>
                     </section>
 
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">4.3 Resultados Passados Não Garantem Resultados Futuros</h2>
-                        <p>Quaisquer resultados de backtesting ou performance histórica exibidos no <strong>Torex Journal</strong> são puramente informativos e baseados em dados passados. Não existe garantia de que os mesmos resultados serão replicados em condições de mercado futuras.</p>
-                    </section>
-
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">4.4 A Plataforma Não Garante Performance</h2>
-                        <p>O Torex Journal é uma ferramenta analítica de suporte à decisão. Não garantimos que o uso do software resultará em lucro ou em qualquer redução de risco. O sucesso no trading depende de inúmeras variantes externas à plataforma.</p>
-                    </section>
-
-                    <hr className="border-line my-10" />
-
-                    <div className="flex items-center gap-3 mb-6">
-                        <h1 className="text-2xl md:text-3xl font-bold text-fg">Disclaimer Profissional</h1>
-                    </div>
-
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">5.1 Natureza do Serviço</h2>
-                        <p className="mb-2">O Torex Journal esclarece que:</p>
-                        <ul className="list-disc pl-5 space-y-2">
-                            <li><strong>NÃO é Corretora (Broker):</strong> Não facilitamos transações de mercado e não custodiamos fundos de clientes.</li>
-                            <li><strong>NÃO é Consultoria Financeira:</strong> Não fornecemos recomendações de compra ou venda. Nossas estatísticas são geradas algoritmicamente com base nos dados que você fornece.</li>
-                            <li><strong>NÃO Gerencia Fundos:</strong> Não somos gestores de ativos e não temos acesso aos seus terminais de negociação para execução de ordens.</li>
-                            <li><strong>NÃO Executa Ordens:</strong> A plataforma é puramente baseada em nuvem para pós-análise e backtesting, sem conexão de execução com o mercado real.</li>
+                    <section id="disclaimer" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">3. Professional Non-Advisory Status</h2>
+                        <ul className="list-disc pl-5 space-y-1.5">
+                            <li><strong>Not a Broker:</strong> We never hold client funds, intermediate orders, or custody capital.</li>
+                            <li><strong>Not Financial Advice:</strong> No metric, AI message, or academy lesson constitutes a buy/sell recommendation.</li>
+                            <li><strong>No Live Execution:</strong> Torex Journal operates purely as an analytics, journaling, and backtest replay software tool.</li>
                         </ul>
                     </section>
-
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">5.2 Ferramenta Educacional e Analítica</h2>
-                        <p>A plataforma deve ser utilizada estritamente como uma ferramenta educacional para aprimorar as habilidades de gestão de risco e psicologia do trader. Toda e qualquer ação tomada no mercado financeiro é de responsabilidade exclusiva e soberana do Usuário.</p>
+                </>
+            ) : (
+                <>
+                    <section id="market-risk" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">1. Risco de Mercado e Alavancagem</h2>
+                        <p>
+                            A negociação de Forex, Ouro (XAUUSD), Índices, Índices Sintéticos, Futuros e Criptomoedas envolve alto grau de risco financeiro. A alavancagem potencializa tanto ganhos quanto perdas e pode levar à perda parcial ou total do capital alocado.
+                        </p>
                     </section>
-                </div>
-                )}
-            </div>
-        </div>
+
+                    <section id="backtesting" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">2. Resultados Simulados e Backtesting Histórico</h2>
+                        <p>
+                            Sessões de Market Replay, estatísticas de backtesting e diagnósticos do Torex AI baseiam-se em dados históricos ou registros importados. Simulações não garantem liquidez, spreads idênticos nem execução psicológica equivalente em conta real.
+                        </p>
+                    </section>
+
+                    <section id="disclaimer" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">3. Disclaimer Profissional — Natureza Não Consultiva</h2>
+                        <ul className="list-disc pl-5 space-y-1.5">
+                            <li><strong>Não somos Corretora:</strong> Não custodiamos fundos, não abrimos contas de corretagem e não intermediamos ordens.</li>
+                            <li><strong>Não é Recomendação Financeira:</strong> Nenhuma métrica, resposta da IA ou módulo da Universidade Torex constitui sinal de investimento.</li>
+                            <li><strong>Uso Educacional e Analítico:</strong> O Torex Journal atua exclusivamente como diário quantitativo e laboratório de simulação sob soberania total do Usuário.</li>
+                        </ul>
+                    </section>
+                </>
+            )}
+        </LegalPageLayout>
     );
 };

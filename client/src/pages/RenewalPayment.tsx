@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
     AlertTriangle,
     Calendar,
     CheckCircle2,
     Loader2,
-    ShieldCheck,
 } from 'lucide-react';
 import api from '../api';
 import { useLocale } from '../context/LocaleContext';
+import { Logo } from '../components/ui/Logo';
 import {
     ActiveCryptoPayment,
     ActivePixPayment,
@@ -42,6 +42,16 @@ import {
     PixPaymentView,
     resolveLocationOption,
 } from '../components/subscription/CheckoutFlow';
+import {
+    calculatePlanCyclePricing,
+    FALLBACK_WORKSPACE_PLANS,
+    getCycleDisplayLabel,
+    normalizeBillingCycle,
+    normalizeWorkspacePlansCatalog,
+    WORKSPACE_BILLING_CYCLES,
+    WorkspaceBillingCycle,
+    WorkspacePlanConfig,
+} from '../lib/pricingPlans';
 import { useAdaptivePaymentPolling } from '../hooks/useAdaptivePaymentPolling';
 import {
     detectCallbackFailureFromSearch,
@@ -58,6 +68,7 @@ interface RenewalInvoiceData {
     dueDate: string;
     expiresAt: string;
     paidAt?: string | null;
+    plans?: any[];
     geo?: {
         countryCode?: string;
         availableMethods?: CheckoutMethodId[];
@@ -73,6 +84,11 @@ export const RenewalPayment = () => {
     const isEn = locale === 'en';
 
     const [invoice, setInvoice] = useState<RenewalInvoiceData | null>(null);
+    const [renewalPlans, setRenewalPlans] = useState<WorkspacePlanConfig[]>(() =>
+        normalizeWorkspacePlansCatalog(FALLBACK_WORKSPACE_PLANS, isEn),
+    );
+    const [selectedTier, setSelectedTier] = useState<'BASIC' | 'PRO' | 'PREMIUM'>('PRO');
+    const [selectedCycle, setSelectedCycle] = useState<WorkspaceBillingCycle>('MONTHLY');
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
 
@@ -110,8 +126,13 @@ export const RenewalPayment = () => {
     }>({ open: false, title: '', message: '' });
 
     const openFailureModal = useCallback(
-        (opts: { reason?: string | null; method?: string | null; reference?: string | null }) => {
-            const copy = resolvePaymentFailureCopy(opts.reason, isEn);
+        (opts: {
+            reason?: string | null;
+            failureCode?: string | null;
+            method?: string | null;
+            reference?: string | null;
+        }) => {
+            const copy = resolvePaymentFailureCopy(opts.reason, isEn, opts.failureCode);
             setFailedModal({
                 open: true,
                 title: copy.title,
@@ -141,6 +162,14 @@ export const RenewalPayment = () => {
                 if (invRes.status === 'fulfilled' && invRes.value.data) {
                     const data = invRes.value.data as RenewalInvoiceData;
                     setInvoice(data);
+                    if (Array.isArray(data.plans) && data.plans.length > 0) {
+                        setRenewalPlans(normalizeWorkspacePlansCatalog(data.plans, isEn));
+                    }
+                    const initTierUpper = String(data.tier || 'PRO').trim().toUpperCase();
+                    if (initTierUpper === 'BASIC' || initTierUpper === 'PRO' || initTierUpper === 'PREMIUM') {
+                        setSelectedTier(initTierUpper);
+                    }
+                    setSelectedCycle(normalizeBillingCycle(data.cycle, 'MONTHLY'));
                     const savedCountry = (() => {
                         try {
                             return sessionStorage.getItem('torex_checkout_country_manual');
@@ -220,6 +249,7 @@ export const RenewalPayment = () => {
                         }
                         openFailureModal({
                             reason: data.failureReason || callbackFailure.reason || callbackFailure.statusCode,
+                            failureCode: data.failureCode || null,
                             method: data.paymentMethod || urlMethod || undefined,
                             reference: urlRef,
                         });
@@ -277,6 +307,7 @@ export const RenewalPayment = () => {
                     setMobileMessage(null);
                     openFailureModal({
                         reason: data.failureReason || (st === 'EXPIRED' ? 'expired' : 'failed'),
+                        failureCode: data.failureCode || null,
                         method: data.paymentMethod || pendingMethod || paymentMethod,
                         reference: targetRef,
                     });
@@ -366,6 +397,8 @@ export const RenewalPayment = () => {
         setFailedModal({ open: false, title: '', message: '' });
         try {
             const payload: Record<string, any> = {
+                tier: selectedTier,
+                cycle: selectedCycle,
                 paymentMethod: method,
                 returnUrl: `${window.location.origin}${localizeBrowserPath(`/subscription/payment/${encodeURIComponent(token)}`)}`,
             };
@@ -500,6 +533,25 @@ export const RenewalPayment = () => {
         );
     }
 
+    const selectedPlanConfig =
+        renewalPlans.find((p) => p.tier === selectedTier) || renewalPlans[0];
+    const dynamicAmountUsd = selectedPlanConfig
+        ? calculatePlanCyclePricing(selectedPlanConfig, selectedCycle).totalUsd
+        : Number(invoice.amountUsd);
+
+    const handleChangeRenewalPlan = (
+        nextTier: 'BASIC' | 'PRO' | 'PREMIUM',
+        nextCycle: WorkspaceBillingCycle,
+    ) => {
+        setSelectedTier(nextTier);
+        setSelectedCycle(nextCycle);
+        setActiveCrypto(null);
+        setActivePix(null);
+        setPendingRef(null);
+        setMobileMessage(null);
+        setPayError(null);
+    };
+
     const methodGridClass = getPaymentMethodGridClass(availableMethods.length);
     const dismissFailureModal = () => {
         setFailedModal({ open: false, title: '', message: '' });
@@ -512,9 +564,7 @@ export const RenewalPayment = () => {
         <div className="theme-light min-h-screen bg-white text-slate-900 pt-4 pb-8 sm:pt-6 sm:pb-10 px-4">
             <div className="max-w-2xl mx-auto space-y-5">
                 <div className="flex items-center justify-between gap-3">
-                    <div className="text-sm font-black tracking-wider uppercase text-slate-900">
-                        TOREX <span className="text-emerald-600">JOURNAL</span>
-                    </div>
+                    <Logo withWordmark={false} size="sm" to="/dashboard" />
                     <CheckoutLocationSwitcher
                         currentCode={countryCode}
                         onSelectLocation={handleSelectLocation}
@@ -529,11 +579,12 @@ export const RenewalPayment = () => {
                                 {isEn ? 'Subscription Renewal' : 'Renovação de Assinatura'}
                             </span>
                             <h1 className="text-2xl font-black text-slate-900 mt-0.5">
-                                {isEn ? `${invoice.tier} Plan` : `Plano ${invoice.tier}`}
+                                {isEn ? `${selectedTier} Plan` : `Plano ${selectedTier}`}
                             </h1>
                             <div className="text-xs text-slate-500 flex items-center gap-1.5 mt-1">
                                 <Calendar size={12} />
                                 <span>
+                                    {getCycleDisplayLabel(selectedCycle, isEn)} ·{' '}
                                     {new Date(invoice.dueDate).toLocaleDateString(
                                         isEn ? 'en-US' : 'pt-PT',
                                     )}
@@ -545,8 +596,84 @@ export const RenewalPayment = () => {
                                 {isEn ? 'Amount' : 'Valor'}
                             </span>
                             <span className="text-2xl font-mono font-black text-slate-900">
-                                ${Number(invoice.amountUsd).toFixed(2)} USD
+                                ${dynamicAmountUsd.toFixed(2)} USD
                             </span>
+                        </div>
+                    </div>
+
+                    {/* Free Plan & Cycle Choice for Renewal */}
+                    <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600">
+                                {isEn
+                                    ? 'Choose Plan & Billing Cycle'
+                                    : 'Escolha o Plano e o Ciclo de Renovação'}
+                            </span>
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                            {(['BASIC', 'PRO', 'PREMIUM'] as const).map((tierOpt) => {
+                                const tierPlan = renewalPlans.find((p) => p.tier === tierOpt);
+                                const active = selectedTier === tierOpt;
+                                const tierPrice = tierPlan
+                                    ? calculatePlanCyclePricing(tierPlan, selectedCycle).totalUsd
+                                    : null;
+                                return (
+                                    <button
+                                        key={tierOpt}
+                                        type="button"
+                                        onClick={() => handleChangeRenewalPlan(tierOpt, selectedCycle)}
+                                        className={`px-2.5 py-2 rounded-xl border text-left transition-all cursor-pointer ${
+                                            active
+                                                ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
+                                                : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                                        }`}
+                                    >
+                                        <div className="text-[11px] font-black">{tierOpt}</div>
+                                        {tierPrice != null && (
+                                            <div
+                                                className={`text-[10px] font-mono ${
+                                                    active ? 'text-indigo-100' : 'text-slate-500'
+                                                }`}
+                                            >
+                                                ${tierPrice.toFixed(2)}
+                                            </div>
+                                        )}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                            {WORKSPACE_BILLING_CYCLES.map((cycleOpt) => {
+                                const active = selectedCycle === cycleOpt;
+                                const optPricing = selectedPlanConfig
+                                    ? calculatePlanCyclePricing(selectedPlanConfig, cycleOpt)
+                                    : null;
+                                return (
+                                    <button
+                                        key={cycleOpt}
+                                        type="button"
+                                        onClick={() => handleChangeRenewalPlan(selectedTier, cycleOpt)}
+                                        className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold flex items-center justify-between gap-1 transition-all cursor-pointer ${
+                                            active
+                                                ? 'bg-slate-900 border-slate-900 text-white'
+                                                : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                                        }`}
+                                    >
+                                        <span className="truncate">
+                                            {getCycleDisplayLabel(cycleOpt, isEn, true)}
+                                        </span>
+                                        {optPricing && optPricing.discountPercent > 0 && (
+                                            <span
+                                                className={`text-[10px] font-extrabold shrink-0 ${
+                                                    active ? 'text-emerald-300' : 'text-emerald-600'
+                                                }`}
+                                            >
+                                                -{optPricing.discountPercent}%
+                                            </span>
+                                        )}
+                                    </button>
+                                );
+                            })}
                         </div>
                     </div>
 
@@ -646,7 +773,7 @@ export const RenewalPayment = () => {
                                 setSavePreference={() => {}}
                                 onSubmit={() => void submitRenewal(paymentMethod)}
                                 processing={processing}
-                                payableTotalUSD={invoice.amountUsd}
+                                payableTotalUSD={dynamicAmountUsd}
                                 errorMessage={payError}
                                 isEn={isEn}
                             />
@@ -660,7 +787,7 @@ export const RenewalPayment = () => {
                                 onNationalPhoneChange={setPhoneNumber}
                                 selectedIso2={countryCode}
                                 onCountryChange={handlePhoneCountrySync}
-                                payableTotalUSD={invoice.amountUsd}
+                                payableTotalUSD={dynamicAmountUsd}
                                 errorMessage={payError}
                                 isEn={isEn}
                             />
@@ -673,7 +800,7 @@ export const RenewalPayment = () => {
                                 onCountryChange={handlePhoneCountrySync}
                                 onSubmit={() => void submitRenewal('payfast')}
                                 processing={processing}
-                                payableTotalUSD={invoice.amountUsd}
+                                payableTotalUSD={dynamicAmountUsd}
                                 errorMessage={payError}
                                 isEn={isEn}
                             />
@@ -686,7 +813,7 @@ export const RenewalPayment = () => {
                                 onCountryChange={handlePhoneCountrySync}
                                 onSubmit={() => void submitRenewal('mb_way')}
                                 processing={processing}
-                                payableTotalUSD={invoice.amountUsd}
+                                payableTotalUSD={dynamicAmountUsd}
                                 eurRate={stripeEurRate}
                                 errorMessage={payError}
                                 isEn={isEn}
@@ -704,7 +831,7 @@ export const RenewalPayment = () => {
                                 eurRate={stripeEurRate}
                                 onSubmit={() => void submitRenewal(paymentMethod)}
                                 processing={processing}
-                                payableTotalUSD={invoice.amountUsd}
+                                payableTotalUSD={dynamicAmountUsd}
                                 errorMessage={payError}
                                 isEn={isEn}
                             />
@@ -714,7 +841,7 @@ export const RenewalPayment = () => {
                                 payerDocument={pixDocument}
                                 setPayerDocument={setPixDocument}
                                 activePixPayment={activePix}
-                                payableTotalUSD={invoice.amountUsd}
+                                payableTotalUSD={dynamicAmountUsd}
                                 processing={processing}
                                 checkingStatus={checkingStatus}
                                 cancelling={false}
@@ -736,7 +863,7 @@ export const RenewalPayment = () => {
                                 selectedCrypto={selectedCrypto}
                                 setSelectedCrypto={setSelectedCrypto}
                                 activePayment={activeCrypto}
-                                payableTotalUSD={invoice.amountUsd}
+                                payableTotalUSD={dynamicAmountUsd}
                                 processing={processing}
                                 checkingStatus={checkingStatus}
                                 cancelling={false}
@@ -754,12 +881,19 @@ export const RenewalPayment = () => {
                         )}
                     </div>
 
-                    <div className="pt-4 border-t border-slate-200 flex items-center justify-between text-[10px] text-slate-500 uppercase font-bold">
-                        <span className="inline-flex items-center gap-1.5">
-                            <ShieldCheck size={14} className="text-indigo-600" />
-                            {isEn ? 'Encrypted Checkout' : 'Pagamento Seguro'}
-                        </span>
-                        <span>USD</span>
+                    <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-4 text-[11px] font-semibold text-slate-500">
+                        <Link
+                            to="/privacy"
+                            className="hover:text-slate-900 underline-offset-4 hover:underline transition-colors"
+                        >
+                            {isEn ? 'Privacy Policy' : 'Política de Privacidade'}
+                        </Link>
+                        <Link
+                            to="/refund-policy"
+                            className="hover:text-slate-900 underline-offset-4 hover:underline transition-colors"
+                        >
+                            {isEn ? 'Refund Policy' : 'Política de Reembolso'}
+                        </Link>
                     </div>
                 </div>
             </div>

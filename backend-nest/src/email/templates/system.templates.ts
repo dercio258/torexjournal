@@ -1,5 +1,5 @@
 /**
- * Institutional Governance, Risk Alerts & System Communication Templates
+ * Governance, Risk Alerts & General System Email Templates
  * Covers: SYSTEM_ALERT, GENERAL_NOTIFICATION
  */
 
@@ -9,51 +9,25 @@ import {
     renderGreeting,
     renderHeading,
     renderKeyValueTable,
-    renderStatusEyebrow,
 } from './layout';
 import { EmailAccentTone, EmailTemplateDefinition, EmailTemplatePayloadMap } from './types';
-import { buildAppUrl, renderCleanParagraphs } from './utils';
+import { buildAppUrl, escapeHtml, normalizeEmailLocale, renderCleanParagraphs } from './utils';
 
-function resolveAlertCategory(rawType?: string): {
-    eyebrow: string;
-    category: string;
-    tone: EmailAccentTone;
-} {
+function resolveAlertTone(rawType?: string): EmailAccentTone {
     const normalized = (rawType || '').toLowerCase();
-
     if (normalized.includes('risk') || normalized.includes('drawdown') || normalized.includes('loss')) {
-        return {
-            eyebrow: 'Controle de Risco',
-            category: 'Governança de Risco',
-            tone: 'crimson',
-        };
+        return 'crimson';
     }
     if (normalized.includes('discipline') || normalized.includes('rule') || normalized.includes('warning')) {
-        return {
-            eyebrow: 'Aderência Operacional',
-            category: 'Disciplina Operacional',
-            tone: 'amber',
-        };
+        return 'amber';
     }
     if (normalized.includes('psychology') || normalized.includes('mental') || normalized.includes('insight')) {
-        return {
-            eyebrow: 'Análise Comportamental',
-            category: 'Gestão Comportamental',
-            tone: 'blue',
-        };
+        return 'blue';
     }
     if (normalized.includes('performance') || normalized.includes('coaching') || normalized.includes('success')) {
-        return {
-            eyebrow: 'Indicador de Performance',
-            category: 'Performance',
-            tone: 'emerald',
-        };
+        return 'emerald';
     }
-    return {
-        eyebrow: 'Notificação Operacional',
-        category: 'Monitoramento',
-        tone: 'slate',
-    };
+    return 'slate';
 }
 
 export const systemTemplates: {
@@ -62,52 +36,88 @@ export const systemTemplates: {
     >;
 } = {
     SYSTEM_ALERT: {
-        category: 'Monitoramento',
-        tone: (data) => resolveAlertCategory(data.type).tone,
-        subject: (data) =>
-            data.subject ||
-            `${data.title || 'Alerta Operacional'} — Torex Journal`,
-        preheader: (data) =>
-            (data.message || data.title || 'Atualização registrada no monitoramento da sua conta.')
+        category: '',
+        tone: (data) => resolveAlertTone(data.type),
+        subject: (data, locale) => {
+            if (data.subject) return data.subject;
+            const isEn = normalizeEmailLocale(locale ?? (data as any)?.locale) === 'en';
+            return isEn
+                ? `${data.title || 'Account alert'} — Torex Journal`
+                : `${data.title || 'Ponto de atenção na sua conta'} — Torex Journal`;
+        },
+        preheader: (data, locale) => {
+            const isEn = normalizeEmailLocale(locale ?? (data as any)?.locale) === 'en';
+            const fallback = isEn
+                ? 'We recorded an important signal on your account.'
+                : 'Registamos um sinal importante na sua conta.';
+            return (data.message || data.title || fallback)
                 .replace(/\s+/g, ' ')
-                .slice(0, 140),
-        renderBody: (data) => {
-            const meta = resolveAlertCategory(data.type);
-            const targetUrl = buildAppUrl(data.actionUrl || '/dashboard');
-            const buttonLabel = data.actionLabel || 'Verificar no Painel';
+                .slice(0, 140);
+        },
+        renderBody: (data, locale) => {
+            const resolvedLocale = normalizeEmailLocale(locale ?? (data as any)?.locale);
+            const isEn = resolvedLocale === 'en';
+            const tone = resolveAlertTone(data.type);
+            const targetUrl = buildAppUrl(data.actionUrl || '/dashboard', undefined, resolvedLocale);
+            const buttonLabel =
+                data.actionLabel || (isEn ? 'Open dashboard' : 'Abrir painel');
 
             return `
-                ${renderStatusEyebrow(meta.eyebrow, meta.tone)}
-                ${renderHeading(data.title || 'Alerta de monitoramento operacional')}
-                ${renderGreeting(data.userName)}
+                ${renderHeading(data.title || (isEn ? 'Important alert on your account' : 'Ponto de atenção na sua conta'))}
+                ${renderGreeting(data.userName, resolvedLocale)}
                 <p class="body-p">
-                    O motor de monitoramento do Torex Journal registrou um evento relevante com base nos parâmetros configurados na sua conta:
+                    ${
+                        isEn
+                            ? 'We detected an important event in your trading activity based on your configured profile rules:'
+                            : 'Identificamos um evento importante nas suas operações de acordo com as regras definidas no seu perfil:'
+                    }
                 </p>
-                ${renderCalloutBox(data.message || '', meta.tone)}
-                ${renderActionButton(buttonLabel, targetUrl, meta.tone)}
+                ${renderCalloutBox(data.message || '', tone)}
+                ${renderActionButton(buttonLabel, targetUrl, tone)}
             `;
         },
     },
 
     GENERAL_NOTIFICATION: {
-        category: 'Comunicado',
+        category: '',
         tone: 'slate',
-        subject: (data) =>
-            data.subject || `${data.title || 'Comunicado Institucional'} — Torex Journal`,
-        preheader: (data) =>
-            (data.message || data.title || 'Comunicado oficial do Torex Journal.')
+        subject: (data, locale) => {
+            if (data.subject) return data.subject;
+            const isEn = normalizeEmailLocale(locale ?? (data as any)?.locale) === 'en';
+            return isEn
+                ? `${data.title || 'Torex Journal Update'} — Torex Journal`
+                : `${data.title || 'Novidade do Torex Journal'} — Torex Journal`;
+        },
+        preheader: (data, locale) => {
+            const isEn = normalizeEmailLocale(locale ?? (data as any)?.locale) === 'en';
+            const fallback = isEn
+                ? 'You have a new update on Torex Journal.'
+                : 'Temos uma atualização para você no Torex Journal.';
+            return (data.message || data.title || fallback)
                 .replace(/[*👉👈]/g, '')
                 .replace(/\s+/g, ' ')
-                .slice(0, 140),
+                .slice(0, 140);
+        },
         footerNote: (data) => data.footerText,
-        renderBody: (data) => {
-            const eyebrow = data.subtitle || 'Comunicado Institucional';
-            const buttonUrl = data.buttonUrl ? buildAppUrl(data.buttonUrl) : undefined;
+        renderBody: (data, locale) => {
+            const resolvedLocale = normalizeEmailLocale(locale ?? (data as any)?.locale);
+            const isEn = resolvedLocale === 'en';
+            const buttonUrl = data.buttonUrl
+                ? buildAppUrl(data.buttonUrl, undefined, resolvedLocale)
+                : undefined;
+            const showSubtitle =
+                data.subtitle &&
+                data.subtitle.trim() &&
+                data.subtitle.trim().toLowerCase() !== (data.title || '').trim().toLowerCase();
 
             return `
-                ${renderStatusEyebrow(eyebrow, 'slate')}
-                ${renderHeading(data.title || 'Comunicado Institucional')}
-                ${renderGreeting(data.userName)}
+                ${renderHeading(data.title || (isEn ? 'Torex Journal Update' : 'Atualização do Torex Journal'))}
+                ${
+                    showSubtitle
+                        ? `<p style="margin: -10px 0 18px 0; font-size: 13px; color: #6B7280;">${escapeHtml(data.subtitle)}</p>`
+                        : ''
+                }
+                ${renderGreeting(data.userName, resolvedLocale)}
                 ${renderCleanParagraphs(data.message || '')}
                 ${
                     data.metadata && data.metadata.length > 0
@@ -123,7 +133,7 @@ export const systemTemplates: {
                 ${
                     buttonUrl
                         ? renderActionButton(
-                              data.buttonLabel || 'Acessar Painel',
+                              data.buttonLabel || (isEn ? 'Open dashboard' : 'Abrir painel'),
                               buttonUrl,
                               'slate',
                           )

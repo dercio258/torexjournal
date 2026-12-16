@@ -1,7 +1,9 @@
 import {
     BadRequestException,
     ForbiddenException,
+    HttpException,
     Injectable,
+    InternalServerErrorException,
     Logger,
     NotFoundException,
     OnModuleInit,
@@ -70,6 +72,8 @@ import {
 } from './ai-vector-schema';
 
 const REPLY_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutos
+export const AI_JOB_TIMEOUT_MS = 420_000; // 420s (> 400s mínimo exigido antes de timeout)
+export const AI_STALE_JOB_CUTOFF_MS = 480_000; // 480s (8 min) para jobs verdadeiramente órfãos
 
 @Injectable()
 export class TorexAiChatService implements OnModuleInit {
@@ -184,8 +188,8 @@ export class TorexAiChatService implements OnModuleInit {
         this.lastStaleRecoveryCheckAt = now;
 
         try {
-            // Só jobs realmente órfãos (bem acima do guarda de getJobStatus): nunca interromper um job ativo
-            const cutoff = new Date(now - 5 * 60 * 1000);
+            // Só jobs realmente órfãos (bem acima do guarda de 420s de getJobStatus): nunca interromper um job ativo
+            const cutoff = new Date(now - AI_STALE_JOB_CUTOFF_MS);
             const staleJobs = await this.jobRepo.find({
                 where: {
                     status: 'PROCESSING',
@@ -202,11 +206,15 @@ export class TorexAiChatService implements OnModuleInit {
                         content: AI_SUPPORT_FALLBACK_MESSAGE,
                         intent: 'support_fallback',
                         provider: 'system_recovery',
-                        metadata: { creditsUsed: 0 },
+                        metadata: {
+                            creditsUsed: 0,
+                            failureReason: 'STALE_TIMEOUT',
+                            timeoutSeconds: Math.round(AI_STALE_JOB_CUTOFF_MS / 1000),
+                        },
                     })
                 );
                 job.assistantMessageId = fallbackMsg.id;
-                job.status = 'COMPLETED';
+                job.status = 'FAILED';
                 job.creditsUsed = 0;
                 await this.jobRepo.save(job);
             }
@@ -484,6 +492,8 @@ export class TorexAiChatService implements OnModuleInit {
             throw new NotFoundException('Processamento não encontrado');
         }
 
+        const elapsedMs = Math.max(0, Date.now() - new Date(job.createdAt).getTime());
+
         if (job.status === 'PROCESSING') {
             const existingPresence = this.jobPresence.get(jobId);
             this.jobPresence.set(jobId, {
@@ -496,13 +506,9 @@ export class TorexAiChatService implements OnModuleInit {
             });
         }
 
-        // Auto-recuperação caso tenha ultrapassado 210s sem conclusão.
-        // Análises encadeadas (router + analista + contingência Qwen) podem exigir tempo adicional;
-        // um guarda curto demais gravava o aviso de suporte enquanto a resposta real ainda estava a ser gerada.
-        if (
-            job.status === 'PROCESSING' &&
-            Date.now() - new Date(job.createdAt).getTime() > 210_000
-        ) {
+        // Guarda de timeout real (>= 400s): só falha após 420s sem conclusão no servidor.
+        // Mantém o chat em processamento até receber a resposta real da IA ou atingir o timeout mínimo.
+        if (job.status === 'PROCESSING' && elapsedMs >= AI_JOB_TIMEOUT_MS) {
             const fallbackMsg = await this.messageRepo.save(
                 this.messageRepo.create({
                     sessionId: job.sessionId,
@@ -510,11 +516,15 @@ export class TorexAiChatService implements OnModuleInit {
                     content: AI_SUPPORT_FALLBACK_MESSAGE,
                     intent: 'support_fallback',
                     provider: 'system_timeout_guard',
-                    metadata: { creditsUsed: 0 },
+                    metadata: {
+                        creditsUsed: 0,
+                        failureReason: 'TIMEOUT',
+                        timeoutSeconds: Math.round(AI_JOB_TIMEOUT_MS / 1000),
+                    },
                 })
             );
             job.assistantMessageId = fallbackMsg.id;
-            job.status = 'COMPLETED';
+            job.status = 'FAILED';
             job.creditsUsed = 0;
             await this.jobRepo.save(job);
         }
@@ -525,6 +535,7 @@ export class TorexAiChatService implements OnModuleInit {
                 sessionId: job.sessionId,
                 userMessageId: job.userMessageId,
                 status: 'PROCESSING' as const,
+                elapsedMs,
             };
         }
 
@@ -532,7 +543,7 @@ export class TorexAiChatService implements OnModuleInit {
             this.sessionRepo.findOne({
                 where: { id: job.sessionId, userId },
             }),
-            job.assistantMessageId
+            job.assistantMessageId && typeof (this.messageRepo as any)?.findOne === 'function'
                 ? this.messageRepo.findOne({
                       where: {
                           id: job.assistantMessageId,
@@ -543,11 +554,41 @@ export class TorexAiChatService implements OnModuleInit {
             this.aiCreditsService.getCreditStatus(userId),
         ]);
 
+        if (job.status === 'FAILED') {
+            return {
+                jobId: job.id,
+                sessionId: job.sessionId,
+                userMessageId: job.userMessageId,
+                status: 'FAILED' as const,
+                elapsedMs,
+                errorReason:
+                    assistantMessage?.metadata?.failureReason || 'SERVER_ERROR',
+                errorMessage:
+                    assistantMessage?.content || AI_SUPPORT_FALLBACK_MESSAGE,
+                session,
+                assistantMessage,
+                creditsUsed: 0,
+                credits,
+            };
+        }
+
+        // Evita condição de corrida onde o job concluiu antes da persistência visível da mensagem
+        if (!assistantMessage && elapsedMs < AI_JOB_TIMEOUT_MS) {
+            return {
+                jobId: job.id,
+                sessionId: job.sessionId,
+                userMessageId: job.userMessageId,
+                status: 'PROCESSING' as const,
+                elapsedMs,
+            };
+        }
+
         return {
             jobId: job.id,
             sessionId: job.sessionId,
             userMessageId: job.userMessageId,
             status: 'COMPLETED' as const,
+            elapsedMs,
             session,
             assistantMessage,
             creditsUsed: job.creditsUsed,
@@ -669,54 +710,9 @@ export class TorexAiChatService implements OnModuleInit {
         return this.fallbackReplyStore;
     }
 
-    private buildEphemeralFallbackResponse(
-        userId: string,
-        question: string,
-        sessionId?: string | null,
-        accountId?: string | null,
-        locale: 'pt' | 'en' = 'pt'
-    ) {
-        const isEn = locale === 'en';
-        const nowIso = new Date();
-        const fallbackSessionId = sessionId || `fallback-${Date.now()}`;
-        return {
-            session: {
-                id: fallbackSessionId,
-                userId,
-                accountId: accountId || null,
-                title: this.buildSessionTitle(question, locale),
-                createdAt: nowIso,
-                updatedAt: nowIso,
-            },
-            userMessage: {
-                id: `u-fb-${Date.now()}`,
-                sessionId: fallbackSessionId,
-                role: 'user' as const,
-                content: question,
-                intent: 'user_query',
-                provider: 'client',
-                metadata: {},
-                createdAt: nowIso,
-            },
-            assistantMessage: {
-                id: `a-fb-${Date.now()}`,
-                sessionId: fallbackSessionId,
-                role: 'assistant' as const,
-                content: isEn
-                    ? AI_SUPPORT_FALLBACK_MESSAGE_EN
-                    : AI_SUPPORT_FALLBACK_MESSAGE,
-                intent: 'support_fallback',
-                provider: 'system_guard',
-                metadata: {},
-                createdAt: nowIso,
-            },
-            creditsUsed: 0,
-        };
-    }
-
     /**
      * Núcleo unificado de geração e persistência da resposta do assistente na `session.id` exata.
-     * Nunca lança exceção não tratada — em qualquer falha grava `AI_SUPPORT_FALLBACK_MESSAGE` na conversa correta.
+     * Propaga erros reais de créditos, validação ou servidor para o caller tratar sem mascarar com fallback instantâneo.
      */
     private async generateWithProfile(
         ctx: Parameters<TorexAiChatService['generateAndPersistAssistantReply']>[0]
@@ -994,9 +990,6 @@ export class TorexAiChatService implements OnModuleInit {
         } = ctx;
         const locale: 'pt' | 'en' = ctx.locale === 'en' ? 'en' : 'pt';
         const isEn = locale === 'en';
-        const fallbackSupportText = isEn
-            ? AI_SUPPORT_FALLBACK_MESSAGE_EN
-            : AI_SUPPORT_FALLBACK_MESSAGE;
 
         const hasAtomicReserve =
             typeof (this.aiCreditsService as any)?.reserveCredits === 'function' &&
@@ -1029,55 +1022,37 @@ export class TorexAiChatService implements OnModuleInit {
                 reservedAmount = reservation.reserved ? reservation.reservedAmount : 0;
                 if (!reservation.reserved || !liveCredits.canInteract) {
                     settled = true;
-                    const assistantMsg = await this.messageRepo.save(
-                        this.messageRepo.create({
-                            sessionId: session.id,
-                            role: 'assistant',
-                            content: fallbackSupportText,
-                            intent: 'support_fallback',
-                            provider: 'system_guard',
-                            metadata: { creditsUsed: 0, failureReason: 'NO_CREDITS' },
-                        })
-                    );
-
-                    await this.sessionRepo.update(
-                        { id: session.id },
-                        { updatedAt: new Date() }
-                    );
-
-                    return {
-                        assistantMessage: assistantMsg,
-                        creditsUsed: 0,
+                    throw new ForbiddenException({
+                        statusCode: 403,
+                        code:
+                            liveCredits.dailyLimit <= 0
+                                ? 'NO_ACTIVE_PLAN_FOR_AI'
+                                : 'INSUFFICIENT_AI_CREDITS',
+                        message:
+                            isEn
+                                ? 'You do not have enough AI credits remaining.'
+                                : 'Você não possui créditos AI disponíveis.',
                         credits: liveCredits,
-                    };
+                    });
                 }
             } else {
                 liveCredits = await this.aiCreditsService.getCreditStatus(userId);
 
-                // 1. Sem créditos ou sem plano ativo -> mensagem oficial de suporte
+                // 1. Sem créditos ou sem plano ativo -> bloqueia sem gravar fallback instantâneo no chat
                 if (!liveCredits.canInteract || liveCredits.creditsRemaining <= 0) {
                     settled = true;
-                    const assistantMsg = await this.messageRepo.save(
-                        this.messageRepo.create({
-                            sessionId: session.id,
-                            role: 'assistant',
-                            content: fallbackSupportText,
-                            intent: 'support_fallback',
-                            provider: 'system_guard',
-                            metadata: { creditsUsed: 0, failureReason: 'NO_CREDITS' },
-                        })
-                    );
-
-                    await this.sessionRepo.update(
-                        { id: session.id },
-                        { updatedAt: new Date() }
-                    );
-
-                    return {
-                        assistantMessage: assistantMsg,
-                        creditsUsed: 0,
+                    throw new ForbiddenException({
+                        statusCode: 403,
+                        code:
+                            liveCredits.dailyLimit <= 0
+                                ? 'NO_ACTIVE_PLAN_FOR_AI'
+                                : 'INSUFFICIENT_AI_CREDITS',
+                        message:
+                            isEn
+                                ? 'You do not have enough AI credits remaining.'
+                                : 'Você não possui créditos AI disponíveis.',
                         credits: liveCredits,
-                    };
+                    });
                 }
             }
 
@@ -1517,7 +1492,7 @@ export class TorexAiChatService implements OnModuleInit {
 
                 // 1 retry automático se falhar por oscilação transitória de rede/provedor
                 if (geminiResult?.failed) {
-                    await new Promise((r) => setTimeout(r, 600));
+                    await new Promise((r) => setTimeout(r, 1500));
                     geminiResult =
                         await this.llmProvider.generateGeminiAnalysis({
                             systemPrompt: compiledGeminiPrompt.systemPrompt,
@@ -1699,34 +1674,13 @@ export class TorexAiChatService implements OnModuleInit {
             if (!settled && reservedAmount > 0) {
                 await settleCredits(0).catch(() => undefined);
             }
+            if (err instanceof HttpException) {
+                throw err;
+            }
             this.logger.error(
                 `[TorexAiChatService] Falha interna na sessão ${session.id}: ${(err as Error).message}`
             );
-            const fallbackMsg = await this.messageRepo.save(
-                this.messageRepo.create({
-                    sessionId: session.id,
-                    role: 'assistant',
-                    content: fallbackSupportText,
-                    intent: 'support_fallback',
-                    provider: 'system_guard',
-                    metadata: {
-                        creditsUsed: 0,
-                        failureReason: 'EXCEPTION',
-                        failureDetail: String((err as Error)?.message || err).slice(0, 300),
-                    },
-                })
-            );
-
-            await this.sessionRepo.update(
-                { id: session.id },
-                { updatedAt: new Date() }
-            );
-
-            return {
-                assistantMessage: fallbackMsg,
-                creditsUsed: 0,
-                credits: initialCreditStatus,
-            };
+            throw err;
         }
     }
 
@@ -1860,7 +1814,7 @@ export class TorexAiChatService implements OnModuleInit {
                 });
                 if (
                     existingActive &&
-                    Date.now() - new Date(existingActive.createdAt).getTime() < 210_000
+                    Date.now() - new Date(existingActive.createdAt).getTime() < AI_JOB_TIMEOUT_MS
                 ) {
                     const [existingSession, existingUserMsg] = await Promise.all([
                         this.sessionRepo.findOne({ where: { id: normalizedSid, userId: params.userId } }),
@@ -1948,23 +1902,17 @@ export class TorexAiChatService implements OnModuleInit {
                 credits: creditStatus,
             };
         } catch (err) {
-            if (err instanceof ForbiddenException || err instanceof BadRequestException) {
+            if (err instanceof HttpException) {
                 throw err;
             }
             this.logger.error(
                 `[TorexAiChatService] Erro ao enfileirar mensagem assíncrona: ${(err as Error).message}`
             );
-            return {
-                async: false as const,
-                status: 'COMPLETED' as const,
-                ...this.buildEphemeralFallbackResponse(
-                    params.userId,
-                    rawTrimmed.slice(0, 50),
-                    params.sessionId,
-                    params.accountId,
-                    locale
-                ),
-            };
+            throw new InternalServerErrorException(
+                locale === 'en'
+                    ? 'Internal server error while starting Torex AI processing.'
+                    : 'Erro interno do servidor ao iniciar o processamento da Torex AI.'
+            );
         }
     }
 
@@ -2027,6 +1975,8 @@ export class TorexAiChatService implements OnModuleInit {
             this.logger.error(
                 `[TorexAiChatService] Erro crítico no job assíncrono ${ctx.jobId}: ${(err as Error).message}`
             );
+            const failureReason =
+                err instanceof ForbiddenException ? 'NO_CREDITS' : 'SERVER_ERROR';
             try {
                 const existingJob = await this.jobRepo.findOne({
                     where: { id: ctx.jobId },
@@ -2041,17 +1991,17 @@ export class TorexAiChatService implements OnModuleInit {
                                     ? AI_SUPPORT_FALLBACK_MESSAGE_EN
                                     : AI_SUPPORT_FALLBACK_MESSAGE,
                             intent: 'support_fallback',
-                            provider: 'system_guard',
+                            provider: 'system_error',
                             metadata: {
                                 creditsUsed: 0,
-                                failureReason: 'JOB_CRASH',
+                                failureReason,
                                 failureDetail: String((err as Error)?.message || err).slice(0, 300),
                             },
                         })
                     );
                     existingJob.assistantMessageId = fbMsg.id;
                     existingJob.creditsUsed = 0;
-                    existingJob.status = 'COMPLETED';
+                    existingJob.status = 'FAILED';
                     await this.jobRepo.save(existingJob);
                 }
             } catch {
@@ -2152,18 +2102,16 @@ export class TorexAiChatService implements OnModuleInit {
                 credits: result.credits,
             };
         } catch (err) {
-            if (err instanceof ForbiddenException || err instanceof BadRequestException) {
+            if (err instanceof HttpException) {
                 throw err;
             }
             this.logger.error(
                 `[TorexAiChatService] Erro ao processar mensagem síncrona: ${(err as Error).message}`
             );
-            return this.buildEphemeralFallbackResponse(
-                params.userId,
-                rawTrimmed.slice(0, 50),
-                params.sessionId,
-                params.accountId,
-                locale
+            throw new InternalServerErrorException(
+                locale === 'en'
+                    ? 'Internal server error while processing your message.'
+                    : 'Erro interno do servidor ao processar a sua mensagem.'
             );
         }
     }

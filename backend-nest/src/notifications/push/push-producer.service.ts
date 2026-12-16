@@ -21,6 +21,8 @@ export interface WebPushDispatchPayload {
     tag: string;
     icon?: string;
     clickToken?: string;
+    actionLabel?: string;
+    priority?: 'normal' | 'high';
     moderationMode?: PushModerationMode;
 }
 
@@ -98,6 +100,10 @@ const CATEGORY_COOLDOWN_MS: Record<string, number> = {
     'stale-import': 72 * 3600_000,
     'torex-ai-reply': 60_000,
     'idle-account-warning': 24 * 3600_000,
+    'crm-retention': 24 * 3600_000,
+    'behavior-alert': 2 * 3600_000,
+    'sync-alert': 4 * 3600_000,
+    'test-push': 10_000,
     broadcast: 2 * 3600_000,
     welcome: 365 * 86_400_000,
 };
@@ -731,5 +737,61 @@ export class PushProducerService {
             tag: 'idle-account-warning',
         });
         return true;
+    }
+
+    async enqueueSystemTriggerPush(params: {
+        userId: string;
+        title: string;
+        body: string;
+        url: string;
+        tag: string;
+        category: string;
+        actionLabel?: string;
+        bypassGlobalCooldown?: boolean;
+        priority?: 'normal' | 'high';
+    }): Promise<boolean> {
+        if (!params.userId || !params.title || !params.body) return false;
+        const allowed = await this.reservePushQuota(params.userId, params.category, {
+            bypassGlobalCooldown: Boolean(params.bypassGlobalCooldown),
+        });
+        if (!allowed) return false;
+
+        await this.enqueueRawPush({
+            userId: params.userId,
+            title: params.title,
+            body: params.body,
+            url: params.url || '/dashboard',
+            tag: params.tag || params.category,
+            actionLabel: params.actionLabel,
+            priority: params.priority || 'normal',
+        });
+        return true;
+    }
+
+    async sendTestPush(
+        userId: string,
+        locale?: string,
+    ): Promise<{ queued: boolean; activeDevices: number; reason?: string }> {
+        if (!userId) return { queued: false, activeDevices: 0, reason: 'missing_user' };
+        const activeDevices = await this.subRepo.count({
+            where: { userId, isActive: true },
+        });
+        if (activeDevices === 0) {
+            return { queued: false, activeDevices: 0, reason: 'no_active_devices' };
+        }
+
+        const isEn = locale === 'en';
+        await this.enqueueRawPush({
+            userId,
+            title: isEn ? 'Torex Push Test Active' : 'Teste Push Torex Ativo',
+            body: isEn
+                ? 'Your device is ready to receive smart trade sync, behavioral and risk notifications.'
+                : 'Este dispositivo esta pronto para receber alertas inteligentes de operacoes, comportamento e risco.',
+            url: '/dashboard?from=push_test',
+            tag: 'test-push',
+            actionLabel: isEn ? 'Open Torex' : 'Abrir Torex',
+            priority: 'high',
+        });
+        return { queued: true, activeDevices };
     }
 }

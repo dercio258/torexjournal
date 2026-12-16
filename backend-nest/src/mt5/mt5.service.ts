@@ -158,6 +158,14 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
                                 .set(cooldownKey, '1', 12 * 60 * 60 * 1000)
                                 .catch(() => {});
 
+                            this.eventEmitter.emit('mt5.sync.disconnected', {
+                                userId: account.userId,
+                                accountId: account.id,
+                                accountName: account.name || account.mt5Id,
+                                broker: account.broker || 'MT5',
+                                mt5Id: account.mt5Id,
+                            });
+
                             await this.emailProducer.enqueue(user.email, 'MT5_STATUS', {
                                 userName: user.name || undefined,
                                 mt5Id: account.mt5Id,

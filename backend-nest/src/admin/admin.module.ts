@@ -10,6 +10,7 @@ import { AdminAuditService } from './admin-audit.service';
 import { AdminFinanceService } from './admin-finance.service';
 import { AdminCrmService } from './admin-crm.service';
 import { AdminCompanyService } from './admin-company.service';
+import { AdminAccountsService } from './admin-accounts.service';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { UsersModule } from '../users/users.module';
 import { PaymentModule } from '../payment/payment.module';
@@ -35,6 +36,7 @@ import { CompanyProfitAllocationEntity } from './entities/company-profit-allocat
 import { CompanyExpenseEntity } from './entities/company-expense.entity';
 import { CompanyMonthlyPayoutEntity } from './entities/company-monthly-payout.entity';
 import { CompanyMonthlyLogEntity } from './entities/company-monthly-log.entity';
+import { AdminAccountEntity } from './entities/admin-account.entity';
 
 @Module({
     imports: [
@@ -54,6 +56,7 @@ import { CompanyMonthlyLogEntity } from './entities/company-monthly-log.entity';
             CompanyExpenseEntity,
             CompanyMonthlyPayoutEntity,
             CompanyMonthlyLogEntity,
+            AdminAccountEntity,
         ]),
         UsersModule,
         PaymentModule,
@@ -90,6 +93,8 @@ import { CompanyMonthlyLogEntity } from './entities/company-monthly-log.entity';
         AdminFinanceService,
         AdminCrmService,
         AdminCompanyService,
+        AdminAccountsService,
     ],
+    exports: [AdminAccountsService],
 })
 export class AdminModule {}

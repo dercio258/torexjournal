@@ -200,6 +200,13 @@ export class PushNotificationsController {
         return { success: true };
     }
 
+    @UseGuards(JwtAuthGuard)
+    @Throttle({ default: { limit: 6, ttl: 60000 } })
+    @Post('test')
+    async sendTestPush(@Request() req, @Body() body?: { locale?: 'pt' | 'en' }) {
+        return this.pushProducer.sendTestPush(req.user.id, body?.locale);
+    }
+
     @Throttle({ default: { limit: 60, ttl: 60000 } })
     @Post('track')
     async trackInteraction(@Body() body: TrackPushInteractionDto) {

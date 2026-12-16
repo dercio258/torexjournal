@@ -2,16 +2,17 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
-import { ShieldCheck, Calendar, Key, ArrowLeft, Sun, Moon } from 'lucide-react';
+import { ShieldCheck, Calendar, Key, ArrowLeft, Sun, Moon, Eye } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
 import api from '../../api';
-import { isValidAdminToken } from '../../lib/adminAuth';
+import { AdminRoleType, isValidAdminToken } from '../../lib/adminAuth';
 import { CloudflareTurnstile } from '../../components/auth/CloudflareTurnstile';
 
 export const AdminLogin = () => {
     const navigate = useNavigate();
     const { theme, toggleTheme } = useTheme();
     const [step, setStep] = useState<'login' | 'otp'>('login');
+    const [adminType, setAdminType] = useState<AdminRoleType>('SUPER_ADMIN');
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [date, setDate] = useState('');
@@ -48,6 +49,7 @@ export const AdminLogin = () => {
                 email,
                 pass: password,
                 date,
+                adminType,
                 ...(turnstileToken ? { turnstileToken } : {}),
             });
 
@@ -78,6 +80,7 @@ export const AdminLogin = () => {
             const res = await api.post('/admin/auth/verify', {
                 email,
                 otp,
+                adminType,
             });
 
             if (res.data.success && res.data.token) {
@@ -132,6 +135,55 @@ export const AdminLogin = () => {
                             )}
 
                             <form onSubmit={handleLogin} className="space-y-4">
+                                <div>
+                                    <label className="block text-xs font-semibold uppercase tracking-wider text-fg-muted mb-1.5">
+                                        Tipo de Acesso
+                                    </label>
+                                    <div className="grid grid-cols-2 gap-2.5">
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setAdminType('SUPER_ADMIN');
+                                                setError('');
+                                            }}
+                                            className={`flex flex-col items-start rounded-xl border px-3.5 py-2.5 text-left transition-all ${
+                                                adminType === 'SUPER_ADMIN'
+                                                    ? 'border-accent bg-accent/10 text-fg shadow-xs'
+                                                    : 'border-line bg-canvas text-fg-muted hover:border-line-strong hover:text-fg'
+                                            }`}
+                                        >
+                                            <div className="flex items-center gap-1.5 text-xs font-bold">
+                                                <ShieldCheck className="h-3.5 w-3.5 text-accent-fg shrink-0" />
+                                                Super Admin
+                                            </div>
+                                            <span className="mt-0.5 text-[11px] text-fg-subtle leading-tight">
+                                                Leitura, edição e gestão total
+                                            </span>
+                                        </button>
+
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setAdminType('AUDITOR');
+                                                setError('');
+                                            }}
+                                            className={`flex flex-col items-start rounded-xl border px-3.5 py-2.5 text-left transition-all ${
+                                                adminType === 'AUDITOR'
+                                                    ? 'border-amber-500/60 bg-amber-500/10 text-fg shadow-xs'
+                                                    : 'border-line bg-canvas text-fg-muted hover:border-line-strong hover:text-fg'
+                                            }`}
+                                        >
+                                            <div className="flex items-center gap-1.5 text-xs font-bold">
+                                                <Eye className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                                                Auditor
+                                            </div>
+                                            <span className="mt-0.5 text-[11px] text-fg-subtle leading-tight">
+                                                Auditoria geral · Somente leitura
+                                            </span>
+                                        </button>
+                                    </div>
+                                </div>
+
                                 <div>
                                     <label className="block text-xs font-semibold uppercase tracking-wider text-fg-muted mb-1.5">
                                         Email
@@ -205,6 +257,19 @@ export const AdminLogin = () => {
                                 </div>
                                 <h1 className="text-2xl font-bold tracking-tight text-fg">Verificação OTP</h1>
                                 <p className="text-fg-muted text-sm mt-1">Digite o código de 6 dígitos enviado ao seu e-mail.</p>
+                                <div className="mt-3 inline-flex items-center gap-1.5 rounded-full border border-line bg-surface-2 px-3 py-1 text-[11px] font-semibold text-fg">
+                                    {adminType === 'AUDITOR' ? (
+                                        <>
+                                            <Eye className="h-3.5 w-3.5 text-amber-500" />
+                                            <span>Perfil: Auditor · Somente Leitura</span>
+                                        </>
+                                    ) : (
+                                        <>
+                                            <ShieldCheck className="h-3.5 w-3.5 text-accent-fg" />
+                                            <span>Perfil: Super Admin · Acesso Total</span>
+                                        </>
+                                    )}
+                                </div>
                             </div>
 
                             {successMessage && (

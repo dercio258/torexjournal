@@ -136,8 +136,8 @@ export const ExchangeRatesPanel = ({ onRatesUpdated }: ExchangeRatesPanelProps) 
             )}
 
             <AdminSectionCard
-                title="Central de Cotações por Moeda (Base 1.00 USD / USDT)"
-                subtitle="Configure taxas manuais ou automáticas com spread. Impacta checkout M-Pesa, e-Mola, PayFast, PIX e folha de equipe."
+                title="Cotações por Moeda (Base 1 USD)"
+                subtitle="Taxas e spread aplicados ao checkout"
                 icon={<ArrowRightLeft className="h-4 w-4" />}
                 actions={
                     <Button
@@ -216,8 +216,8 @@ export const ExchangeRatesPanel = ({ onRatesUpdated }: ExchangeRatesPanelProps) 
             {/* Multi-currency Pricing Matrix */}
             {matrix.length > 0 && (
                 <AdminSectionCard
-                    title="Matriz Organizada de Preços Multi-Moeda"
-                    subtitle="Valores exatos aplicados ao usuário em USD (base) e equivalentes locais pelas cotações acima."
+                    title="Matriz de Preços Multi-Moeda"
+                    subtitle="Preços USD e equivalentes locais"
                     icon={<Globe className="h-4 w-4" />}
                     noPadding
                 >

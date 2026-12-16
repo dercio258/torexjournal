@@ -179,5 +179,22 @@ describe('Attribution & Analytics Tracking', () => {
                 service.trackEmailClick('abc123', 'https://evil.example/phish', 'deadbeef', 'cta'),
             ).rejects.toThrow(BadRequestException);
         });
+
+        it('preserves RFC 8058 unsubscribe links untouched without wrapping in click tracking', async () => {
+            const service = buildService();
+            const unsubUrl = 'https://torexjournal.com/en/unsubscribe?token=signed.token';
+            const html = `<!doctype html><html><body><a href="https://torexjournal.com/dashboard">Dashboard</a><a href="${unsubUrl}">Unsubscribe</a></body></html>`;
+
+            const decorated = await service.createEmailTrackingTokenAndDecorateHtml({
+                to: 'trader@example.com',
+                template: 'WEEKLY_SUMMARY',
+                subject: 'Weekly Summary',
+                html,
+            });
+
+            expect(decorated.html).toContain(`href="${unsubUrl}"`);
+            expect(decorated.html).toContain('/api/track/email/click?');
+            expect(decorated.html).not.toContain(encodeURIComponent(unsubUrl));
+        });
     });
 });

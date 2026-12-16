@@ -1,4 +1,5 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import {
     RefreshCw,
     Inbox,
@@ -18,7 +19,7 @@ import {
 import api from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
-import { TableRowsSkeleton } from '../components/ui/Skeleton';
+import { Skeleton, TableRowsSkeleton } from '../components/ui/Skeleton';
 import { openWorkspacePlansModal } from '../lib/planGate';
 
 interface Payment {
@@ -153,28 +154,24 @@ export const Payments = () => {
     const { user, refreshProfile } = useAuth();
     const { locale } = useLocale();
     const isEn = locale === 'en';
-    const [payments, setPayments] = useState<Payment[]>([]);
-    const [isLoading, setIsLoading] = useState(true);
     const [selectedPayment, setSelectedPayment] = useState<Payment | null>(null);
 
-    useEffect(() => {
-        fetchPayments();
-    }, []);
-
-    const fetchPayments = async () => {
-        setIsLoading(true);
-        try {
+    const {
+        data: payments = [],
+        isLoading: isPaymentsQueryLoading,
+        isFetching: isPaymentsFetching,
+        refetch: refetchPayments,
+    } = useQuery<Payment[]>({
+        queryKey: ['subscription', 'payments'],
+        queryFn: async () => {
             const res = await api.get('/payments');
-            if (Array.isArray(res.data)) {
-                setPayments(res.data);
-            }
-        } catch (err) {
-            console.error('Error fetching payments:', err);
-            setPayments([]);
-        } finally {
-            setIsLoading(false);
-        }
-    };
+            return Array.isArray(res.data) ? res.data : [];
+        },
+        staleTime: 2 * 60_000,
+        placeholderData: keepPreviousData,
+    });
+
+    const isLoading = payments.length === 0 && isPaymentsQueryLoading;
 
     const calculateDaysRemaining = (expiryDate: string) => {
         if (!expiryDate) return 0;
@@ -330,7 +327,25 @@ export const Payments = () => {
                             )}
                         </div>
 
-                        {activeSub ? (
+                        {isLoading ? (
+                            <div className="space-y-3 py-1">
+                                <Skeleton className="h-7 w-32 rounded-md" />
+                                <div className="space-y-2">
+                                    <div className="flex justify-between">
+                                        <span className="text-xs text-fg-subtle">{isEn ? 'Due Date:' : 'Vencimento:'}</span>
+                                        <Skeleton className="h-3.5 w-20 rounded" />
+                                    </div>
+                                    <div className="flex justify-between">
+                                        <span className="text-xs text-fg-subtle">{isEn ? 'Interval:' : 'Período:'}</span>
+                                        <Skeleton className="h-3.5 w-16 rounded" />
+                                    </div>
+                                    <div className="flex justify-between">
+                                        <span className="text-xs text-fg-subtle">{isEn ? 'Method:' : 'Pagamento:'}</span>
+                                        <Skeleton className="h-3.5 w-20 rounded" />
+                                    </div>
+                                </div>
+                            </div>
+                        ) : activeSub ? (
                             <div className="space-y-2.5">
                                 <div className="text-xl sm:text-2xl font-bold text-fg font-mono tabular-nums">
                                     ${activeSub.amount.toFixed(2)} USD
@@ -398,13 +413,13 @@ export const Payments = () => {
                     <button
                         type="button"
                         onClick={() => {
-                            fetchPayments();
-                            refreshProfile();
+                            void refetchPayments();
+                            void refreshProfile();
                         }}
-                        disabled={isLoading}
-                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-canvas-subtle hover:bg-surface-2 border border-line text-xs font-semibold text-fg transition-colors"
+                        disabled={isPaymentsFetching}
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-canvas-subtle hover:bg-surface-2 border border-line text-xs font-semibold text-fg transition-colors cursor-pointer disabled:opacity-50"
                     >
-                        <RefreshCw size={13} className={isLoading ? 'animate-spin' : ''} />
+                        <RefreshCw size={13} className={isPaymentsFetching ? 'animate-spin' : ''} />
                         <span>{isEn ? 'Refresh' : 'Atualizar'}</span>
                     </button>
                 </div>

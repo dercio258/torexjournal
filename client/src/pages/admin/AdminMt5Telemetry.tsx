@@ -683,9 +683,9 @@ export const AdminMt5Telemetry = () => {
     return (
         <div className="space-y-6">
             <AdminPageHeader
-                badge={`Balanceador Pair-Stride K=${data?.stride ?? 2}`}
-                title="Telemetria MT5 & Feedback"
-                subtitle="Monitoramento técnico contínuo das contas conectadas, saúde dos workers e diagnósticos de sincronização."
+                badge={`Pair-Stride K=${data?.stride ?? 2}`}
+                title="Telemetria MT5"
+                subtitle="Workers, contas conectadas e fila."
                 icon={<Server className="h-5 w-5" />}
                 actions={
                     <>
@@ -723,8 +723,7 @@ export const AdminMt5Telemetry = () => {
 
             <AdminBanner
                 tone="info"
-                title="Telemetria Protegida (Zero Exposição de Credenciais e Saldos)"
-                message="Esta visualização exibe métricas técnicas, nome de identificação da conta e ação direta de reconexão. Nenhuma senha, e-mail, login completo, saldo ou equity é exposto."
+                message="Telemetria anonimizada — sem exposição de credenciais, e-mail, saldo ou equity."
             />
 
             {banner && (
@@ -769,8 +768,8 @@ export const AdminMt5Telemetry = () => {
 
             {/* Saúde dos Workers Windows */}
             <AdminSectionCard
-                title="Nós Workers do Cluster"
-                subtitle={`Distribuição em pares K=${data?.stride ?? 2} com guarda de hardware (CPU, RAM e disco)`}
+                title="Workers do Cluster"
+                subtitle={`Pares K=${data?.stride ?? 2} · CPU, RAM e disco`}
                 icon={<Cpu className="h-4 w-4" />}
             >
                 {!data?.workers?.length ? (
@@ -941,8 +940,8 @@ export const AdminMt5Telemetry = () => {
 
             {/* Correlações Servidor × Contas */}
             <AdminSectionCard
-                title={`Correlações Servidor × Contas (Balanceador K=${data?.stride ?? 2})`}
-                subtitle="Relação entre ocupação de slots, saúde de hardware (CPU/RAM), latência e estabilidade das contas por nó"
+                title={`Correlações Servidor × Contas (K=${data?.stride ?? 2})`}
+                subtitle="Slots, saúde e estabilidade por nó"
                 icon={<Activity className="h-4 w-4" />}
             >
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4 mb-4">
@@ -1033,8 +1032,8 @@ export const AdminMt5Telemetry = () => {
 
             {/* Log Exclusivo do Admin: Migrações & Failover entre Servidores */}
             <AdminSectionCard
-                title="Log de Migrações & Failover entre Servidores (Somente Admin)"
-                subtitle="Trocas automáticas quando um servidor cai e migrações manuais — 100% invisível para os clientes mantendo a conexão ativa"
+                title="Log de Migrações & Failover"
+                subtitle="Trocas automáticas e manuais entre nós"
                 icon={<ArrowRightLeft className="h-4 w-4" />}
             >
                 {!data?.migrationLogs?.length ? (

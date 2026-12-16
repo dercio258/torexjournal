@@ -149,9 +149,9 @@ export const AdminTech = () => {
     return (
         <div className="space-y-6">
             <AdminPageHeader
-                badge="Técnico · Observabilidade"
-                title="Painel Técnico, Filas & MT5"
-                subtitle="Latência da API, consumo de memória, saúde das filas BullMQ e automação do cluster MT5."
+                badge="Técnico"
+                title="Painel Técnico"
+                subtitle="API, filas BullMQ e cluster MT5."
                 icon={<Cpu className="h-5 w-5" />}
                 actions={
                     <>
@@ -220,8 +220,8 @@ export const AdminTech = () => {
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                 {/* BullMQ Queues */}
                 <AdminSectionCard
-                    title="Filas de Processamento (BullMQ / Redis)"
-                    subtitle="Monitorização em tempo real com reprocessamento de jobs falhados."
+                    title="Filas BullMQ / Redis"
+                    subtitle="Estado em tempo real"
                     icon={<Database className="h-4 w-4" />}
                 >
                     <div className="space-y-3">
@@ -267,8 +267,8 @@ export const AdminTech = () => {
 
                 {/* MT5 Calendar Auto-Sync */}
                 <AdminSectionCard
-                    title="Automação de Calendário & Feed MT5"
-                    subtitle="Sincronização do calendário macroeconómico e contas monitorizadas."
+                    title="Calendário & Feed MT5"
+                    subtitle="Sincronização automática"
                     icon={<CalendarClock className="h-4 w-4" />}
                     actions={
                         <Button

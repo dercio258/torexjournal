@@ -22,7 +22,7 @@ export const AI_DAILY_CREDITS_BY_TIER: Record<PlanTier, number> = {
 
 export const AI_MONTHLY_CREDITS_BY_TIER = AI_DAILY_CREDITS_BY_TIER;
 
-const TIER_RANK: Record<PlanTier, number> = {
+export const TIER_RANK: Record<PlanTier, number> = {
     [PlanTier.FREE]: 0,
     [PlanTier.BASIC]: 1,
     [PlanTier.PRO]: 2,

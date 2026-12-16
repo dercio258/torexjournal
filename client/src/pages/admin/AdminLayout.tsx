@@ -22,12 +22,14 @@ import {
     Building2,
     Cpu,
     Shield,
+    Eye,
+    Lock,
 } from 'lucide-react';
 import { Button } from '../../components/ui/Button';
 import { StandalonePageSkeleton } from '../../components/ui/Skeleton';
 import { useTheme } from '../../context/ThemeContext';
 import { cn } from '../../lib/cn';
-import { isValidAdminToken } from '../../lib/adminAuth';
+import { getAdminSession, isAdminApiUrl, isValidAdminToken } from '../../lib/adminAuth';
 import api from '../../api';
 
 interface NavDomain {
@@ -134,10 +136,38 @@ export const AdminLayout = () => {
     const location = useLocation();
     const { theme, toggleTheme } = useTheme();
     const [isMobileOpen, setIsMobileOpen] = useState(false);
+    const [readOnlyToast, setReadOnlyToast] = useState<string | null>(null);
+    const adminSession = getAdminSession();
+    const isAuditor = Boolean(adminSession?.isAuditor);
 
     useEffect(() => {
         setIsMobileOpen(false);
     }, [location.pathname]);
+
+    useEffect(() => {
+        const interceptorId = api.interceptors.response.use(
+            (res) => res,
+            (err) => {
+                const status = err?.response?.status;
+                const reqUrl = String(err?.config?.url || '');
+                const msg = String(err?.response?.data?.message || '');
+                if (
+                    status === 403 &&
+                    isAdminApiUrl(reqUrl) &&
+                    /auditor|somente leitura|super admin/i.test(msg)
+                ) {
+                    setReadOnlyToast(
+                        msg ||
+                            'Ação bloqueada: perfil Auditor possui acesso somente leitura.',
+                    );
+                }
+                return Promise.reject(err);
+            },
+        );
+        return () => {
+            api.interceptors.response.eject(interceptorId);
+        };
+    }, []);
 
     const currentRouteMeta = useMemo(() => {
         for (const group of ADMIN_DOMAINS) {
@@ -235,6 +265,36 @@ export const AdminLayout = () => {
             </nav>
 
             <div className="border-t border-line p-3.5 space-y-2.5 bg-surface-2/40">
+                {adminSession && (
+                    <div className="rounded-xl border border-line bg-surface px-3 py-2 space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                            <span
+                                className={cn(
+                                    'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider',
+                                    isAuditor
+                                        ? 'border-amber-500/30 bg-amber-500/10 text-amber-500'
+                                        : 'border-emerald-500/30 bg-emerald-500/10 text-accent-fg',
+                                )}
+                            >
+                                {isAuditor ? (
+                                    <>
+                                        <Eye className="h-3 w-3" />
+                                        Auditor · Leitura
+                                    </>
+                                ) : (
+                                    <>
+                                        <ShieldCheck className="h-3 w-3" />
+                                        Super Admin
+                                    </>
+                                )}
+                            </span>
+                        </div>
+                        <div className="truncate text-[11px] font-mono text-fg-muted">
+                            {adminSession.email}
+                        </div>
+                    </div>
+                )}
+
                 <Link
                     to="/calendar"
                     className="flex items-center justify-between rounded-xl border border-line bg-surface px-3 py-2 text-xs text-fg-muted hover:border-accent/30 hover:text-fg transition-colors"
@@ -305,6 +365,29 @@ export const AdminLayout = () => {
                         </div>
 
                         <div className="flex items-center gap-2 shrink-0">
+                            {adminSession && (
+                                <span
+                                    className={cn(
+                                        'hidden md:inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold',
+                                        isAuditor
+                                            ? 'border-amber-500/30 bg-amber-500/10 text-amber-500'
+                                            : 'border-emerald-500/30 bg-emerald-500/10 text-accent-fg',
+                                    )}
+                                >
+                                    {isAuditor ? (
+                                        <>
+                                            <Eye className="h-3.5 w-3.5" />
+                                            Auditor · Somente Leitura
+                                        </>
+                                    ) : (
+                                        <>
+                                            <ShieldCheck className="h-3.5 w-3.5" />
+                                            Super Admin
+                                        </>
+                                    )}
+                                </span>
+                            )}
+
                             <Link
                                 to="/dashboard"
                                 className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-line bg-surface-2 px-2.5 py-1.5 text-xs font-medium text-fg-muted hover:text-fg hover:border-line-strong transition-colors"
@@ -336,7 +419,28 @@ export const AdminLayout = () => {
                 </header>
 
                 <main className="flex-1 min-w-0">
-                    <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8">
+                    <div className="mx-auto max-w-7xl px-4 py-6 sm:px-6 lg:px-8 space-y-4">
+                        {isAuditor && (
+                            <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-fg">
+                                <Lock className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                                <p className="truncate">
+                                    <strong className="text-amber-500">Modo Auditor</strong> · Somente leitura — alterações bloqueadas pelo servidor.
+                                </p>
+                            </div>
+                        )}
+                        {readOnlyToast && (
+                            <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 text-xs text-danger-fg">
+                                <span>{readOnlyToast}</span>
+                                <button
+                                    type="button"
+                                    onClick={() => setReadOnlyToast(null)}
+                                    className="rounded-md p-1 hover:bg-rose-500/15"
+                                    aria-label="Fechar aviso"
+                                >
+                                    <X className="h-3.5 w-3.5" />
+                                </button>
+                            </div>
+                        )}
                         <Suspense fallback={<StandalonePageSkeleton />}>
                             <Outlet />
                         </Suspense>

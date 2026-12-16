@@ -4,13 +4,15 @@ import { Job } from 'bull';
 import { runWithCorrelation } from '../common/observability/correlation.context';
 import { TelemetryService } from '../common/observability/telemetry.service';
 import { EmailService } from './email.service';
-import { EmailTemplateName, EmailTemplatePayloadMap } from './templates';
+import { EmailLocale, EmailTemplateName, EmailTemplatePayload } from './templates';
+import { isBlockedStubBroadcast } from '../notifications/broadcast.service';
 
 interface SendTemplateJobPayload<K extends EmailTemplateName = EmailTemplateName> {
     to: string;
     template: K;
-    data: EmailTemplatePayloadMap[K];
+    data: EmailTemplatePayload<K>;
     correlationId?: string;
+    locale?: EmailLocale;
     trackingMeta?: {
         broadcastId?: string;
         userId?: string;
@@ -29,12 +31,21 @@ export class EmailProcessor {
     ) {}
 
     /**
-     * Primary unified Redis queue handler for all 18 institutional email templates.
+     * Primary unified Redis queue handler for all 23 institutional email templates.
      * Re-throws transient SMTP errors so Bull executes exponential backoff retries.
      */
     @Process({ name: 'send-template', concurrency: 5 })
     async handleSendTemplate(job: Job<SendTemplateJobPayload>) {
-        const { to, template, data, correlationId, trackingMeta } = job.data;
+        const { to, template, data, correlationId, trackingMeta, locale } = job.data;
+        if (
+            template === 'GENERAL_NOTIFICATION' &&
+            isBlockedStubBroadcast((data as any)?.title || (data as any)?.subject, (data as any)?.message)
+        ) {
+            this.logger.warn(
+                `Dropped blocked stub GENERAL_NOTIFICATION email job ${job.id} for ${to}`,
+            );
+            return;
+        }
         return runWithCorrelation({ correlationId }, async () => {
             await this.emailService.sendTemplatedEmail(to, template, data, {
                 throwOnError: true,
@@ -42,6 +53,7 @@ export class EmailProcessor {
                 userId: trackingMeta?.userId,
                 utmCampaign: trackingMeta?.utmCampaign,
                 utmMedium: trackingMeta?.utmMedium,
+                locale,
             });
         });
     }
@@ -137,6 +149,12 @@ export class EmailProcessor {
     async handleGeneralNotification(job: Job) {
         const { email, userName, title, message, subtitle, buttonUrl, buttonLabel, subject } =
             job.data;
+        if (isBlockedStubBroadcast(title || subject, message)) {
+            this.logger.warn(
+                `Dropped blocked stub legacy general-notification job ${job.id} for ${email}`,
+            );
+            return;
+        }
         await this.emailService.sendTemplatedEmail(
             email,
             'GENERAL_NOTIFICATION',

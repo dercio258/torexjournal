@@ -51,6 +51,7 @@ export function isNonPaidRevenueSubscription(
     sub: SubscriptionRevenueLike | null | undefined,
 ): boolean {
     if (!sub) return true;
+    if ((sub.gatewayMetadata as any)?.refund?.refunded === true) return true;
     if (isTrialSubscription(sub)) return true;
 
     const method = String(sub.paymentMethod || '')

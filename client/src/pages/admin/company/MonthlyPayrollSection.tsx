@@ -117,8 +117,8 @@ export const MonthlyPayrollSection = ({
             </div>
 
             <AdminSectionCard
-                title={`Folha & Repasses de ${monthKey}`}
-                subtitle="Salário fixo + participação percentual calculada em USD (e convertida na moeda do colaborador)."
+                title={`Folha & Repasses · ${monthKey}`}
+                subtitle="Salário fixo + participação percentual (USD)"
                 icon={<Calculator className="h-4 w-4" />}
                 actions={
                     <Button

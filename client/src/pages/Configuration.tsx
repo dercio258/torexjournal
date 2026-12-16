@@ -22,6 +22,7 @@ import { getApiMessage } from '../lib/authErrors';
 import api from '../api';
 import {
     updateUserContactOfflineAware,
+    updateUserPreferencesOfflineAware,
     updateUserProfileOfflineAware,
 } from '../services/offlineMutations';
 
@@ -37,6 +38,7 @@ interface UserProfile {
     role?: string;
     twoFactorEnabled: boolean;
     dailyLossLimit?: number;
+    notificationPreferences?: Record<string, boolean>;
 }
 
 const MAX_AVATAR_SIZE_BYTES = 5 * 1024 * 1024; // 5MB
@@ -57,6 +59,7 @@ export const Configuration = () => {
                   whatsapp: authUser.whatsapp || '',
                   is_connected: Boolean(authUser.is_connected),
                   twoFactorEnabled: Boolean(authUser.twoFactorEnabled),
+                  notificationPreferences: authUser.notificationPreferences || {},
               }
             : null
     );
@@ -694,6 +697,98 @@ export const Configuration = () => {
                                 </p>
                             </div>
                             <LanguageSwitcher variant="pill" />
+                        </div>
+
+                        {/* Email Deliverability Preferences */}
+                        <div className="pt-4 border-t border-line-subtle space-y-2.5">
+                            <label className="text-[10px] uppercase font-bold text-fg-subtle block">
+                                {isEn ? 'Email Preferences' : 'Preferências de E-mail'}
+                            </label>
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                {(
+                                    [
+                                        {
+                                            key: 'marketingEmails' as const,
+                                            title: isEn
+                                                ? 'Retention & Behavioral Emails'
+                                                : 'Retenção & Dicas Comportamentais',
+                                            desc: isEn
+                                                ? 'Re-engagement reminders and announcements.'
+                                                : 'Lembretes de retorno e novidades do produto.',
+                                            checked:
+                                                user?.notificationPreferences?.marketingEmails !== false &&
+                                                user?.notificationPreferences?.allNonEssentialEmails !== false,
+                                        },
+                                        {
+                                            key: 'digestEmails' as const,
+                                            title: isEn
+                                                ? 'Weekly & Monthly Digests'
+                                                : 'Resumos Semanais & Mensais',
+                                            desc: isEn
+                                                ? 'Performance summaries and import recaps.'
+                                                : 'Balanços de performance e importações.',
+                                            checked:
+                                                user?.notificationPreferences?.digestEmails !== false &&
+                                                user?.notificationPreferences?.weeklySummaryEmails !== false &&
+                                                user?.notificationPreferences?.allNonEssentialEmails !== false,
+                                        },
+                                    ]
+                                ).map((item) => (
+                                    <label
+                                        key={item.key}
+                                        className="flex items-start justify-between gap-3 rounded-lg border border-line bg-canvas-subtle px-3 py-2.5 cursor-pointer hover:bg-surface-2 transition-colors"
+                                    >
+                                        <div className="min-w-0">
+                                            <div className="text-xs font-semibold text-fg">
+                                                {item.title}
+                                            </div>
+                                            <p className="text-[11px] text-fg-muted mt-0.5 leading-snug">
+                                                {item.desc}
+                                            </p>
+                                        </div>
+                                        <input
+                                            type="checkbox"
+                                            checked={item.checked}
+                                            onChange={async (e) => {
+                                                const nextVal = e.target.checked;
+                                                const nextPrefs = {
+                                                    ...(user?.notificationPreferences || {}),
+                                                    [item.key]: nextVal,
+                                                    ...(item.key === 'digestEmails'
+                                                        ? { weeklySummaryEmails: nextVal }
+                                                        : {}),
+                                                    ...(nextVal ? { allNonEssentialEmails: true } : {}),
+                                                };
+                                                setUser((prev) =>
+                                                    prev
+                                                        ? { ...prev, notificationPreferences: nextPrefs }
+                                                        : prev
+                                                );
+                                                updateUser({ notificationPreferences: nextPrefs });
+                                                try {
+                                                    await updateUserPreferencesOfflineAware({
+                                                        notificationPreferences: {
+                                                            [item.key]: nextVal,
+                                                        },
+                                                    });
+                                                    notifySuccess(
+                                                        isEn
+                                                            ? 'Email preferences updated!'
+                                                            : 'Preferências de e-mail atualizadas!'
+                                                    );
+                                                } catch {
+                                                    notifyError(
+                                                        isEn
+                                                            ? 'Error saving email preferences.'
+                                                            : 'Erro ao salvar preferências de e-mail.'
+                                                    );
+                                                }
+                                            }}
+                                            className="mt-0.5 h-4 w-4 accent-emerald-500 rounded cursor-pointer shrink-0"
+                                        />
+                                    </label>
+                                ))}
+                            </div>
                         </div>
 
                         {/* Risk Management */}

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import api from '../api';
+import { queryClient } from '../lib/queryClient';
 import { SocketProvider } from '../context/SocketContext';
 import { AccountProvider } from '../context/AccountContext';
 import { useAuth } from '../context/AuthContext';
@@ -9,6 +10,7 @@ import { RouteSkeletonResolver } from '../components/ui/Skeleton';
 import { MockDashboardBackdrop } from '../components/subscription/MockDashboardBackdrop';
 import { WorkspacePricingModal } from '../components/subscription/WorkspacePricingModal';
 import { OnboardingSurvey } from '../components/onboarding/OnboardingSurvey';
+import { AppInstallAndPushModal } from '../components/pwa/AppInstallAndPushModal';
 import { resolveAuthenticatedShellView } from '../lib/planGate';
 
 interface LiveSubCheck {
@@ -54,6 +56,10 @@ export const AuthenticatedAppShell: React.FC = () => {
             }));
         }
     };
+
+    useEffect(() => {
+        void import('../services/syncEngine').then((m) => m.initOfflineSyncEngine(queryClient));
+    }, []);
 
     useEffect(() => {
         if (!user?.id) return;
@@ -146,6 +152,7 @@ export const AuthenticatedAppShell: React.FC = () => {
         <SocketProvider>
             <AccountProvider>
                 <MainLayout />
+                <AppInstallAndPushModal />
             </AccountProvider>
         </SocketProvider>
     );

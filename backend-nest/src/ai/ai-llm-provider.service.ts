@@ -304,7 +304,7 @@ export class AiLlmProviderService {
                 model: 'qwen-plus',
                 workspaceId,
                 region,
-                timeoutMs: 9000,
+                timeoutMs: 25000,
             };
         }
 
@@ -409,8 +409,8 @@ export class AiLlmProviderService {
                 normalizedConfiguredEndpoint.includes('localhost'));
 
         const timeoutMs = Math.max(
-            3000,
-            Number(this.configService.get<string>('QWEN_TIMEOUT_MS') || 9000) || 9000
+            5000,
+            Number(this.configService.get<string>('QWEN_TIMEOUT_MS') || 25000) || 25000
         );
 
         return {
@@ -730,7 +730,7 @@ export class AiLlmProviderService {
                             responseMimeType: 'application/json',
                         },
                     },
-                    12000
+                    30000
                 );
 
                 const text = extractGeminiText(data);
@@ -793,6 +793,10 @@ export class AiLlmProviderService {
                     scrubbedTaskPrompt
                 );
 
+                const analystTimeoutMs = Math.max(
+                    30000,
+                    Number(this.configService.get<string>('GEMINI_ANALYST_TIMEOUT_MS') || 95000) || 95000
+                );
                 const { data, modelUsed } = await this.postGeminiGenerateContent(
                     { key: gemini.key, model: gemini.model },
                     {
@@ -805,7 +809,7 @@ export class AiLlmProviderService {
                             maxOutputTokens: ANALYST_MAX_OUTPUT_TOKENS,
                         },
                     },
-                    28000
+                    analystTimeoutMs
                 );
 
                 const text = extractGeminiText(data);
@@ -850,6 +854,10 @@ export class AiLlmProviderService {
                     scrubbedTaskPrompt
                 );
 
+                const qwenAnalystTimeoutMs = Math.max(
+                    30000,
+                    Number(this.configService.get<string>('QWEN_ANALYST_TIMEOUT_MS') || 90000) || 90000
+                );
                 const res = await this.postQwenChatCompletion(
                     qwen,
                     {
@@ -858,7 +866,7 @@ export class AiLlmProviderService {
                         temperature: 0.15,
                         max_tokens: ANALYST_MAX_OUTPUT_TOKENS,
                     },
-                    22000
+                    qwenAnalystTimeoutMs
                 );
 
                 const text = res.data?.choices?.[0]?.message?.content?.trim();

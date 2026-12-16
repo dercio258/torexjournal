@@ -70,6 +70,21 @@ describe('Institutional Email Templates Registry (18 Situations)', () => {
             reference: 'TOREX2026111209001234',
             expiryDate: '2026-12-12T09:00:00.000Z',
         },
+        ADMIN_PAYMENT_RECEIVED: {
+            customerName: 'Carlos Silva',
+            customerEmail: 'carlos@example.com',
+            plan: 'PRO',
+            cycle: 'Mensal',
+            amountUsd: 9.99,
+            chargedAmount: 739.26,
+            chargedCurrency: 'MZN',
+            paymentMethod: 'mpesa',
+            paymentGateway: 'epay',
+            reference: 'TOREX2026111209001234',
+            transactionKind: 'NEW',
+            expiryDate: '2026-12-12T09:00:00.000Z',
+            paidAt: '2026-11-12T09:00:00.000Z',
+        },
         PAYMENT_FAILED: {
             userName: 'Carlos Silva',
             plan: 'PRO',
@@ -156,12 +171,33 @@ describe('Institutional Email Templates Registry (18 Situations)', () => {
             buttonLabel: 'Ver Painel',
             buttonUrl: '/dashboard',
         },
+        LIFECYCLE_REENGAGEMENT: {
+            userName: 'Carlos Silva',
+            eyebrow: 'Reativação 7 Dias',
+            headline: 'O seu terminal de trading continua à sua espera',
+            message: 'Faz 7 dias desde o seu último acesso. Retome os seus registos em 2 minutos.',
+            tone: 'amber',
+            ctaLabel: 'Voltar ao Terminal',
+            ctaUrl: '/dashboard',
+            metrics: [{ label: 'Dias inativo', value: '7 dias', mono: true }],
+        },
+        BEHAVIORAL_TRIGGER_EMAIL: {
+            userName: 'Carlos Silva',
+            eyebrow: 'Guardrail de Risco',
+            headline: 'Proteção de disciplina após sequência de perdas',
+            message: 'Registou 3 perdas consecutivas em XAUUSD. Faça uma pausa antes da próxima entrada.',
+            callout: 'Sinal preventivo ativado com base no seu histórico operacional.',
+            tone: 'crimson',
+            ctaLabel: 'Rever Operações',
+            ctaUrl: '/trades',
+            metrics: [{ label: 'Sequência', value: '3 perdas', mono: true }],
+        },
     };
 
     const allTemplateNames = Object.keys(EmailTemplateRegistry) as EmailTemplateName[];
 
-    it('registers all 20 institutional templates', () => {
-        expect(allTemplateNames).toHaveLength(20);
+    it('registers all 23 institutional templates', () => {
+        expect(allTemplateNames).toHaveLength(23);
     });
 
     it.each(allTemplateNames)(
@@ -242,5 +278,121 @@ describe('Institutional Email Templates Registry (18 Situations)', () => {
         expect(rendered.html).toContain('cid:crypto-payment-qr@torexjournal.com');
         expect(rendered.html).toContain('TQn9Y2khEsLJW1ChVWFMSMeRDow5KcbLSE');
         expect(rendered.html).toContain('Copiar ID da Carteira');
+    });
+
+    it('renders ADMIN_PAYMENT_RECEIVED with customer identity, USD & local totals, gateway, and /admin/finance link', () => {
+        const rendered = renderEmailTemplate('ADMIN_PAYMENT_RECEIVED', {
+            customerName: 'Ana Costa',
+            customerEmail: 'ana@torex.test',
+            plan: 'PREMIUM',
+            cycle: 'Anual',
+            amountUsd: 240,
+            chargedAmount: 17760,
+            chargedCurrency: 'MZN',
+            paymentMethod: 'mpesa',
+            paymentGateway: 'epay',
+            reference: 'TOREX-ADM-001',
+            transactionKind: 'UPGRADE',
+            expiryDate: '2028-01-10T09:00:00.000Z',
+            bonusDays: 90,
+            paidAt: '2026-12-16T09:00:00.000Z',
+        });
+
+        expect(rendered.subject).toContain('PREMIUM');
+        expect(rendered.subject).toContain('240.00 USD');
+        expect(rendered.html).toContain('ana@torex.test');
+        expect(rendered.html).toContain('TOREX-ADM-001');
+        expect(rendered.html).toContain('MPESA (EPAY)');
+        expect(rendered.html).toContain('Upgrade de plano');
+        expect(rendered.html).toContain('+90 dias extras');
+        expect(rendered.html).toContain('/admin/finance');
+    });
+
+    it.each(allTemplateNames)(
+        'renders %s cleanly in English (locale=en) with localized URLs, English footer, and zero clutter',
+        (templateName) => {
+            const rendered = renderEmailTemplate(
+                templateName,
+                samplePayloads[templateName] as any,
+                { locale: 'en' },
+            );
+
+            expect(rendered.subject.length).toBeGreaterThan(10);
+            expect(rendered.preheader.length).toBeGreaterThan(10);
+            expect(rendered.html).toContain('<html lang="en">');
+            expect(rendered.html).toContain('Need help?');
+            expect(rendered.html).toContain('Terms');
+            expect(rendered.html).toContain('Privacy');
+            expect(rendered.text.length).toBeGreaterThan(40);
+
+            expect(rendered.html).not.toContain('href="#"');
+            expect(rendered.html).not.toContain('/dashboard/dashboard');
+            expect(rendered.html).not.toContain('**');
+            expect(rendered.subject).not.toMatch(/[\u{1F300}-\u{1FAFF}]/u);
+        },
+    );
+
+    it('uses EN currency & date formatting and English OTP validity text when locale is en', () => {
+        const otpEn = renderEmailTemplate(
+            'OTP_CODE',
+            {
+                otp: '112233',
+                expiresInMinutes: 5,
+                purpose: 'TWO_FACTOR',
+            },
+            { locale: 'en' },
+        );
+        expect(otpEn.subject).toContain('Your verification code: 112233');
+        expect(otpEn.html).toContain('Valid for 5 minutes');
+
+        const tradeEn = renderEmailTemplate(
+            'TRADE_IMPORTED',
+            {
+                count: 5,
+                method: 'FILE',
+                profit: 250,
+                currency: 'USD',
+            },
+            { locale: 'en' },
+        );
+        expect(tradeEn.html).toContain('+USD 250.00');
+        expect(tradeEn.html).toContain('https://torexjournal.com/en/trades');
+
+        const weeklyEn = renderEmailTemplate(
+            'WEEKLY_SUMMARY',
+            samplePayloads.WEEKLY_SUMMARY,
+            { locale: 'en' },
+        );
+        expect(weeklyEn.subject).toContain('Your weekly summary');
+        expect(weeklyEn.html).toContain('Net P&amp;L');
+    });
+
+    it('renders visible 1-click unsubscribe footer link only when unsubscribeUrl is provided', () => {
+        const withUnsubPt = renderEmailTemplate(
+            'WEEKLY_SUMMARY',
+            samplePayloads.WEEKLY_SUMMARY,
+            {
+                locale: 'pt',
+                unsubscribeUrl: 'https://torexjournal.com/unsubscribe?token=abc',
+            },
+        );
+        expect(withUnsubPt.html).toContain('https://torexjournal.com/unsubscribe?token=abc');
+        expect(withUnsubPt.html).toContain('Cancelar subscrição em 1 clique');
+
+        const withUnsubEn = renderEmailTemplate(
+            'WEEKLY_SUMMARY',
+            samplePayloads.WEEKLY_SUMMARY,
+            {
+                locale: 'en',
+                unsubscribeUrl: 'https://torexjournal.com/en/unsubscribe?token=abc',
+            },
+        );
+        expect(withUnsubEn.html).toContain('https://torexjournal.com/en/unsubscribe?token=abc');
+        expect(withUnsubEn.html).toContain('Unsubscribe in 1 click');
+
+        const withoutUnsub = renderEmailTemplate('OTP_CODE', samplePayloads.OTP_CODE, {
+            locale: 'en',
+        });
+        expect(withoutUnsub.html).not.toContain('Unsubscribe in 1 click');
     });
 });

@@ -13,7 +13,7 @@ import {
 } from 'lucide-react';
 import api from '../api';
 import { useLocale } from '../context/LocaleContext';
-import { BitcoinIcon } from '../components/subscription/CheckoutFlow';
+import { Logo } from '../components/ui/Logo';
 
 interface PublicCryptoSlip {
     reference: string;
@@ -165,14 +165,9 @@ export const CryptoPaySlip = () => {
                 {/* Brand Header */}
                 <div className="flex items-center justify-between gap-3 border-b border-slate-200 pb-4">
                     <div className="flex items-center gap-2.5">
-                        <BitcoinIcon size={28} />
-                        <div>
-                            <div className="text-xs font-black tracking-wider uppercase text-slate-900">
-                                TOREX <span className="text-emerald-600">JOURNAL</span>
-                            </div>
-                            <div className="text-[11px] text-slate-500 font-semibold">
-                                {isEn ? 'Verified Crypto Deposit Slip' : 'Carteira Cripto Verificada'}
-                            </div>
+                        <Logo withWordmark={false} size="sm" to="/dashboard" />
+                        <div className="text-[11px] text-slate-500 font-semibold">
+                            {isEn ? 'Verified Crypto Deposit Slip' : 'Carteira Cripto Verificada'}
                         </div>
                     </div>
                     <span

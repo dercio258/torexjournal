@@ -15,6 +15,7 @@ export enum SubscriptionStatus {
     APPROVAL_PENDING = 'APPROVAL_PENDING',
     APPROVED = 'APPROVED',
     ACTIVE = 'ACTIVE',
+    SCHEDULED = 'SCHEDULED',
     SUSPENDED = 'SUSPENDED',
     CANCELLED = 'CANCELLED',
     EXPIRED = 'EXPIRED',
@@ -72,6 +73,9 @@ export class Subscription {
 
     @Column({ type: 'timestamp', nullable: true })
     currentPeriodEnd: Date;
+
+    @Column({ name: 'scheduled_start_at', type: 'timestamp', nullable: true })
+    scheduledStartAt?: Date | null;
     
     @Column({ default: false })
     followUpSent: boolean;

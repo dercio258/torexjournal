@@ -77,25 +77,29 @@ export class NotificationsService {
         },
         options: { skipEmail?: boolean; skipExternal?: boolean } = {},
     ) {
-        const account = await this.getAccount(userId);
+        const account = await this.accountRepo.findOne({ where: { userId } });
 
-        const notification = this.notificationRepo.create({
-            accountId: account.id,
-            title: data.title,
-            message: data.message,
-            type: data.type || NotificationType.SYSTEM,
-            metadata: data.metadata ?? null,
-        });
-
-        const saved = await this.notificationRepo.save(notification);
+        let saved: NotificationEntity | null = null;
+        if (account) {
+            const notification = this.notificationRepo.create({
+                accountId: account.id,
+                title: data.title,
+                message: data.message,
+                type: data.type || NotificationType.SYSTEM,
+                metadata: data.metadata ?? null,
+            });
+            saved = await this.notificationRepo.save(notification);
+        }
 
         if (!options.skipExternal) {
             const user = await this.userRepo.findOne({ where: { id: userId } });
 
             if (user) {
                 const prefs = user.notificationPreferences || {};
+                const notifType = saved?.type || data.type || NotificationType.SYSTEM;
                 const isAlertEnabled =
-                    prefs[saved.type] !== false && account.notificationsEnabled !== false;
+                    prefs[notifType] !== false &&
+                    (account ? account.notificationsEnabled !== false : true);
 
                 if (isAlertEnabled) {
                     // Redis Queue Email Dispatch (100% non-blocking)
@@ -105,21 +109,23 @@ export class NotificationsService {
                             'SYSTEM_ALERT',
                             {
                                 userName: user.name || undefined,
-                                title: saved.title,
-                                message: saved.message,
-                                type: saved.type,
+                                title: data.title,
+                                message: data.message,
+                                type: notifType,
                                 actionUrl: data.actionUrl,
                                 actionLabel: data.actionLabel,
                             },
-                            { jobId: `notif-alert:${saved.id}` },
+                            { jobId: `notif-alert:${saved?.id || `${userId}:${Date.now()}`}` },
                         );
                     }
                 }
             }
         }
 
-        // Emit local event to propagate to WebSockets (PWA notifications)
-        this.eventEmitter.emit('notification.created', { userId, notification: saved });
+        if (saved) {
+            // Emit local event to propagate to WebSockets (PWA notifications)
+            this.eventEmitter.emit('notification.created', { userId, notification: saved });
+        }
 
         return saved;
     }

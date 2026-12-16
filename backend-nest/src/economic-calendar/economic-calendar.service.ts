@@ -193,7 +193,7 @@ export class EconomicCalendarService {
         };
 
         try {
-            await this.cacheManager.set(eventsCacheKey, payload, 45000); // 45s cache
+            await this.cacheManager.set(eventsCacheKey, payload, 300_000); // 5 min versioned Redis cache
         } catch (_) {}
 
         return payload;

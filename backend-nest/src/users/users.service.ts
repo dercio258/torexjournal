@@ -487,6 +487,7 @@ export class UsersService implements OnModuleInit {
             onboardingCompleted: user.onboardingCompleted,
             preferredLocale: user.preferredLocale,
             timezone: user.timezone,
+            notificationPreferences: user.notificationPreferences || {},
         };
     }
 
@@ -717,6 +718,7 @@ export class UsersService implements OnModuleInit {
             preferredLocale?: string;
             timezone?: string;
             attributionData?: any;
+            notificationPreferences?: Record<string, boolean>;
         },
     ) {
         const payload: Record<string, any> = {};
@@ -725,6 +727,42 @@ export class UsersService implements OnModuleInit {
         }
         if (typeof data.timezone === 'string' && data.timezone.trim()) {
             payload.timezone = data.timezone.trim().slice(0, 64);
+        }
+        let updatedNotifPrefs: Record<string, boolean> | undefined;
+        if (data.notificationPreferences && typeof data.notificationPreferences === 'object') {
+            const current = await this.findOneById(userId);
+            const mergedPrefs: Record<string, boolean> = {
+                ...((current?.notificationPreferences as Record<string, boolean> | undefined) || {}),
+            };
+            const allowedKeys = new Set([
+                'marketingEmails',
+                'digestEmails',
+                'allNonEssentialEmails',
+                'push',
+                'system',
+            ]);
+            let changedPref = false;
+            for (const key of Object.keys(data.notificationPreferences)) {
+                if (!allowedKeys.has(key)) continue;
+                const val = data.notificationPreferences[key];
+                if (typeof val === 'boolean') {
+                    mergedPrefs[key] = val;
+                    if (key === 'digestEmails') {
+                        mergedPrefs.weeklySummaryEmails = val;
+                    }
+                    if (
+                        (key === 'marketingEmails' || key === 'digestEmails') &&
+                        val === true
+                    ) {
+                        mergedPrefs.allNonEssentialEmails = true;
+                    }
+                    changedPref = true;
+                }
+            }
+            if (changedPref) {
+                payload.notificationPreferences = mergedPrefs;
+                updatedNotifPrefs = mergedPrefs;
+            }
         }
         const safeAttribution = sanitizeAttributionPayload(data.attributionData);
         if (safeAttribution) {
@@ -770,6 +808,7 @@ export class UsersService implements OnModuleInit {
             success: true,
             preferredLocale: payload.preferredLocale,
             timezone: payload.timezone,
+            ...(updatedNotifPrefs ? { notificationPreferences: updatedNotifPrefs } : {}),
         };
     }
 

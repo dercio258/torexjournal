@@ -2,10 +2,9 @@ import { lazy, Suspense, useEffect, useState } from 'react';
 import { Routes, Route, Navigate, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { QueryClientProvider } from '@tanstack/react-query';
 import { queryClient } from './lib/queryClient';
-import { initOfflineSyncEngine } from './services/syncEngine';
-import { initPwaManager, hasSeenStandaloneWelcome, isStandaloneMode } from './lib/pwaManager';
+import { initPwaManager, hasSeenStandaloneWelcome, isStandaloneMode, markStandaloneWelcomeSeen } from './lib/pwaManager';
 import { WebsitePwaPrompt } from './components/pwa/WebsitePwaPrompt';
-import { AuthProvider } from './context/AuthContext';
+import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import { LocaleRouter } from './context/LocaleContext';
 import { ProtectedRoute } from './components/ProtectedRoute';
@@ -13,15 +12,21 @@ import { GuestRoute } from './components/GuestRoute';
 import { AppErrorBoundary } from './components/ui/AppErrorBoundary';
 import {
     AppShellSkeleton,
-    PricingSkeleton,
     StandalonePageSkeleton,
 } from './components/ui/Skeleton';
 
-// Core Public Entry Pages (kept eager for instantaneous zero-latency public & auth entry)
+// Core Public Entry Page (only / Landing is eager so zero auth/private bundles load on public visits)
 import { Landing } from './pages/Landing';
-import { LandingEn } from './pages/LandingEn';
-import { Login } from './pages/Login';
-import { Register } from './pages/Register';
+const Login = lazy(() => import('./pages/Login').then(m => ({ default: m.Login })));
+const Register = lazy(() => import('./pages/Register').then(m => ({ default: m.Register })));
+const LandingEn = lazy(() => import('./pages/LandingEn').then(m => ({ default: m.LandingEn })));
+const SolutionsHubPage = lazy(() => import('./pages/solutions/SolutionsHubPage').then(m => ({ default: m.SolutionsHubPage })));
+const SolutionDetailPage = lazy(() => import('./pages/solutions/SolutionDetailPage').then(m => ({ default: m.SolutionDetailPage })));
+const ContactPage = lazy(() => import('./pages/solutions/ContactPage').then(m => ({ default: m.ContactPage })));
+const SupportedBrokersPage = lazy(() => import('./pages/solutions/SupportedBrokersPage').then(m => ({ default: m.SupportedBrokersPage })));
+const UniversityPage = lazy(() => import('./pages/solutions/UniversityPage').then(m => ({ default: m.UniversityPage })));
+const TradingBasicsPage = lazy(() => import('./pages/solutions/TradingBasicsPage').then(m => ({ default: m.TradingBasicsPage })));
+const FreeToolsPage = lazy(() => import('./pages/solutions/FreeToolsPage').then(m => ({ default: m.FreeToolsPage })));
 
 // Shared QueryClient imported from ./lib/queryClient so AuthContext can clear it on logout/switch.
 
@@ -47,6 +52,7 @@ const Privacy = lazy(() => import('./pages/legal/Privacy').then(m => ({ default:
 const RiskDisclosure = lazy(() => import('./pages/legal/RiskDisclosure').then(m => ({ default: m.RiskDisclosure })));
 const RefundPolicy = lazy(() => import('./pages/legal/RefundPolicy').then(m => ({ default: m.RefundPolicy })));
 const Cookies = lazy(() => import('./pages/legal/Cookies').then(m => ({ default: m.Cookies })));
+const EmailUnsubscribe = lazy(() => import('./pages/EmailUnsubscribe').then(m => ({ default: m.EmailUnsubscribe })));
 
 // Lazy Standalone Protected Pages
 const CompleteProfile = lazy(() => import('./pages/CompleteProfile').then(m => ({ default: m.CompleteProfile })));
@@ -138,9 +144,15 @@ const LegacyReplayRedirect = () => {
     );
 };
 
+const PublicInstantFallback = () => (
+    <div aria-hidden="true" className="min-h-screen bg-[#02040A]" />
+);
+
 function App() {
     useEffect(() => {
-        initOfflineSyncEngine(queryClient);
+        if (localStorage.getItem('token')) {
+            void import('./services/syncEngine').then((m) => m.initOfflineSyncEngine(queryClient));
+        }
         initPwaManager();
     }, []);
 
@@ -154,13 +166,158 @@ function App() {
                             {/* Fast Public Marketing Entry (PT on / and /pt, dedicated EN on /en via LocaleRouter) */}
                             <Route path="/" element={<Landing />} />
                             <Route path="/pt" element={<Landing locale="pt" />} />
-                            <Route path="/en" element={<LandingEn />} />
+                            <Route
+                                path="/en"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <LandingEn />
+                                    </Suspense>
+                                }
+                            />
+
+                            {/* Dedicated Bilingual SEO Solution & Contact Pages */}
+                            <Route
+                                path="/solucoes"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <SolutionsHubPage locale="pt" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/solucoes/:slug"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <SolutionDetailPage locale="pt" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/solutions"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <SolutionsHubPage locale="en" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/solutions/:slug"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <SolutionDetailPage locale="en" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/contato"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <ContactPage locale="pt" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/contact"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <ContactPage locale="en" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/contact-us"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <ContactPage locale="en" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/corretoras"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <SupportedBrokersPage locale="pt" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/brokers"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <SupportedBrokersPage locale="en" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/supported-brokers"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <SupportedBrokersPage locale="en" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/precos"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <Pricing locale="pt" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/universidade"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <UniversityPage locale="pt" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/university"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <UniversityPage locale="en" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/aprender/trading-basico"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <TradingBasicsPage locale="pt" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/learning-items/trading-basic"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <TradingBasicsPage locale="en" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/ferramentas"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <FreeToolsPage locale="pt" />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/free-trading-calculators"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <FreeToolsPage locale="en" />
+                                    </Suspense>
+                                }
+                            />
 
                             {/* Legal Pages */}
                             <Route
                                 path="/legal"
                                 element={
-                                    <Suspense fallback={<StandalonePageSkeleton />}>
+                                    <Suspense fallback={<PublicInstantFallback />}>
                                         <LegalHub />
                                     </Suspense>
                                 }
@@ -168,7 +325,7 @@ function App() {
                             <Route
                                 path="/terms"
                                 element={
-                                    <Suspense fallback={<StandalonePageSkeleton />}>
+                                    <Suspense fallback={<PublicInstantFallback />}>
                                         <Terms />
                                     </Suspense>
                                 }
@@ -176,7 +333,7 @@ function App() {
                             <Route
                                 path="/privacy"
                                 element={
-                                    <Suspense fallback={<StandalonePageSkeleton />}>
+                                    <Suspense fallback={<PublicInstantFallback />}>
                                         <Privacy />
                                     </Suspense>
                                 }
@@ -184,7 +341,7 @@ function App() {
                             <Route
                                 path="/risk-disclosure"
                                 element={
-                                    <Suspense fallback={<StandalonePageSkeleton />}>
+                                    <Suspense fallback={<PublicInstantFallback />}>
                                         <RiskDisclosure />
                                     </Suspense>
                                 }
@@ -192,7 +349,7 @@ function App() {
                             <Route
                                 path="/refund-policy"
                                 element={
-                                    <Suspense fallback={<StandalonePageSkeleton />}>
+                                    <Suspense fallback={<PublicInstantFallback />}>
                                         <RefundPolicy />
                                     </Suspense>
                                 }
@@ -200,8 +357,16 @@ function App() {
                             <Route
                                 path="/cookies"
                                 element={
-                                    <Suspense fallback={<StandalonePageSkeleton />}>
+                                    <Suspense fallback={<PublicInstantFallback />}>
                                         <Cookies />
+                                    </Suspense>
+                                }
+                            />
+                            <Route
+                                path="/unsubscribe"
+                                element={
+                                    <Suspense fallback={<PublicInstantFallback />}>
+                                        <EmailUnsubscribe />
                                     </Suspense>
                                 }
                             />
@@ -211,7 +376,9 @@ function App() {
                                 path="/login"
                                 element={
                                     <GuestRoute>
-                                        <Login />
+                                        <Suspense fallback={<PublicInstantFallback />}>
+                                            <Login />
+                                        </Suspense>
                                     </GuestRoute>
                                 }
                             />
@@ -219,7 +386,9 @@ function App() {
                                 path="/register"
                                 element={
                                     <GuestRoute>
-                                        <Register />
+                                        <Suspense fallback={<PublicInstantFallback />}>
+                                            <Register />
+                                        </Suspense>
                                     </GuestRoute>
                                 }
                             />
@@ -282,7 +451,7 @@ function App() {
                             <Route
                                 path="/pricing"
                                 element={
-                                    <Suspense fallback={<PricingSkeleton />}>
+                                    <Suspense fallback={<PublicInstantFallback />}>
                                         <Pricing />
                                     </Suspense>
                                 }
@@ -439,9 +608,34 @@ function App() {
 function PwaRuntimeBridge() {
     const navigate = useNavigate();
     const { pathname } = useLocation();
+    const { isAuthenticated, isRestoringSession, user } = useAuth();
     const [showStandaloneWelcome, setShowStandaloneWelcome] = useState<boolean>(
-        () => isStandaloneMode() && !hasSeenStandaloneWelcome(),
+        () => isStandaloneMode() && !hasSeenStandaloneWelcome() && !localStorage.getItem('token'),
     );
+
+    useEffect(() => {
+        if (!isStandaloneMode() || isRestoringSession) return;
+        const lower = pathname.toLowerCase();
+
+        if (isAuthenticated && user?.emailVerified !== false) {
+            markStandaloneWelcomeSeen();
+            setShowStandaloneWelcome(false);
+            if (
+                lower === '/' ||
+                lower === '/pt' ||
+                lower === '/en' ||
+                lower === '/app-welcome' ||
+                lower === '/login'
+            ) {
+                navigate('/dashboard', { replace: true });
+            }
+            return;
+        }
+
+        if (!isAuthenticated && hasSeenStandaloneWelcome() && lower === '/') {
+            navigate('/login', { replace: true });
+        }
+    }, [isAuthenticated, isRestoringSession, user?.emailVerified, pathname, navigate]);
 
     useEffect(() => {
         if (typeof navigator === 'undefined' || !('serviceWorker' in navigator)) return;
@@ -460,7 +654,7 @@ function PwaRuntimeBridge() {
 
     return (
         <>
-            {!isExcluded && showStandaloneWelcome && (
+            {!isExcluded && !isRestoringSession && !isAuthenticated && showStandaloneWelcome && (
                 <Suspense fallback={null}>
                     <PwaStandaloneWelcome onContinue={() => setShowStandaloneWelcome(false)} />
                 </Suspense>

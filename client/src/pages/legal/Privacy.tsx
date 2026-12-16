@@ -1,158 +1,190 @@
 import { Link } from 'react-router-dom';
-import { ArrowLeft } from 'lucide-react';
 import { useLocale } from '../../context/LocaleContext';
+import { usePageSeo } from '../../lib/seo';
+import { LegalPageLayout } from './LegalPageLayout';
 
 export const Privacy = () => {
     const { locale } = useLocale();
     const isEn = locale === 'en';
 
+    usePageSeo({
+        title: isEn ? 'Privacy Policy — Torex Journal' : 'Política de Privacidade — Torex Journal',
+        description: isEn
+            ? 'How Torex Journal collects, processes, encrypts, and protects user accounts, payment data, AI telemetry, and imported trading executions.'
+            : 'Como o Torex Journal coleta, processa com criptografia e protege contas de usuários, pagamentos, telemetria de IA e histórico de trades.',
+        keywords: 'torex journal privacy policy, politica de privacidade, gdpr, lgpd, protecao dados trading',
+        lang: isEn ? 'en' : 'pt',
+        canonicalPath: '/privacy',
+        ptPath: '/privacy',
+        enPath: '/privacy',
+    });
+
+    const sections = isEn
+        ? [
+              { id: 'scope', label: '1. Scope & Standards' },
+              { id: 'collection', label: '2. Information We Collect' },
+              { id: 'trading-ownership', label: '3. Trading Data Ownership' },
+              { id: 'ai-processing', label: '4. Torex AI Processing' },
+              { id: 'payments', label: '5. Payment Processors' },
+              { id: 'security', label: '6. Encryption & Retention' },
+              { id: 'rights', label: '7. Your Privacy Rights' },
+          ]
+        : [
+              { id: 'scope', label: '1. Escopo & Conformidade' },
+              { id: 'collection', label: '2. Dados Coletados' },
+              { id: 'trading-ownership', label: '3. Propriedade dos Trades' },
+              { id: 'ai-processing', label: '4. Processamento Torex AI' },
+              { id: 'payments', label: '5. Parceiros de Pagamento' },
+              { id: 'security', label: '6. Segurança & Retenção' },
+              { id: 'rights', label: '7. Seus Direitos (GDPR/LGPD)' },
+          ];
+
     return (
-        <div className="min-h-screen bg-canvas text-fg/80 py-20 px-6 font-sans">
-            <div className="max-w-3xl mx-auto bg-surface/40 p-8 md:p-12 rounded-3xl border border-line shadow-2xl">
-                <Link to="/legal" className="inline-flex items-center text-emerald-500 hover:text-accent-fg mb-8 transition-colors text-sm font-medium">
-                    <ArrowLeft className="w-4 h-4 mr-2" />
-                    {isEn ? 'Back to Legal Center' : 'Voltar para Central Legal'}
-                </Link>
-
-                <h1 className="text-3xl md:text-4xl font-bold text-fg mb-6">
-                    {isEn ? 'Privacy Policy' : 'Política de Privacidade'}
-                </h1>
-
-                {isEn ? (
-                    <>
-                        <p className="mb-8 leading-relaxed">
-                            This Privacy Policy describes how <strong className="text-fg">Torex Journal</strong> ("we", "platform") collects, processes, and safeguards your data in alignment with GDPR and applicable data protection standards.
+        <LegalPageLayout
+            category={isEn ? 'Privacy & Data Protection' : 'Privacidade & Proteção de Dados'}
+            title={isEn ? 'Privacy Policy' : 'Política de Privacidade'}
+            subtitle={
+                isEn
+                    ? 'Torex Journal processes your execution history strictly to build private analytics and behavioral guardrails. We never sell user data or trading edges.'
+                    : 'O Torex Journal processa o seu histórico de negociações estritamente para gerar estatísticas privadas e guardrails de IA. Nunca vendemos dados ou estratégias.'
+            }
+            lastUpdated={isEn ? 'Last Updated: December 15, 2026' : 'Última Atualização: 15 de Dezembro de 2026'}
+            jurisdiction={isEn ? 'GDPR · LGPD · Mozambique & Global' : 'GDPR · LGPD · Moçambique & Global'}
+            sections={sections}
+        >
+            {isEn ? (
+                <>
+                    <section id="scope" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">1. Scope & Regulatory Alignment</h2>
+                        <p>
+                            This Privacy Policy explains how <strong>Torex Journal</strong> (&quot;we&quot;, &quot;platform&quot;) collects, stores, and safeguards personal and execution telemetry across our web application, desktop PWA, MetaTrader 5 Expert Advisor, and APIs in compliance with the EU General Data Protection Regulation (GDPR), Brazil&apos;s LGPD, and international privacy frameworks.
                         </p>
+                    </section>
 
-                        <div className="space-y-8 text-base leading-relaxed">
-                            <section>
-                                <h2 className="text-xl font-bold text-fg mb-3">3.1 Data We Collect</h2>
-                                <p className="mb-2">We collect only the information necessary to operate your workspace:</p>
-                                <ul className="list-disc pl-5 space-y-1">
-                                    <li><strong>Account Data:</strong> Name, email address, and billing metadata processed via certified payment partners.</li>
-                                    <li><strong>Execution Data:</strong> Trade history, tickets, instruments, sizing, and fills synced or uploaded by you.</li>
-                                    <li><strong>Telemetry & Security:</strong> IP address, browser metadata, and session cookies.</li>
-                                </ul>
-                            </section>
-
-                            <section>
-                                <h2 className="text-xl font-bold text-fg mb-3">3.2 Trading Data & Broker APIs</h2>
-                                <p>All trade history imported via MT5, Deriv, or file upload remains strictly your property. Torex Journal acts solely as a <strong>Data Processor</strong> to render your private analytics and AI insights. We never share or sell individual strategies or order flow.</p>
-                            </section>
-
-                            <section>
-                                <h2 className="text-xl font-bold text-fg mb-3">3.3 Cookies & Storage</h2>
-                                <p>
-                                    We use essential cookies and local storage to maintain authenticated sessions and, with consent, attribution analytics. Review full details in our{' '}
-                                    <Link to="/cookies" className="font-semibold text-accent-fg hover:underline">
-                                        Cookie Policy
-                                    </Link>.
-                                </p>
-                            </section>
-
-                            <section>
-                                <h2 className="text-xl font-bold text-fg mb-3">3.4 Data Sharing</h2>
-                                <p className="mb-2">We never sell user data. Limited sharing occurs only with:</p>
-                                <ul className="list-disc pl-5 space-y-1">
-                                    <li>Certified payment processors (M-Pesa, e-Mola, and Card) for subscription billing.</li>
-                                    <li>Cloud infrastructure providers (AWS / Google Cloud).</li>
-                                    <li>Legal authorities solely when compelled by valid court order.</li>
-                                </ul>
-                            </section>
-
-                            <section>
-                                <h2 className="text-xl font-bold text-fg mb-3">3.5 Security & Encryption</h2>
-                                <p>Your records are stored on encrypted cloud servers using strict access controls and industry-standard organizational safeguards.</p>
-                            </section>
-
-                            <section>
-                                <h2 className="text-xl font-bold text-fg mb-3">3.6 Your Privacy Rights (GDPR / LGPD)</h2>
-                                <p className="mb-2">You retain full rights to:</p>
-                                <ul className="list-disc pl-5 space-y-1">
-                                    <li><strong>Access:</strong> Request a copy of your stored personal data.</li>
-                                    <li><strong>Rectification:</strong> Update inaccurate or incomplete details.</li>
-                                    <li><strong>Erasure:</strong> Request deletion of your account and data subject to statutory retention.</li>
-                                    <li><strong>Portability:</strong> Export your data in structured machine-readable form.</li>
-                                </ul>
-                            </section>
-
-                            <section>
-                                <h2 className="text-xl font-bold text-fg mb-3">3.7 Data Retention & International Transfers</h2>
-                                <p>We retain data while your account remains active or as required by tax/regulatory law, utilizing EU Standard Contractual Clauses where cross-border processing applies.</p>
-                            </section>
-                        </div>
-                    </>
-                ) : (
-                    <>
-                        <p className="mb-8 leading-relaxed">
-                    Esta Política de Privacidade descreve como o <strong className="text-fg">Torex Journal</strong> ("nós", "plataforma") coleta, utiliza e protege suas informações. Estamos comprometidos com a conformidade com o Regulamento Geral de Proteção de Dados (GDPR) da UE e a Lei Geral de Proteção de Dados (LGPD) do Brasil.
-                </p>
-
-                <div className="space-y-8 text-base leading-relaxed">
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">3.1 Coleta de Dados</h2>
-                        <p className="mb-2">Coletamos informações necessárias para a prestação do serviço, incluindo:</p>
-                        <ul className="list-disc pl-5 space-y-1">
-                            <li><strong>Dados Cadastrais:</strong> Nome, e-mail, e informações de pagamento (via parceiros de pagamento seguros).</li>
-                            <li><strong>Dados de Trading:</strong> Histórico de transações, tickets, ativos negociados e volumes (conforme importado pelo usuário).</li>
-                            <li><strong>Dados de Uso:</strong> Endereço IP, tipo de navegador, logs de acesso e comportamento na plataforma via Cookies.</li>
+                    <section id="collection" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">2. Information We Collect</h2>
+                        <ul className="list-disc pl-5 space-y-1.5">
+                            <li><strong>Account & Profile Data:</strong> Name, email address, hashed credentials, language preference, and security 2FA metadata.</li>
+                            <li><strong>Trading Execution Data:</strong> Symbol, entry/exit timestamps, volume/lots, stop-loss, take-profit, commissions, swaps, MFE/MAE, and optional journal notes or chart screenshots uploaded by you.</li>
+                            <li><strong>Billing Metadata:</strong> Plan tier, invoice references, currency, and payment status events (we never store raw full credit card PANs or CVVs).</li>
+                            <li><strong>Security & Telemetry:</strong> IP address, session timestamps, push notification subscriptions (when enabled), and essential consent records.</li>
                         </ul>
                     </section>
 
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">3.2 Dados de Trading e APIs</h2>
-                        <p>Os dados de trading importados via API ou arquivo permanecem como propriedade do Usuário. O Torex Journal atua como um <strong>Processador de Dados</strong>. Utilizamos esses dados exclusivamente para gerar os relatórios analíticos solicitados. Não compartilhamos suas estratégias ou histórico individual com terceiros sem consentimento explícito.</p>
+                    <section id="trading-ownership" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">3. Trading Data Ownership & Read-Only Sync</h2>
+                        <p>
+                            All trading logs imported via MetaTrader 5 Investor access, Expert Advisor, Deriv API, or CSV/Excel uploads remain <strong>100% your intellectual property</strong>. Torex Journal acts solely as a Data Processor. We do not sell, lease, front-run, or distribute your strategies, trade flow, or performance to third parties or liquidity providers.
+                        </p>
                     </section>
 
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">3.3 Uso de Cookies</h2>
+                    <section id="ai-processing" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">4. Torex AI & Behavioral Analytics Processing</h2>
                         <p>
-                            Utilizamos cookies e armazenamento local para manter sessões ativas, personalizar a experiência do usuário e, mediante consentimento, coletar métricas de atribuição. Para detalhes completos e gestão de preferências, consulte a nossa{' '}
-                            <Link to="/cookies" className="font-semibold text-accent-fg hover:underline">
+                            When you invoke Torex AI session reviews or chat queries, your workspace metrics are evaluated to detect tilt, revenge trading, or execution leakage strictly inside your isolated user scope. Your individual trade logs are never exposed to other Torex Journal users.
+                        </p>
+                    </section>
+
+                    <section id="payments" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">5. Payment Processors & Infrastructure Partners</h2>
+                        <p>Limited operational data is shared strictly with certified processors to fulfill your subscription:</p>
+                        <ul className="list-disc pl-5 space-y-1.5">
+                            <li><strong>Stripe:</strong> Global cards, Apple/Google Pay, PIX, MB WAY, Satispay, Bancontact, EPS, and Amazon Pay.</li>
+                            <li><strong>ePay (Mozambique):</strong> Local M-Pesa and e-Mola C2B mobile wallet settlements.</li>
+                            <li><strong>NOWPayments &amp; PayFast:</strong> Multi-chain cryptocurrency invoices and South African EFT settlements.</li>
+                        </ul>
+                        <p>
+                            For full details on cookies and storage keys, inspect our{' '}
+                            <Link to="/cookies" className="font-semibold text-emerald-400 hover:underline">
+                                Cookie &amp; Storage Policy
+                            </Link>.
+                        </p>
+                    </section>
+
+                    <section id="security" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">6. Encryption, Security & Retention</h2>
+                        <p>
+                            Data is transmitted over TLS encryption and stored with strict role-based isolation, JWT rotation, and hashed credentials. We retain active workspace data while your subscription or account remains open, or as required by accounting and tax obligations.
+                        </p>
+                    </section>
+
+                    <section id="rights" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">7. Your Privacy Rights & Contact</h2>
+                        <p>
+                            You may request <strong>access</strong>, <strong>rectification</strong>, <strong>data portability</strong>, or <strong>permanent account erasure</strong> at any time via your account settings or by writing to{' '}
+                            <a href="mailto:info@torexjournal.com" className="font-semibold text-emerald-400 hover:underline">
+                                info@torexjournal.com
+                            </a>.
+                        </p>
+                    </section>
+                </>
+            ) : (
+                <>
+                    <section id="scope" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">1. Escopo e Conformidade Regulatória</h2>
+                        <p>
+                            Esta Política de Privacidade descreve como o <strong>Torex Journal</strong> (&quot;nós&quot;, &quot;plataforma&quot;) coleta, processa, armazena e protege dados cadastrais e telemetria operacional na nossa plataforma web, PWA, Expert Advisor MT5 e APIs, em conformidade com o GDPR europeu, a LGPD do Brasil e padrões internacionais de proteção de dados.
+                        </p>
+                    </section>
+
+                    <section id="collection" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">2. Informações que Coletamos</h2>
+                        <ul className="list-disc pl-5 space-y-1.5">
+                            <li><strong>Dados de Conta e Perfil:</strong> Nome completo, e-mail, senha criptografada, preferência de idioma e configuração de 2FA.</li>
+                            <li><strong>Dados de Execução (Trading):</strong> Ativo/par, horários de abertura e fecho, lotes, Stop Loss, Take Profit, comissões, swaps, MFE/MAE, anotações e imagens anexadas no diário.</li>
+                            <li><strong>Metadados de Faturamento:</strong> Plano contratado, ciclo, moeda de referência e confirmações de gateway (nunca armazenamos números completos de cartão ou CVV nos nossos servidores).</li>
+                            <li><strong>Segurança e Telemetria:</strong> Endereço IP, registros de sessão, tokens de notificação push (quando autorizados) e preferências de cookies.</li>
+                        </ul>
+                    </section>
+
+                    <section id="trading-ownership" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">3. Propriedade dos Dados de Trading &amp; Sync Somente Leitura</h2>
+                        <p>
+                            Todo histórico importado via senha de investidor MT5, Expert Advisor, API Deriv ou arquivos CSV/Excel pertence <strong>100% ao Trader</strong>. O Torex Journal atua exclusivamente como Processador de Dados para gerar os seus gráficos e relatórios privados. Jamais vendemos, compartilhamos ou exploramos o seu fluxo de ordens ou estratégias.
+                        </p>
+                    </section>
+
+                    <section id="ai-processing" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">4. Processamento no Torex AI</h2>
+                        <p>
+                            Quando você utiliza o Torex AI para revisar sessões ou identificar padrões comportamentais (Tilt, overtrading, fuga de plano), a análise ocorre de forma isolada dentro do contexto da sua própria conta. Os seus dados individuais nunca são expostos a outros usuários da plataforma.
+                        </p>
+                    </section>
+
+                    <section id="payments" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">5. Parceiros de Pagamento e Infraestrutura</h2>
+                        <p>Compartilhamos dados estritamente necessários com processadores certificados para faturamento:</p>
+                        <ul className="list-disc pl-5 space-y-1.5">
+                            <li><strong>Stripe:</strong> Cartões internacionais, Apple/Google Pay, PIX, MB WAY, Satispay, Bancontact, EPS e Amazon Pay.</li>
+                            <li><strong>ePay (Moçambique):</strong> Pagamentos móveis locais via M-Pesa e e-Mola C2B.</li>
+                            <li><strong>NOWPayments &amp; PayFast:</strong> Criptomoedas (USDT, BTC, ETH, LTC) e transferências na África do Sul.</li>
+                        </ul>
+                        <p>
+                            Para conhecer cada chave gravada no seu navegador e gerir consentimentos, acesse nossa{' '}
+                            <Link to="/cookies" className="font-semibold text-emerald-400 hover:underline">
                                 Política de Cookies
                             </Link>.
                         </p>
                     </section>
 
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">3.4 Compartilhamento de Dados</h2>
-                        <p className="mb-2">Não vendemos dados de usuários. O compartilhamento ocorre apenas com:</p>
-                        <ul className="list-disc pl-5 space-y-1">
-                            <li>Processadores de pagamento certificados (M-Pesa, e-Mola e Cartão) para faturamento.</li>
-                            <li>Serviços de infraestrutura em nuvem (AWS/Google Cloud).</li>
-                            <li>Autoridades legais, quando exigido por ordem judicial.</li>
-                        </ul>
+                    <section id="security" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">6. Criptografia, Segurança e Retenção</h2>
+                        <p>
+                            Toda comunicação utiliza tráfego encriptado TLS, autenticação JWT isolada e controles rígidos de acesso administrativo com auditoria. Mantemos os seus registros enquanto a sua conta permanecer ativa ou pelo prazo legal tributário aplicável.
+                        </p>
                     </section>
 
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">3.5 Armazenamento e Segurança</h2>
-                        <p>Seus dados são armazenados em servidores seguros com criptografia de ponta a ponta. Implementamos medidas técnicas e organizacionais para prevenir acesso não autorizado, alteração ou destruição de dados.</p>
+                    <section id="rights" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">7. Direitos do Titular e Contacto DPO</h2>
+                        <p>
+                            Você pode exercer os seus direitos de <strong>acesso</strong>, <strong>correção</strong>, <strong>portabilidade</strong> ou <strong>exclusão definitiva</strong> da conta diretamente pelo suporte em{' '}
+                            <a href="mailto:info@torexjournal.com" className="font-semibold text-emerald-400 hover:underline">
+                                info@torexjournal.com
+                            </a>.
+                        </p>
                     </section>
-
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">3.6 Direitos do Usuário (GDPR/LGPD)</h2>
-                        <p className="mb-2">Você possui os seguintes direitos:</p>
-                        <ul className="list-disc pl-5 space-y-1">
-                            <li><strong>Acesso:</strong> Solicitar uma cópia de seus dados.</li>
-                            <li><strong>Retificação:</strong> Corrigir dados incompletos ou inexatos.</li>
-                            <li><strong>Eliminação:</strong> Solicitar a exclusão de sua conta e dados (observando retenções legais).</li>
-                            <li><strong>Portabilidade:</strong> Receber seus dados em formato estruturado.</li>
-                        </ul>
-                    </section>
-
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">3.7 Retenção de Dados</h2>
-                        <p>Mantemos seus dados enquanto sua conta estiver ativa ou pelo período necessário para cumprir obrigações fiscais e regulatórias. Contas inativas por mais de 24 meses podem ser arquivadas ou anonimizadas.</p>
-                    </section>
-
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">3.8 Transferência Internacional de Dados</h2>
-                        <p>Como uma plataforma global, os dados podem ser processados em países fora da sua jurisdição de origem. Garantimos que tais transferências ocorram sob mecanismos de proteção adequados (como Cláusulas Contratuais Padrão da UE).</p>
-                    </section>
-                </div>
-                    </>
-                )}
-            </div>
-        </div>
+                </>
+            )}
+        </LegalPageLayout>
     );
 };

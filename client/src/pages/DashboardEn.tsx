@@ -31,7 +31,7 @@ import { ConsolidatedDashboardView } from '../components/dashboard/ConsolidatedD
 import { PlanModal } from '../components/dashboard/PlanModal';
 import { IdleAccountWarningBanner } from '../components/dashboard/IdleAccountWarningBanner';
 import { TrialCelebrationModal } from '../components/subscription/TrialCelebrationModal';
-import { DashboardSkeleton } from '../components/ui/Skeleton';
+import { Skeleton } from '../components/ui/Skeleton';
 import { DashboardAppInstallCard } from '../components/pwa/DashboardAppInstallCard';
 import { PlanRenewalBannerCard } from '../components/subscription/PlanRenewalBannerCard';
 import { InviteFriendBanner } from '../components/dashboard/InviteFriendBanner';
@@ -136,9 +136,7 @@ export const DashboardEn = () => {
         propFirmStatus: undefined,
     };
 
-    if (!stats && isStatsLoading) {
-        return <DashboardSkeleton />;
-    }
+    const isInitialLoading = !stats && isStatsLoading;
 
     return (
         <div className="space-y-3 pb-5">
@@ -193,6 +191,7 @@ export const DashboardEn = () => {
                 <div className="flex items-center gap-1.5">
                     <Link
                         to="/add-trades"
+                        data-tour="dash-add-trade"
                         className="inline-flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-surface hover:bg-surface-2 border border-line-strong hover:border-accent/50 text-fg font-bold text-xs tracking-wide uppercase transition-all active:scale-95"
                     >
                         <Plus size={14} strokeWidth={2.5} className="text-accent-fg" />
@@ -240,7 +239,7 @@ export const DashboardEn = () => {
                     />
 
                     {/* 4 HIGH-PRIORITY KPI CARDS (2x2 Grid on Mobile · Single Horizontal 4-Col Row on Desktop) */}
-                    <div className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
+                    <div data-tour="dash-kpis" className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 sm:gap-3">
                         {/* 1. Net P&L / Total P&L */}
                         {(() => {
                             const pnlInfo = detectPnLStatus(currentStats.totalPnL, 'en');
@@ -250,81 +249,179 @@ export const DashboardEn = () => {
                                         <span className="text-[10px] sm:text-[10.5px] font-bold uppercase tracking-wider text-fg-muted truncate">
                                             Net P&amp;L
                                         </span>
-                                        <span className="px-1.5 py-0.5 rounded bg-canvas-subtle border border-line-subtle text-[9.5px] sm:text-[10px] font-mono tabular-nums text-fg-subtle shrink-0">
-                                            {currentStats.totalTrades}{' '}
-                                            {currentStats.totalTrades === 1 ? 'trade' : 'trades'}
-                                        </span>
+                                        {isInitialLoading ? (
+                                            <Skeleton className="h-4 w-14 rounded" />
+                                        ) : (
+                                            <span className="px-1.5 py-0.5 rounded bg-canvas-subtle border border-line-subtle text-[9.5px] sm:text-[10px] font-mono tabular-nums text-fg-subtle shrink-0">
+                                                {currentStats.totalTrades}{' '}
+                                                {currentStats.totalTrades === 1 ? 'trade' : 'trades'}
+                                            </span>
+                                        )}
                                     </div>
-                                    <span
-                                        className={`mt-1.5 text-lg sm:text-[22px] font-bold tabular-nums tracking-tight leading-none truncate ${pnlInfo.textClass}`}
-                                    >
-                                        {pnlInfo.formattedValue}
-                                    </span>
+                                    {isInitialLoading ? (
+                                        <Skeleton className="mt-2 h-6 w-28 rounded-md" />
+                                    ) : (
+                                        <span
+                                            className={`mt-1.5 text-lg sm:text-[22px] font-bold tabular-nums tracking-tight leading-none truncate ${pnlInfo.textClass}`}
+                                        >
+                                            {pnlInfo.formattedValue}
+                                        </span>
+                                    )}
                                 </div>
                             );
                         })()}
 
-                        {/* 2. Win Rate (Semicircular Gauge Wins / BE / Losses) */}
+                        {/* 2. Win Rate */}
                         <div className="bg-surface border border-line hover:border-line-strong rounded-xl px-2.5 py-2.5 sm:px-4 sm:py-3 transition-colors flex items-center min-h-[78px] sm:min-h-[82px] min-w-0">
-                            <SemiCircleWinRateGauge
-                                winRate={currentStats.winRate}
-                                wins={currentStats.distribution.wins}
-                                breakeven={currentStats.distribution.breakeven}
-                                losses={currentStats.distribution.losses}
-                                locale="en"
-                            />
+                            {isInitialLoading ? (
+                                <div className="flex flex-col justify-between w-full h-full gap-2">
+                                    <span className="text-[10px] sm:text-[10.5px] font-bold uppercase tracking-wider text-fg-muted">
+                                        Win Rate
+                                    </span>
+                                    <div className="flex items-center justify-between">
+                                        <Skeleton className="h-6 w-16 rounded-md" />
+                                        <Skeleton className="h-7 w-14 rounded-lg" />
+                                    </div>
+                                </div>
+                            ) : (
+                                <SemiCircleWinRateGauge
+                                    winRate={currentStats.winRate}
+                                    wins={currentStats.distribution.wins}
+                                    breakeven={currentStats.distribution.breakeven}
+                                    losses={currentStats.distribution.losses}
+                                    locale="en"
+                                />
+                            )}
                         </div>
 
-                        {/* 3. Avg Win / Loss (Payoff Ratio + Dual Bar) */}
+                        {/* 3. Avg Win / Loss */}
                         <div className="bg-surface border border-line hover:border-line-strong rounded-xl px-2.5 py-2.5 sm:px-4 sm:py-3 transition-colors flex items-center min-h-[78px] sm:min-h-[82px] min-w-0">
-                            <WinLossAverageWidget
-                                avgWin={currentStats.avgWin}
-                                avgLoss={currentStats.avgLoss}
-                                payoffRatio={currentStats.payoffRatio}
-                                locale="en"
-                            />
+                            {isInitialLoading ? (
+                                <div className="flex flex-col justify-between w-full h-full gap-2">
+                                    <span className="text-[10px] sm:text-[10.5px] font-bold uppercase tracking-wider text-fg-muted">
+                                        Avg Win / Loss
+                                    </span>
+                                    <div className="flex items-center justify-between">
+                                        <Skeleton className="h-6 w-16 rounded-md" />
+                                        <Skeleton className="h-4 w-20 rounded" />
+                                    </div>
+                                </div>
+                            ) : (
+                                <WinLossAverageWidget
+                                    avgWin={currentStats.avgWin}
+                                    avgLoss={currentStats.avgLoss}
+                                    payoffRatio={currentStats.payoffRatio}
+                                    locale="en"
+                                />
+                            )}
                         </div>
 
-                        {/* 4. Profit Factor (Proportional Ring) */}
+                        {/* 4. Profit Factor */}
                         <div className="bg-surface border border-line hover:border-line-strong rounded-xl px-2.5 py-2.5 sm:px-4 sm:py-3 transition-colors flex items-center min-h-[78px] sm:min-h-[82px] min-w-0">
-                            <ProfitFactorDonut
-                                profitFactor={currentStats.profitFactor}
-                                totalTrades={currentStats.totalTrades}
-                                locale="en"
-                            />
+                            {isInitialLoading ? (
+                                <div className="flex flex-col justify-between w-full h-full gap-2">
+                                    <span className="text-[10px] sm:text-[10.5px] font-bold uppercase tracking-wider text-fg-muted">
+                                        Profit Factor
+                                    </span>
+                                    <div className="flex items-center justify-between">
+                                        <Skeleton className="h-6 w-14 rounded-md" />
+                                        <Skeleton className="h-8 w-8 rounded-full" />
+                                    </div>
+                                </div>
+                            ) : (
+                                <ProfitFactorDonut
+                                    profitFactor={currentStats.profitFactor}
+                                    totalTrades={currentStats.totalTrades}
+                                    locale="en"
+                                />
+                            )}
                         </div>
                     </div>
 
-                    {/* MAIN PERFORMANCE ROW: 3 SEPARATE HORIZONTALLY ALIGNED CHARTS (Torex Edge Score · Cumulative Net P&L · Daily Net P&L) */}
-                    <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-stretch">
-                        <TorexScoreRadar
-                            data={currentStats.radarMetrics}
-                            torexScore={currentStats.torexScore}
-                            meta={currentStats.radarMeta}
-                            locale="en"
-                        />
-                        <PnLChart data={currentStats.dailyPnL} fixedMode="cumulative" locale="en" />
-                        <PnLChart data={currentStats.dailyPnL} fixedMode="daily" locale="en" />
-                    </div>
+                    {/* MAIN PERFORMANCE ROW */}
+                    {isInitialLoading ? (
+                        <div data-tour="dash-charts" className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-stretch">
+                            {['Torex Edge Score', 'Cumulative Net P&L', 'Daily Net P&L'].map((chartTitle) => (
+                                <div
+                                    key={chartTitle}
+                                    className="bg-surface border border-line rounded-xl p-4 flex flex-col justify-between h-[285px]"
+                                >
+                                    <div className="flex items-center justify-between">
+                                        <span className="text-xs font-bold uppercase tracking-wider text-fg">
+                                            {chartTitle}
+                                        </span>
+                                        <Skeleton className="h-5 w-14 rounded-md" />
+                                    </div>
+                                    <Skeleton className="flex-1 w-full my-3 rounded-lg" />
+                                </div>
+                            ))}
+                        </div>
+                    ) : (
+                        <div data-tour="dash-charts" className="grid grid-cols-1 lg:grid-cols-3 gap-3 items-stretch">
+                            <TorexScoreRadar
+                                data={currentStats.radarMetrics}
+                                torexScore={currentStats.torexScore}
+                                meta={currentStats.radarMeta}
+                                locale="en"
+                            />
+                            <PnLChart data={currentStats.dailyPnL} fixedMode="cumulative" locale="en" />
+                            <PnLChart data={currentStats.dailyPnL} fixedMode="daily" locale="en" />
+                        </div>
+                    )}
 
                     {/* COMPACT OPERATIONAL CALENDAR (8 cols) + SIMPLE RECENT TRADES TABLE (4 cols) */}
-                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
-                        <div className="lg:col-span-8 min-w-0 flex">
-                            <TradingCalendarView
-                                dailyPnL={currentStats.dailyPnL}
-                                accountId={selectedAccountId}
-                                filters={filters}
-                                queryRange={queryDates}
-                                locale="en"
-                            />
+                    {isInitialLoading ? (
+                        <div data-tour="dash-calendar" className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+                            <div className="lg:col-span-8 bg-surface border border-line rounded-xl p-4 space-y-3 min-h-[340px]">
+                                <div className="flex items-center justify-between">
+                                    <span className="text-xs font-bold uppercase tracking-wider text-fg">
+                                        Operational Calendar
+                                    </span>
+                                    <Skeleton className="h-6 w-24 rounded-md" />
+                                </div>
+                                <div className="grid grid-cols-7 gap-1.5 pt-1">
+                                    {Array.from({ length: 35 }).map((_, i) => (
+                                        <Skeleton key={i} className="h-11 rounded-lg" />
+                                    ))}
+                                </div>
+                            </div>
+                            <div className="lg:col-span-4 bg-surface border border-line rounded-xl p-4 space-y-2.5 min-h-[340px]">
+                                <div className="flex items-center justify-between pb-1">
+                                    <span className="text-xs font-bold uppercase tracking-wider text-fg">
+                                        Recent Executions
+                                    </span>
+                                    <Skeleton className="h-4 w-14 rounded" />
+                                </div>
+                                {Array.from({ length: 7 }).map((_, i) => (
+                                    <div key={i} className="flex items-center justify-between py-1.5">
+                                        <div className="space-y-1">
+                                            <Skeleton className="h-3.5 w-20 rounded" />
+                                            <Skeleton className="h-2.5 w-14 rounded" />
+                                        </div>
+                                        <Skeleton className="h-4 w-16 rounded" />
+                                    </div>
+                                ))}
+                            </div>
                         </div>
-                        <div className="lg:col-span-4 min-w-0 flex">
-                            <RecentTradesSimpleTable trades={currentStats.tradePnL} locale="en" />
+                    ) : (
+                        <div data-tour="dash-calendar" className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
+                            <div className="lg:col-span-8 min-w-0 flex">
+                                <TradingCalendarView
+                                    dailyPnL={currentStats.dailyPnL}
+                                    accountId={selectedAccountId}
+                                    filters={filters}
+                                    queryRange={queryDates}
+                                    locale="en"
+                                />
+                            </div>
+                            <div className="lg:col-span-4 min-w-0 flex">
+                                <RecentTradesSimpleTable trades={currentStats.tradePnL} locale="en" />
+                            </div>
                         </div>
-                    </div>
+                    )}
 
                     {/* INSTITUTIONAL MARKET & SESSION BREAKDOWN */}
-                    <div className="space-y-2">
+                    <div data-tour="dash-breakdown" className="space-y-2">
                         <div className="flex items-center justify-between gap-2">
                             <h2 className="text-[11px] font-bold uppercase tracking-wider text-fg-muted flex items-center gap-1.5">
                                 <Activity size={13} className="text-accent-fg" />
@@ -335,7 +432,20 @@ export const DashboardEn = () => {
                             </span>
                         </div>
 
-                        <OperationalBreakdown {...breakdown} locale="en" />
+                        {isInitialLoading ? (
+                            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3">
+                                {['Instruments', 'Sessions', 'Days of Week'].map((sectionTitle) => (
+                                    <div key={sectionTitle} className="bg-surface border border-line rounded-xl p-4 space-y-2.5">
+                                        <span className="text-xs font-bold text-fg block">{sectionTitle}</span>
+                                        {Array.from({ length: 4 }).map((__, row) => (
+                                            <Skeleton key={row} className="h-7 w-full rounded-md" />
+                                        ))}
+                                    </div>
+                                ))}
+                            </div>
+                        ) : (
+                            <OperationalBreakdown {...breakdown} locale="en" />
+                        )}
                     </div>
                 </>
             )}

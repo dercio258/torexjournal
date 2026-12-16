@@ -22,7 +22,7 @@ import {
     RenewalInvoiceStatus,
 } from './subscription-renewal-invoice.entity';
 import { NowPaymentsService } from './paymentgateways/nowpayment';
-import { EPayService } from './paymentgateways/epay.service';
+import { EPayService, resolveEPayFailureInfo } from './paymentgateways/epay.service';
 import { StripeService, validateCpfOrCnpj } from './paymentgateways/stripe.service';
 import {
     DebitoPayCustomerContext,
@@ -37,6 +37,7 @@ import {
     isTrialSubscription,
     resolveSubscriptionPaidAmountUsd,
 } from './subscription-revenue.util';
+import { TIER_RANK, resolvePlanTierFromString } from './plan-permission.service';
 import { AlertsService } from '../alerts/alerts.service';
 import { AlertType, AlertSeverity } from '../alerts/alert.entity';
 import { NotificationsService } from '../notifications/notifications.service';
@@ -177,6 +178,7 @@ export interface PaymentCheckOutcome {
     cycle?: SubscriptionCycle | string | null;
     nextPollAfterMs: number;
     failureReason?: string | null;
+    failureCode?: string | null;
     serverCheckedAt: string;
 }
 
@@ -263,8 +265,17 @@ export class SubscriptionService implements OnModuleInit {
                             ALTER TYPE "subscriptions_cycle_enum" ADD VALUE 'BIENNIAL';
                         END IF;
                     END IF;
+                    IF EXISTS (SELECT 1 FROM pg_type WHERE typname = 'subscriptions_status_enum') THEN
+                        IF NOT EXISTS (SELECT 1 FROM pg_enum WHERE enumlabel = 'SCHEDULED' AND enumtypid = 'subscriptions_status_enum'::regtype) THEN
+                            ALTER TYPE "subscriptions_status_enum" ADD VALUE 'SCHEDULED';
+                        END IF;
+                    END IF;
                 END
                 $$;
+            `);
+            await this.planConfigRepo.manager.query(`
+                ALTER TABLE "subscriptions"
+                    ADD COLUMN IF NOT EXISTS "scheduled_start_at" TIMESTAMP
             `);
             await this.planConfigRepo.manager.query(`
                 ALTER TABLE "subscription_plan_configs"
@@ -1037,6 +1048,7 @@ export class SubscriptionService implements OnModuleInit {
         savePreference?: boolean,
         useReferralCredits?: boolean,
         customerContext?: DebitoPayCustomerContext,
+        options?: { isRenewal?: boolean },
     ) {
         const config = await this.findCanonicalPlanConfig(tier);
 
@@ -1047,7 +1059,15 @@ export class SubscriptionService implements OnModuleInit {
             throw new Error(`Configuração do plano ${tier} não encontrada. Planos disponíveis: ${tiers}`);
         }
 
-        const baseUsd = this.getAmountUsd(config, cycle);
+        const pricingPolicy = await this.resolveCheckoutPricingAndPolicy(userId, config, cycle, {
+            isRenewal: options?.isRenewal,
+            minPayableUsd: 1,
+        });
+        if (!pricingPolicy.allowed) {
+            throw new BadRequestException(pricingPolicy.reason);
+        }
+
+        const baseUsd = pricingPolicy.payableUsd;
         let appliedCreditUsd = 0;
         if (useReferralCredits && this.referralService) {
             const userRow = await this.userRepo.findOne({ where: { id: userId }, select: ['id', 'referralCreditsUsd'] });
@@ -1075,10 +1095,26 @@ export class SubscriptionService implements OnModuleInit {
             const usdToMznRate = this.getUsdToMznRate(config);
             const userForMobile = await this.userRepo.findOne({ where: { id: userId } });
 
+            const backendBase = String(
+                this.configService.get<string>('BACKEND_PUBLIC_URL') ||
+                    this.configService.get<string>('BACKEND_URL') ||
+                    this.configService.get<string>('API_URL') ||
+                    '',
+            )
+                .trim()
+                .replace(/\/+$/, '');
+            const epayCallbackUrl =
+                String(this.configService.get<string>('EPAY_CALLBACK_URL') || '').trim() ||
+                (backendBase
+                    ? `${backendBase}/api/webhook/epay`
+                    : buildAppUrl('/api/webhook/epay'));
+
             // Dispatch M-Pesa / e-Mola via ePay (Playwright local microservice + direct API fallback)
             let externalTransactionId: string | null = null;
             let epayChannel: string | null = null;
             let epayPaymentType: string = paymentMethod === 'emola' ? 'E' : 'M';
+            let epayInitMessage =
+                'Pagamento iniciado com sucesso. Por favor, confirme a notificação no seu telemóvel.';
             if (this.ePayService?.isConfigured()) {
                 const epayRes = await this.ePayService.createPayment({
                     amountMzn: amount,
@@ -1089,11 +1125,15 @@ export class SubscriptionService implements OnModuleInit {
                     customerName: userForMobile?.name || userForMobile?.username || 'Cliente Torex Journal',
                     customerEmail: userForMobile?.email || '',
                     description: `Torex Journal ${config.tier} (${this.formatCycleLabelPt(cycle)})`,
-                    callbackUrl: buildAppUrl('/api/webhooks/epay'),
+                    callbackUrl: epayCallbackUrl,
+                    returnUrl: buildAppUrl('/subscription/success'),
                 });
-                externalTransactionId = epayRes.transactionId;
+                externalTransactionId = epayRes.paymentId || epayRes.transactionId;
                 epayChannel = epayRes.channel;
                 epayPaymentType = epayRes.paymentType;
+                if (epayRes.message) {
+                    epayInitMessage = epayRes.message;
+                }
             } else {
                 throw new BadRequestException('Gateway ePay indisponível para pagamentos M-Pesa / e-Mola.');
             }
@@ -1122,6 +1162,7 @@ export class SubscriptionService implements OnModuleInit {
                     phoneMasked: maskedPhone,
                     amountMzn: amount,
                     fxRate: usdToMznRate,
+                    ...this.buildUpgradeGatewayMeta(pricingPolicy, options?.isRenewal),
                 },
             });
             sub.planConfig = config; // Attach config to avoid 500 error in activateSubscription
@@ -1179,6 +1220,8 @@ export class SubscriptionService implements OnModuleInit {
                 amount,
                 currency: 'MZN',
                 paymentMethod,
+                checkoutUrl: null,
+                message: epayInitMessage,
             };
         } catch (error) {
             this.logger.error(`Mobile subscription failed: ${error.message}`);
@@ -1208,6 +1251,7 @@ export class SubscriptionService implements OnModuleInit {
         phoneNumber?: string,
         useReferralCredits?: boolean,
         customerContext?: DebitoPayCustomerContext,
+        options?: { isRenewal?: boolean },
     ) {
         const config = await this.findCanonicalPlanConfig(tier);
 
@@ -1221,7 +1265,15 @@ export class SubscriptionService implements OnModuleInit {
         const user = await this.userRepo.findOne({ where: { id: userId } });
         if (!user) throw new Error('Usuário não encontrado');
 
-        const baseUsd = this.getAmountUsd(config, cycle);
+        const pricingPolicy = await this.resolveCheckoutPricingAndPolicy(userId, config, cycle, {
+            isRenewal: options?.isRenewal,
+            minPayableUsd: 1,
+        });
+        if (!pricingPolicy.allowed) {
+            throw new BadRequestException(pricingPolicy.reason);
+        }
+
+        const baseUsd = pricingPolicy.payableUsd;
         let appliedCreditUsd = 0;
         if (useReferralCredits && this.referralService) {
             const available = Math.max(0, Number(user.referralCreditsUsd || 0));
@@ -1291,6 +1343,7 @@ export class SubscriptionService implements OnModuleInit {
                     paymentIntentId: stripeRes.paymentIntentId,
                     amountCents: stripeRes.amountCents,
                     currency: 'USD',
+                    ...this.buildUpgradeGatewayMeta(pricingPolicy, options?.isRenewal),
                 },
             });
             sub.planConfig = config;
@@ -1452,6 +1505,7 @@ export class SubscriptionService implements OnModuleInit {
         phoneNumber?: string,
         useReferralCredits?: boolean,
         customerContext?: DebitoPayCustomerContext,
+        options?: { isRenewal?: boolean },
     ) {
         const config = await this.findCanonicalPlanConfig(tier);
         if (!config) {
@@ -1463,7 +1517,15 @@ export class SubscriptionService implements OnModuleInit {
             throw new NotFoundException('Usuário não encontrado.');
         }
 
-        const baseUsd = this.getAmountUsd(config, cycle);
+        const pricingPolicy = await this.resolveCheckoutPricingAndPolicy(userId, config, cycle, {
+            isRenewal: options?.isRenewal,
+            minPayableUsd: 1,
+        });
+        if (!pricingPolicy.allowed) {
+            throw new BadRequestException(pricingPolicy.reason);
+        }
+
+        const baseUsd = pricingPolicy.payableUsd;
         let appliedCreditUsd = 0;
         if (useReferralCredits && this.referralService) {
             const available = Math.max(0, Number(user.referralCreditsUsd || 0));
@@ -1518,6 +1580,7 @@ export class SubscriptionService implements OnModuleInit {
                 paymentId: debitoRes.paymentId,
                 amountZar,
                 fxRate: zarFx.rate,
+                ...this.buildUpgradeGatewayMeta(pricingPolicy, options?.isRenewal),
             },
         });
         sub.planConfig = config;
@@ -1604,6 +1667,7 @@ export class SubscriptionService implements OnModuleInit {
             cancelUrl?: string;
             currency?: 'EUR' | 'USD';
             useReferralCredits?: boolean;
+            isRenewal?: boolean;
         } = {},
     ) {
         if (!this.stripeService?.isConfigured()) {
@@ -1620,7 +1684,15 @@ export class SubscriptionService implements OnModuleInit {
             throw new NotFoundException('Usuário não encontrado.');
         }
 
-        const baseUsd = this.getAmountUsd(config, cycle);
+        const pricingPolicy = await this.resolveCheckoutPricingAndPolicy(userId, config, cycle, {
+            isRenewal: options.isRenewal,
+            minPayableUsd: 1,
+        });
+        if (!pricingPolicy.allowed) {
+            throw new BadRequestException(pricingPolicy.reason);
+        }
+
+        const baseUsd = pricingPolicy.payableUsd;
         let appliedCreditUsd = 0;
         if (options.useReferralCredits && this.referralService) {
             const available = Math.max(0, Number(user.referralCreditsUsd || 0));
@@ -1683,6 +1755,7 @@ export class SubscriptionService implements OnModuleInit {
                     amountEur: chargedAmount,
                     amountCents: mbRes.amountCents,
                     fxRate,
+                    ...this.buildUpgradeGatewayMeta(pricingPolicy, options.isRenewal),
                 },
             });
             sub.planConfig = config;
@@ -1782,6 +1855,7 @@ export class SubscriptionService implements OnModuleInit {
                 amountCents: stripeRes.amountCents,
                 currency: chargedCurrency,
                 fxRate,
+                ...this.buildUpgradeGatewayMeta(pricingPolicy, options.isRenewal),
             },
         });
         sub.planConfig = config;
@@ -1917,6 +1991,7 @@ export class SubscriptionService implements OnModuleInit {
         cryptocurrency: string,
         useReferralCredits?: boolean,
         forceNew?: boolean,
+        options?: { isRenewal?: boolean },
     ) {
         const config = await this.findCanonicalPlanConfig(tier);
         if (!config) {
@@ -1928,8 +2003,16 @@ export class SubscriptionService implements OnModuleInit {
             throw new NotFoundException('Usuário não encontrado.');
         }
 
+        const pricingPolicy = await this.resolveCheckoutPricingAndPolicy(userId, config, cycle, {
+            isRenewal: options?.isRenewal,
+            minPayableUsd: 2,
+        });
+        if (!pricingPolicy.allowed) {
+            throw new BadRequestException(pricingPolicy.reason);
+        }
+
         const cryptoInfo = await this.nowPaymentsService.resolveCryptoAsync(cryptocurrency);
-        const baseUsd = this.getAmountUsd(config, cycle);
+        const baseUsd = pricingPolicy.payableUsd;
         let candidateCreditUsd = 0;
         if (useReferralCredits && this.referralService) {
             const available = Math.max(0, Number(user.referralCreditsUsd || 0));
@@ -2054,6 +2137,7 @@ export class SubscriptionService implements OnModuleInit {
                     network: npResult.network,
                     walletAddress: npResult.walletAddress,
                     cryptoAmount: npResult.cryptoAmount,
+                    ...this.buildUpgradeGatewayMeta(pricingPolicy, options?.isRenewal),
                 },
             });
             sub.planConfig = config;
@@ -2608,8 +2692,17 @@ export class SubscriptionService implements OnModuleInit {
         config: SubscriptionPlanConfig,
         cycle: SubscriptionCycle,
         useReferralCredits?: boolean,
+        options?: { isRenewal?: boolean },
     ) {
-        const baseUsd = this.getAmountUsd(config, cycle);
+        const pricingPolicy = await this.resolveCheckoutPricingAndPolicy(userId, config, cycle, {
+            isRenewal: options?.isRenewal,
+            minPayableUsd: 1,
+        });
+        if (!pricingPolicy.allowed) {
+            throw new BadRequestException(pricingPolicy.reason);
+        }
+
+        const baseUsd = pricingPolicy.payableUsd;
         let candidateCreditUsd = 0;
         if (useReferralCredits && this.referralService) {
             const userRow = await this.userRepo.findOne({
@@ -2625,6 +2718,7 @@ export class SubscriptionService implements OnModuleInit {
         const amountBrl = Math.round(netUsd * fx.rate * 100) / 100;
 
         return {
+            pricingPolicy,
             baseUsd,
             candidateCreditUsd,
             netUsd,
@@ -2706,6 +2800,7 @@ export class SubscriptionService implements OnModuleInit {
         payerName?: string,
         useReferralCredits?: boolean,
         forceNew?: boolean,
+        options?: { isRenewal?: boolean },
     ) {
         if (!this.stripeService || !this.pixSessionRepo) {
             throw new BadRequestException('Serviço de pagamento PIX indisponível no momento.');
@@ -2737,6 +2832,7 @@ export class SubscriptionService implements OnModuleInit {
             config,
             cycle,
             useReferralCredits,
+            options,
         );
         if (pricing.netUsd <= 0 || pricing.amountBrl < 1) {
             throw new BadRequestException(
@@ -2852,6 +2948,7 @@ export class SubscriptionService implements OnModuleInit {
                     rateSource: pricing.rateSource,
                     payerDocumentMasked: docCheck.masked,
                     hostedInstructionsUrl: stripePixRes.hostedInstructionsUrl || null,
+                    ...this.buildUpgradeGatewayMeta(pricing.pricingPolicy, options?.isRenewal),
                 },
             });
             sub.planConfig = config;
@@ -3269,15 +3366,30 @@ export class SubscriptionService implements OnModuleInit {
             if (
                 subscription.status === SubscriptionStatus.ACTIVE ||
                 subscription.status === SubscriptionStatus.APPROVED ||
+                subscription.status === SubscriptionStatus.SCHEDULED ||
                 subscription.status === SubscriptionStatus.CANCELLED ||
                 subscription.status === SubscriptionStatus.EXPIRED
             ) {
                 return;
             }
+            const failureInfo = resolveEPayFailureInfo(payload);
+            const isTimeout =
+                rawStatus === 'expired' || failureInfo.failureCode === 'customer_timeout';
+            const resolvedReason =
+                failureInfo.failureMessage || 'Pagamento não concluído via ePay.';
+
+            subscription.gatewayMetadata = {
+                ...(subscription.gatewayMetadata || {}),
+                failureCode: failureInfo.failureCode,
+                failureCause: failureInfo.failureCause,
+                failureMessage: resolvedReason,
+                failedAt: new Date().toISOString(),
+            };
+
             await this.markSubscriptionFailedOrExpired(
                 subscription,
-                rawStatus === 'expired' ? SubscriptionStatus.EXPIRED : SubscriptionStatus.CANCELLED,
-                String(dataObj?.reason || dataObj?.message || 'Pagamento não concluído via ePay.'),
+                isTimeout ? SubscriptionStatus.EXPIRED : SubscriptionStatus.CANCELLED,
+                resolvedReason,
                 resolvedRef,
                 true,
             );
@@ -3398,6 +3510,7 @@ export class SubscriptionService implements OnModuleInit {
             if (
                 subscription.status === SubscriptionStatus.ACTIVE ||
                 subscription.status === SubscriptionStatus.APPROVED ||
+                subscription.status === SubscriptionStatus.SCHEDULED ||
                 subscription.status === SubscriptionStatus.CANCELLED ||
                 subscription.status === SubscriptionStatus.EXPIRED
             ) {
@@ -3434,7 +3547,14 @@ export class SubscriptionService implements OnModuleInit {
             throw new BadRequestException('Serviço de créditos de afiliado indisponível.');
         }
 
-        const amountUsd = this.getAmountUsd(config, cycle);
+        const pricingPolicy = await this.resolveCheckoutPricingAndPolicy(userId, config, cycle, {
+            minPayableUsd: 0,
+        });
+        if (!pricingPolicy.allowed) {
+            throw new BadRequestException(pricingPolicy.reason);
+        }
+
+        const amountUsd = pricingPolicy.payableUsd;
         const user = await this.userRepo.findOne({
             where: { id: userId },
             select: ['id', 'referralCreditsUsd'],
@@ -3460,6 +3580,8 @@ export class SubscriptionService implements OnModuleInit {
             status: SubscriptionStatus.APPROVAL_PENDING,
             cycle,
             paymentMethod: 'referral_credits',
+            amountUsd,
+            gatewayMetadata: this.buildUpgradeGatewayMeta(pricingPolicy),
         });
         sub.planConfig = config;
         await this.subscriptionRepo.save(sub);
@@ -3495,7 +3617,30 @@ export class SubscriptionService implements OnModuleInit {
     private buildPaymentCheckOutcome(
         sub: Subscription,
         failureReason?: string | null,
+        failureCode?: string | null,
     ): PaymentCheckOutcome {
+        const isTerminalFailure =
+            sub.status === SubscriptionStatus.CANCELLED ||
+            sub.status === SubscriptionStatus.EXPIRED;
+        const meta = (sub.gatewayMetadata || {}) as Record<string, any>;
+        const resolvedCode = isTerminalFailure
+            ? failureCode ||
+              (typeof meta.failureCode === 'string' && meta.failureCode.trim()
+                  ? meta.failureCode.trim()
+                  : null)
+            : null;
+        const metaMessage =
+            typeof meta.failureMessage === 'string' && meta.failureMessage.trim()
+                ? meta.failureMessage.trim()
+                : typeof meta.failureReason === 'string' && meta.failureReason.trim()
+                  ? meta.failureReason.trim()
+                  : null;
+        const resolvedReason = isTerminalFailure
+            ? failureReason ||
+              metaMessage ||
+              (sub.status === SubscriptionStatus.EXPIRED ? 'expired' : 'failed')
+            : failureReason || null;
+
         return {
             found: true,
             status: sub.status,
@@ -3508,7 +3653,8 @@ export class SubscriptionService implements OnModuleInit {
                 sub.status,
                 sub.createdAt,
             ),
-            failureReason: failureReason || null,
+            failureReason: resolvedReason,
+            failureCode: resolvedCode,
             serverCheckedAt: new Date().toISOString(),
         };
     }
@@ -3672,6 +3818,7 @@ export class SubscriptionService implements OnModuleInit {
             if (
                 subscription.status === SubscriptionStatus.ACTIVE ||
                 subscription.status === SubscriptionStatus.APPROVED ||
+                subscription.status === SubscriptionStatus.SCHEDULED ||
                 subscription.status === SubscriptionStatus.CANCELLED ||
                 subscription.status === SubscriptionStatus.EXPIRED
             ) {
@@ -3754,6 +3901,409 @@ export class SubscriptionService implements OnModuleInit {
         return true;
     }
 
+    async adminRefundAndRevokeSubscription(
+        subscriptionId: string,
+        opts: { reason?: string; adminEmail?: string } = {},
+    ): Promise<{
+        success: boolean;
+        subscriptionId: string;
+        userId: string;
+        refundedAmountUsd: number;
+        refundedAt: string;
+    }> {
+        const sub = await this.subscriptionRepo.findOne({
+            where: { id: subscriptionId },
+            relations: ['planConfig', 'user'],
+        });
+        if (!sub) {
+            throw new NotFoundException('Subscrição/transação não encontrada.');
+        }
+
+        if ((sub.gatewayMetadata as any)?.refund?.refunded === true) {
+            throw new BadRequestException('Esta subscrição já foi reembolsada e revogada.');
+        }
+
+        if (isTrialSubscription(sub) || isNonPaidRevenueSubscription(sub)) {
+            throw new BadRequestException(
+                'Apenas subscrições pagas elegíveis podem receber reembolso administrativo.',
+            );
+        }
+
+        const refundableStatuses = new Set<SubscriptionStatus>([
+            SubscriptionStatus.ACTIVE,
+            SubscriptionStatus.APPROVED,
+            SubscriptionStatus.SCHEDULED,
+            SubscriptionStatus.EXPIRED,
+        ]);
+        if (!refundableStatuses.has(sub.status)) {
+            throw new BadRequestException(
+                `Subscrição com status ${sub.status} não é elegível para reembolso.`,
+            );
+        }
+
+        const createdMs = new Date(sub.createdAt).getTime();
+        const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
+        if (!Number.isFinite(createdMs) || Date.now() - createdMs > sevenDaysMs) {
+            throw new BadRequestException(
+                'A janela interna de 7 dias para reembolso e revogação de acesso já expirou.',
+            );
+        }
+
+        const refundedAmountUsd = resolveSubscriptionPaidAmountUsd(sub, (cfg, cycle) =>
+            this.getAmountUsd(cfg, cycle),
+        );
+        const now = new Date();
+        const refundedAt = now.toISOString();
+
+        sub.status = SubscriptionStatus.CANCELLED;
+        sub.currentPeriodEnd = now;
+        sub.gatewayMetadata = {
+            ...(sub.gatewayMetadata || {}),
+            refund: {
+                refunded: true,
+                refundedAt,
+                refundedBy: opts.adminEmail || 'super_admin',
+                reason: opts.reason?.trim() || 'Reembolso e revogação de acesso (janela de 7 dias)',
+                refundedAmountUsd,
+            },
+        };
+        await this.subscriptionRepo.save(sub);
+
+        await this.cacheManager
+            ?.set?.(`sub_refunded:${sub.id}`, '1', 30 * 24 * 60 * 60 * 1000)
+            ?.catch?.(() => {});
+        await this.cancelScheduledSubscriptionJobs(sub.id);
+        await this.invalidateUserPlanCaches(sub.userId);
+        await this.invalidateResolvedStatusCache(
+            sub.paymentReference,
+            sub.externalTransactionId,
+        );
+        await this.invalidateFinancialStatsCache?.().catch?.(() => {});
+
+        await this.notificationsService?.create(
+            sub.userId,
+            {
+                title: 'Subscrição Reembolsada e Acesso Encerrado',
+                message: `O reembolso da subscrição (${sub.planConfig?.tier || 'PRO'}) foi processado e o acesso foi encerrado.`,
+            },
+            { skipEmail: true },
+        )?.catch?.(() => {});
+
+        return {
+            success: true,
+            subscriptionId: sub.id,
+            userId: sub.userId,
+            refundedAmountUsd,
+            refundedAt,
+        };
+    }
+
+    private addCycleToDate(base: Date, cycle: SubscriptionCycle): Date {
+        const result = new Date(base);
+        if (cycle === SubscriptionCycle.BIENNIAL) {
+            result.setFullYear(result.getFullYear() + 2);
+        } else if (cycle === SubscriptionCycle.YEARLY) {
+            result.setFullYear(result.getFullYear() + 1);
+        } else if (cycle === SubscriptionCycle.QUARTERLY) {
+            result.setMonth(result.getMonth() + 3);
+        } else {
+            result.setMonth(result.getMonth() + 1);
+        }
+        return result;
+    }
+
+    private getTierRank(rawTier?: string | null): number {
+        return TIER_RANK[resolvePlanTierFromString(rawTier)] ?? 0;
+    }
+
+    private getCycleRank(cycle?: SubscriptionCycle | string | null): number {
+        const c = String(cycle || 'MONTHLY').trim().toUpperCase();
+        if (c === SubscriptionCycle.BIENNIAL) return 4;
+        if (c === SubscriptionCycle.YEARLY) return 3;
+        if (c === SubscriptionCycle.QUARTERLY) return 2;
+        return 1;
+    }
+
+    private getCycleApproxDays(cycle?: SubscriptionCycle | string | null): number {
+        const c = String(cycle || 'MONTHLY').trim().toUpperCase();
+        if (c === SubscriptionCycle.BIENNIAL) return 730;
+        if (c === SubscriptionCycle.YEARLY) return 365;
+        if (c === SubscriptionCycle.QUARTERLY) return 90;
+        return 30;
+    }
+
+    private async findActivePaidSubscription(
+        userId: string,
+        now = new Date(),
+    ): Promise<Subscription | null> {
+        const activeSubs = await this.subscriptionRepo.find({
+            where: {
+                userId,
+                status: SubscriptionStatus.ACTIVE,
+            },
+            relations: ['planConfig'],
+            order: { currentPeriodEnd: 'DESC' },
+        });
+        const validPaid = activeSubs
+            .filter(
+                (s) =>
+                    s.currentPeriodEnd &&
+                    new Date(s.currentPeriodEnd).getTime() > now.getTime() &&
+                    !isTrialSubscription(s) &&
+                    !isNonPaidRevenueSubscription(s) &&
+                    this.getTierRank(s.planConfig?.tier) > 0,
+            )
+            .sort((a, b) => {
+                const rankDiff =
+                    this.getTierRank(b.planConfig?.tier) - this.getTierRank(a.planConfig?.tier);
+                if (rankDiff !== 0) return rankDiff;
+                return (
+                    new Date(b.currentPeriodEnd).getTime() -
+                    new Date(a.currentPeriodEnd).getTime()
+                );
+            });
+        return validPaid[0] || null;
+    }
+
+    private async resolveCheckoutPricingAndPolicy(
+        userId: string,
+        config: SubscriptionPlanConfig,
+        cycle: SubscriptionCycle,
+        opts: { isRenewal?: boolean; minPayableUsd?: number } = {},
+    ): Promise<{
+        allowed: boolean;
+        reason?: string;
+        mode: 'STANDARD' | 'UPGRADE_DISCOUNT' | 'UPGRADE_BONUS_DAYS' | 'EXTENSION' | 'RENEWAL';
+        catalogUsd: number;
+        payableUsd: number;
+        hasSpecialPrice: boolean;
+        hasBonusPeriod: boolean;
+        bonusDays: number;
+        audit: {
+            sourceSubscriptionId: string;
+            sourceTier: string;
+            sourceCycle: SubscriptionCycle;
+            sourcePaidUsd: number;
+            unusedRatio: number;
+            rawCredit90Usd: number;
+            appliedPriceDiscountUsd: number;
+            bonusDays: number;
+        } | null;
+    }> {
+        const catalogUsd = this.getAmountUsd(config, cycle);
+        if (opts.isRenewal) {
+            return {
+                allowed: true,
+                mode: 'RENEWAL',
+                catalogUsd,
+                payableUsd: catalogUsd,
+                hasSpecialPrice: false,
+                hasBonusPeriod: false,
+                bonusDays: 0,
+                audit: null,
+            };
+        }
+
+        const now = new Date();
+        const activePaid = await this.findActivePaidSubscription(userId, now);
+        if (!activePaid) {
+            return {
+                allowed: true,
+                mode: 'STANDARD',
+                catalogUsd,
+                payableUsd: catalogUsd,
+                hasSpecialPrice: false,
+                hasBonusPeriod: false,
+                bonusDays: 0,
+                audit: null,
+            };
+        }
+
+        const currentRank = this.getTierRank(activePaid.planConfig?.tier);
+        const targetRank = this.getTierRank(config.tier);
+        const currentCycleRank = this.getCycleRank(activePaid.cycle);
+        const targetCycleRank = this.getCycleRank(cycle);
+
+        // Downgrades are blocked while a paid subscription is active (free choice is available at renewal)
+        if (targetRank > 0 && currentRank > 0 && targetRank < currentRank) {
+            return {
+                allowed: false,
+                reason: 'Não é possível migrar para um plano inferior enquanto seu plano atual estiver ativo.',
+                mode: 'STANDARD',
+                catalogUsd,
+                payableUsd: catalogUsd,
+                hasSpecialPrice: false,
+                hasBonusPeriod: false,
+                bonusDays: 0,
+                audit: null,
+            };
+        }
+
+        // Same-tier extension (same or shorter cycle): charge full catalog price and stack duration
+        if (targetRank === currentRank && targetCycleRank <= currentCycleRank) {
+            return {
+                allowed: true,
+                mode: 'EXTENSION',
+                catalogUsd,
+                payableUsd: catalogUsd,
+                hasSpecialPrice: false,
+                hasBonusPeriod: false,
+                bonusDays: 0,
+                audit: null,
+            };
+        }
+
+        // Upgrade path: higher tier OR same tier expanding to a longer billing cycle
+        const explicitUsd =
+            activePaid.amountUsd !== null && activePaid.amountUsd !== undefined
+                ? Number(activePaid.amountUsd)
+                : NaN;
+        const sourcePaidUsd =
+            Number.isFinite(explicitUsd) && explicitUsd > 0
+                ? Number(explicitUsd.toFixed(2))
+                : resolveSubscriptionPaidAmountUsd(activePaid, (cfg, c) => this.getAmountUsd(cfg, c));
+
+        if (!Number.isFinite(sourcePaidUsd) || sourcePaidUsd <= 0) {
+            return {
+                allowed: true,
+                mode: 'STANDARD',
+                catalogUsd,
+                payableUsd: catalogUsd,
+                hasSpecialPrice: false,
+                hasBonusPeriod: false,
+                bonusDays: 0,
+                audit: null,
+            };
+        }
+
+        const nowMs = now.getTime();
+        const periodEndMs = new Date(activePaid.currentPeriodEnd).getTime();
+        const rawStart = (activePaid.gatewayMetadata as any)?.periodStartAt;
+        const parsedMetaStart = rawStart ? new Date(rawStart).getTime() : NaN;
+        const parsedCreated = activePaid.createdAt ? new Date(activePaid.createdAt).getTime() : NaN;
+        const periodStartMs = Number.isFinite(parsedMetaStart)
+            ? parsedMetaStart
+            : Number.isFinite(parsedCreated)
+              ? parsedCreated
+              : periodEndMs - this.getCycleApproxDays(activePaid.cycle) * 86_400_000;
+
+        const totalPeriodMs = Math.max(86_400_000, periodEndMs - periodStartMs);
+        const remainingMs = Math.max(0, periodEndMs - nowMs);
+        const unusedRatio = Math.min(1, Math.max(0, remainingMs / totalPeriodMs));
+        const rawCredit90Usd = Number((sourcePaidUsd * unusedRatio * 0.9).toFixed(2));
+
+        if (rawCredit90Usd <= 0) {
+            return {
+                allowed: true,
+                mode: 'STANDARD',
+                catalogUsd,
+                payableUsd: catalogUsd,
+                hasSpecialPrice: false,
+                hasBonusPeriod: false,
+                bonusDays: 0,
+                audit: null,
+            };
+        }
+
+        const isLongActivePlan =
+            activePaid.cycle === SubscriptionCycle.YEARLY ||
+            activePaid.cycle === SubscriptionCycle.BIENNIAL;
+
+        if (isLongActivePlan || rawCredit90Usd > catalogUsd * 0.6) {
+            // Convert unused value proportionally into target-plan days with 15% safety margin
+            const targetCycleDays = this.getCycleApproxDays(cycle);
+            const targetDailyRate = catalogUsd > 0 ? catalogUsd / targetCycleDays : 0;
+            const maxBonusDays = Math.min(180, Math.max(90, Math.floor(targetCycleDays * 0.5)));
+            const bonusDays =
+                targetDailyRate > 0
+                    ? Math.min(Math.floor((rawCredit90Usd / targetDailyRate) * 0.85), maxBonusDays)
+                    : 0;
+
+            return {
+                allowed: true,
+                mode: bonusDays > 0 ? 'UPGRADE_BONUS_DAYS' : 'STANDARD',
+                catalogUsd,
+                payableUsd: catalogUsd,
+                hasSpecialPrice: false,
+                hasBonusPeriod: bonusDays > 0,
+                bonusDays,
+                audit: {
+                    sourceSubscriptionId: activePaid.id,
+                    sourceTier: String(activePaid.planConfig?.tier || ''),
+                    sourceCycle: activePaid.cycle,
+                    sourcePaidUsd,
+                    unusedRatio: Number(unusedRatio.toFixed(6)),
+                    rawCredit90Usd,
+                    appliedPriceDiscountUsd: 0,
+                    bonusDays,
+                },
+            };
+        }
+
+        const minPayableFloor = Math.min(catalogUsd, opts.minPayableUsd ?? 1.0);
+        const appliedDiscountUsd = Number(
+            Math.min(rawCredit90Usd, Math.max(0, catalogUsd - minPayableFloor)).toFixed(2),
+        );
+        const payableUsd = Number(Math.max(minPayableFloor, catalogUsd - appliedDiscountUsd).toFixed(2));
+
+        return {
+            allowed: true,
+            mode: appliedDiscountUsd > 0 ? 'UPGRADE_DISCOUNT' : 'STANDARD',
+            catalogUsd,
+            payableUsd,
+            hasSpecialPrice: appliedDiscountUsd > 0,
+            hasBonusPeriod: false,
+            bonusDays: 0,
+            audit: {
+                sourceSubscriptionId: activePaid.id,
+                sourceTier: String(activePaid.planConfig?.tier || ''),
+                sourceCycle: activePaid.cycle,
+                sourcePaidUsd,
+                unusedRatio: Number(unusedRatio.toFixed(6)),
+                rawCredit90Usd,
+                appliedPriceDiscountUsd: appliedDiscountUsd,
+                bonusDays: 0,
+            },
+        };
+    }
+
+    private buildUpgradeGatewayMeta(
+        resolution: Awaited<ReturnType<SubscriptionService['resolveCheckoutPricingAndPolicy']>>,
+        isRenewal = false,
+    ): Record<string, any> {
+        if (isRenewal || resolution.mode === 'RENEWAL') {
+            return {
+                upgradePolicy: 'RENEWAL_FREE_CHOICE',
+                upgradeBonusDays: 0,
+            };
+        }
+        return {
+            upgradePolicy: resolution.mode,
+            upgradeBonusDays: resolution.bonusDays,
+            ...(resolution.audit ? { upgradeAudit: resolution.audit } : {}),
+        };
+    }
+
+    async getUpgradePricingPreview(userId: string, tier: string, cycle: SubscriptionCycle) {
+        const config = await this.findCanonicalPlanConfig(tier);
+        if (!config) {
+            throw new BadRequestException(`Plano "${tier}" não encontrado ou inativo.`);
+        }
+        const resolvedCycle = Object.values(SubscriptionCycle).includes(cycle)
+            ? cycle
+            : SubscriptionCycle.MONTHLY;
+        const resolution = await this.resolveCheckoutPricingAndPolicy(userId, config, resolvedCycle);
+        return {
+            allowed: resolution.allowed,
+            mode: resolution.mode,
+            catalogUsd: resolution.catalogUsd,
+            payableUsd: resolution.payableUsd,
+            hasSpecialPrice: resolution.hasSpecialPrice,
+            hasBonusPeriod: resolution.hasBonusPeriod,
+            bonusDays: resolution.bonusDays,
+        };
+    }
+
     private async activateSubscription(subscription: Subscription, reference: string) {
         const wasRefunded = await this.cacheManager
             ?.get?.<string>(`sub_refunded:${subscription.id}`)
@@ -3766,16 +4316,6 @@ export class SubscriptionService implements OnModuleInit {
         }
 
         const now = new Date();
-        const expiry = new Date(now);
-        if (subscription.cycle === SubscriptionCycle.BIENNIAL) {
-            expiry.setFullYear(now.getFullYear() + 2);
-        } else if (subscription.cycle === SubscriptionCycle.YEARLY) {
-            expiry.setFullYear(now.getFullYear() + 1);
-        } else if (subscription.cycle === SubscriptionCycle.QUARTERLY) {
-            expiry.setMonth(now.getMonth() + 3);
-        } else {
-            expiry.setMonth(now.getMonth() + 1);
-        }
 
         // Acquire row-level pessimistic_write lock inside transaction to prevent double-activation race conditions
         const txActivation = await this.subscriptionRepo.manager.transaction(async (manager) => {
@@ -3784,30 +4324,136 @@ export class SubscriptionService implements OnModuleInit {
                 lock: { mode: 'pessimistic_write' },
             });
 
-            if (!lockedSub || lockedSub.status === SubscriptionStatus.ACTIVE) {
+            if (
+                !lockedSub ||
+                lockedSub.status === SubscriptionStatus.ACTIVE ||
+                lockedSub.status === SubscriptionStatus.SCHEDULED
+            ) {
                 return null;
             }
 
-            // Close any previously ACTIVE or stale APPROVAL_PENDING/APPROVED subscriptions on upgrade
-            const supersededSubs = await manager.find(Subscription, {
+            const targetPlanConfig =
+                subscription.planConfig ||
+                (await manager.findOne(SubscriptionPlanConfig, {
+                    where: { id: lockedSub.planConfigId },
+                }));
+            const newRank = this.getTierRank(targetPlanConfig?.tier);
+            const isIncomingTrialOrNonPaid =
+                isTrialSubscription(lockedSub) || isNonPaidRevenueSubscription(lockedSub);
+
+            const otherSubs = await manager.find(Subscription, {
                 where: {
                     userId: lockedSub.userId,
                     status: In([
                         SubscriptionStatus.ACTIVE,
+                        SubscriptionStatus.SCHEDULED,
                         SubscriptionStatus.APPROVAL_PENDING,
                         SubscriptionStatus.APPROVED,
                     ]),
                     id: Not(lockedSub.id),
                 },
+                relations: ['planConfig'],
+                order: { currentPeriodEnd: 'DESC' },
             });
-            for (const prevSub of supersededSubs) {
-                prevSub.status = SubscriptionStatus.CANCELLED;
-                prevSub.currentPeriodEnd = now;
-                await manager.save(Subscription, prevSub);
+
+            // Identify active non-expired paid subscription (free trials do not block paid activations)
+            const activePaidCandidates = otherSubs
+                .filter(
+                    (s) =>
+                        s.status === SubscriptionStatus.ACTIVE &&
+                        s.currentPeriodEnd &&
+                        new Date(s.currentPeriodEnd).getTime() > now.getTime() &&
+                        !isTrialSubscription(s) &&
+                        !isNonPaidRevenueSubscription(s),
+                )
+                .sort((a, b) => {
+                    const rankDiff =
+                        this.getTierRank(b.planConfig?.tier) - this.getTierRank(a.planConfig?.tier);
+                    if (rankDiff !== 0) return rankDiff;
+                    return (
+                        new Date(b.currentPeriodEnd).getTime() -
+                        new Date(a.currentPeriodEnd).getTime()
+                    );
+                });
+
+            const currentPaidActive = !isIncomingTrialOrNonPaid ? activePaidCandidates[0] || null : null;
+            const currentRank = currentPaidActive
+                ? this.getTierRank(currentPaidActive.planConfig?.tier)
+                : 0;
+
+            const upgradePolicy = String((lockedSub.gatewayMetadata as any)?.upgradePolicy || '');
+            const bonusDays = Math.max(
+                0,
+                Math.floor(Number((lockedSub.gatewayMetadata as any)?.upgradeBonusDays || 0)),
+            );
+            const isImmediateUpgradePolicy =
+                upgradePolicy === 'UPGRADE_BONUS_DAYS' ||
+                upgradePolicy === 'UPGRADE_DISCOUNT' ||
+                upgradePolicy === 'RENEWAL_FREE_CHOICE';
+
+            let activationMode: 'NEW_OR_UPGRADE' | 'SAME_TIER_EXTENSION' = 'NEW_OR_UPGRADE';
+            let effectiveExpiry = this.addCycleToDate(now, lockedSub.cycle);
+            const supersededIds: string[] = [];
+
+            if (
+                !isImmediateUpgradePolicy &&
+                currentPaidActive &&
+                newRank > 0 &&
+                newRank === currentRank
+            ) {
+                // Same-tier same/shorter-cycle duration extension — stack duration onto remaining period end
+                activationMode = 'SAME_TIER_EXTENSION';
+                const basePeriodEnd = new Date(currentPaidActive.currentPeriodEnd);
+                effectiveExpiry = this.addCycleToDate(basePeriodEnd, lockedSub.cycle);
+
+                for (const prevSub of otherSubs) {
+                    if (prevSub.status === SubscriptionStatus.SCHEDULED) {
+                        const shiftedStart = new Date(effectiveExpiry);
+                        prevSub.scheduledStartAt = shiftedStart;
+                        prevSub.currentPeriodEnd = this.addCycleToDate(shiftedStart, prevSub.cycle);
+                        await manager.save(Subscription, prevSub);
+                        continue;
+                    }
+                    prevSub.status = SubscriptionStatus.CANCELLED;
+                    prevSub.currentPeriodEnd = now;
+                    await manager.save(Subscription, prevSub);
+                    supersededIds.push(prevSub.id);
+                }
+
+                lockedSub.status = SubscriptionStatus.ACTIVE;
+                lockedSub.scheduledStartAt = null;
+                lockedSub.currentPeriodEnd = effectiveExpiry;
+                lockedSub.gatewayMetadata = {
+                    ...(lockedSub.gatewayMetadata || {}),
+                    periodStartAt: now.toISOString(),
+                    lifecycleMode: 'SAME_TIER_EXTENSION',
+                    extendedFromSubscriptionId: currentPaidActive.id,
+                    extendedFromPeriodEnd: basePeriodEnd.toISOString(),
+                };
+            } else {
+                // New subscription, renewal, cycle expansion, or tier upgrade — activate immediately and supersede prior plans
+                activationMode = 'NEW_OR_UPGRADE';
+                if (upgradePolicy === 'UPGRADE_BONUS_DAYS' && bonusDays > 0) {
+                    effectiveExpiry.setDate(effectiveExpiry.getDate() + bonusDays);
+                }
+
+                for (const prevSub of otherSubs) {
+                    prevSub.status = SubscriptionStatus.CANCELLED;
+                    prevSub.currentPeriodEnd = now;
+                    await manager.save(Subscription, prevSub);
+                    supersededIds.push(prevSub.id);
+                }
+
+                lockedSub.status = SubscriptionStatus.ACTIVE;
+                lockedSub.scheduledStartAt = null;
+                lockedSub.currentPeriodEnd = effectiveExpiry;
+                lockedSub.gatewayMetadata = {
+                    ...(lockedSub.gatewayMetadata || {}),
+                    periodStartAt: now.toISOString(),
+                    lifecycleMode: upgradePolicy || 'NEW_OR_UPGRADE',
+                };
             }
 
-            lockedSub.currentPeriodEnd = expiry;
-            lockedSub.status = SubscriptionStatus.ACTIVE;
             await manager.save(Subscription, lockedSub);
 
             // Mark any linked pending renewal invoice as PAID atomically so it can never be paid twice
@@ -3828,18 +4474,28 @@ export class SubscriptionService implements OnModuleInit {
                 }
             }
 
-            return { supersededIds: supersededSubs.map((s) => s.id) };
+            return {
+                supersededIds,
+                activationMode,
+                effectiveExpiry,
+                bonusDays,
+                targetStatus: lockedSub.status,
+            };
         });
 
         if (!txActivation) {
-            this.logger.warn(`Subscription ${subscription.id} (Ref: ${reference}) is already active. Skipping activation.`);
+            this.logger.warn(
+                `Subscription ${subscription.id} (Ref: ${reference}) is already active or scheduled. Skipping activation.`,
+            );
             return;
         }
 
-        subscription.currentPeriodEnd = expiry;
-        subscription.status = SubscriptionStatus.ACTIVE;
+        const { activationMode, effectiveExpiry, bonusDays, targetStatus } = txActivation;
+        subscription.currentPeriodEnd = effectiveExpiry;
+        subscription.scheduledStartAt = null;
+        subscription.status = targetStatus;
         this.logger.log(
-            `Activating subscription ${subscription.id} for user ${subscription.userId} (Ref: ${reference}, superseded=${txActivation.supersededIds.length})`,
+            `Processed subscription ${subscription.id} (${activationMode}) for user ${subscription.userId} (Ref: ${reference}, superseded=${txActivation.supersededIds.length}, bonusDays=${bonusDays}, periodEnd=${effectiveExpiry.toISOString()})`,
         );
 
         for (const prevId of txActivation.supersededIds) {
@@ -3855,14 +4511,22 @@ export class SubscriptionService implements OnModuleInit {
         );
 
         // Schedule warning and renewal jobs in Bull Queue cleanly
-        await this.scheduleSubscriptionLifecycleJobs(subscription.id, expiry);
+        await this.scheduleSubscriptionLifecycleJobs(subscription.id, effectiveExpiry);
+
+        const formattedExpiry = effectiveExpiry.toLocaleDateString('pt-PT');
 
         await this.alertsService.create(subscription.userId, {
             type: AlertType.SYSTEM,
             severity: AlertSeverity.INFO,
-            title: 'Assinatura Ativada',
-            description: `Sua assinatura foi ativada com sucesso. Vigência até ${expiry.toLocaleDateString('pt-PT')}.`,
-            metadata: { reference }
+            title:
+                activationMode === 'SAME_TIER_EXTENSION'
+                    ? 'Assinatura Estendida'
+                    : 'Assinatura Ativada',
+            description:
+                activationMode === 'SAME_TIER_EXTENSION'
+                    ? `O prazo da sua assinatura foi estendido com sucesso. Nova vigência até ${formattedExpiry}.`
+                    : `Sua assinatura foi ativada com sucesso. Vigência até ${formattedExpiry}.`,
+            metadata: { reference, activationMode, bonusDays },
         });
 
         const user = await this.userRepo.findOne({ where: { id: subscription.userId } });
@@ -3882,7 +4546,7 @@ export class SubscriptionService implements OnModuleInit {
                                 ? 'Trimestral'
                                 : 'Mensal',
                     reference,
-                    expiryDate: expiry.toISOString(),
+                    expiryDate: effectiveExpiry.toISOString(),
                 },
                 { jobId: `payment-success:${subscription.id}` },
             );
@@ -3891,8 +4555,14 @@ export class SubscriptionService implements OnModuleInit {
         await this.notificationsService.create(
             subscription.userId,
             {
-                title: 'Pagamento Confirmado',
-                message: `Sua assinatura ${subscription.planConfig?.tier || 'PRO'} está ativa até ${expiry.toLocaleDateString('pt-PT')}.`,
+                title:
+                    activationMode === 'SAME_TIER_EXTENSION'
+                        ? 'Prazo da Assinatura Estendido'
+                        : 'Pagamento Confirmado',
+                message:
+                    activationMode === 'SAME_TIER_EXTENSION'
+                        ? `Sua assinatura ${subscription.planConfig?.tier || 'PRO'} foi estendida até ${formattedExpiry}.`
+                        : `Sua assinatura ${subscription.planConfig?.tier || 'PRO'} está ativa até ${formattedExpiry}.`,
             },
             { skipEmail: true },
         );
@@ -3910,9 +4580,71 @@ export class SubscriptionService implements OnModuleInit {
                 .catch(() => {});
         }
 
-        const revenue = subscription.planConfig
-            ? this.getAmountUsd(subscription.planConfig, subscription.cycle)
-            : 0;
+        const revenue = resolveSubscriptionPaidAmountUsd(subscription, (cfg, c) =>
+            this.getAmountUsd(cfg, c),
+        );
+
+        if (
+            !isTrialSubscription(subscription) &&
+            !isNonPaidRevenueSubscription(subscription) &&
+            revenue > 0
+        ) {
+            const upgradePolicy = String((subscription.gatewayMetadata as any)?.upgradePolicy || '');
+            const transactionKind: 'NEW' | 'UPGRADE' | 'EXTENSION' | 'RENEWAL' =
+                upgradePolicy === 'RENEWAL_FREE_CHOICE'
+                    ? 'RENEWAL'
+                    : activationMode === 'SAME_TIER_EXTENSION'
+                      ? 'EXTENSION'
+                      : upgradePolicy === 'UPGRADE_DISCOUNT' ||
+                          upgradePolicy === 'UPGRADE_BONUS_DAYS'
+                        ? 'UPGRADE'
+                        : 'NEW';
+            const cycleLabelPt =
+                subscription.cycle === SubscriptionCycle.BIENNIAL
+                    ? 'Bianual'
+                    : subscription.cycle === SubscriptionCycle.YEARLY
+                      ? 'Anual'
+                      : subscription.cycle === SubscriptionCycle.QUARTERLY
+                        ? 'Trimestral'
+                        : 'Mensal';
+
+            try {
+                const adminRecipients = await this.resolveAdminPaymentNotificationRecipients();
+                const paidAtIso = new Date().toISOString();
+                for (const adminEmail of adminRecipients) {
+                    await this.emailProducer
+                        .enqueue(
+                            adminEmail,
+                            'ADMIN_PAYMENT_RECEIVED',
+                            {
+                                customerName: user?.name || user?.username || 'Cliente',
+                                customerEmail: user?.email || 'N/A',
+                                plan: subscription.planConfig?.tier || 'PRO',
+                                cycle: cycleLabelPt,
+                                amountUsd: revenue,
+                                chargedAmount:
+                                    subscription.chargedAmount != null
+                                        ? Number(subscription.chargedAmount)
+                                        : null,
+                                chargedCurrency: subscription.chargedCurrency || null,
+                                paymentMethod: subscription.paymentMethod || 'card',
+                                paymentGateway: subscription.paymentGateway || null,
+                                reference,
+                                transactionKind,
+                                expiryDate: effectiveExpiry.toISOString(),
+                                bonusDays,
+                                paidAt: paidAtIso,
+                            },
+                            { jobId: `admin-payment-received:${subscription.id}:${adminEmail}` },
+                        )
+                        .catch(() => {});
+                }
+            } catch (notifyErr: any) {
+                this.logger.warn(
+                    `Failed notifying admin emails for payment ${reference}: ${notifyErr?.message || notifyErr}`,
+                );
+            }
+        }
 
         void this.analyticsService?.recordAuthOrBillingConversion({
             eventName: 'purchase',
@@ -3932,6 +4664,54 @@ export class SubscriptionService implements OnModuleInit {
         });
 
         this.logger.log(`Subscription activated via webhook for reference: ${reference}`);
+    }
+
+    private async resolveAdminPaymentNotificationRecipients(): Promise<string[]> {
+        const emailSet = new Set<string>();
+        const isEmail = (val: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(val);
+        const addRawList = (raw?: string | null) => {
+            if (!raw) return;
+            const cleaned = String(raw)
+                .replace(/\r/g, '')
+                .trim()
+                .replace(/^["']|["']$/g, '');
+            for (const part of cleaned.split(',')) {
+                const candidate = part.trim().toLowerCase();
+                if (candidate && isEmail(candidate)) {
+                    emailSet.add(candidate);
+                }
+            }
+        };
+
+        addRawList(
+            this.configService.get<string>('ADMIN_FINANCE_NOTIFICATION_EMAILS') ??
+                process.env.ADMIN_FINANCE_NOTIFICATION_EMAILS,
+        );
+        addRawList(
+            this.configService.get<string>('ADMIN_NOTIFICATION_EMAILS') ??
+                process.env.ADMIN_NOTIFICATION_EMAILS,
+        );
+        addRawList(
+            this.configService.get<string>('ADMIN_EMAIL') ?? process.env.ADMIN_EMAIL,
+        );
+
+        if (typeof this.subscriptionRepo?.manager?.query === 'function') {
+            try {
+                const rows = await this.subscriptionRepo.manager.query(
+                    `SELECT email FROM admin_accounts WHERE admin_type = $1 AND is_active = true`,
+                    ['SUPER_ADMIN'],
+                );
+                if (Array.isArray(rows)) {
+                    for (const row of rows) {
+                        addRawList(row?.email);
+                    }
+                }
+            } catch {
+                // admin_accounts table may not exist in isolated test environments
+            }
+        }
+
+        return Array.from(emailSet);
     }
 
     private async checkDebitoStatusCoalesced(
@@ -4039,14 +4819,7 @@ export class SubscriptionService implements OnModuleInit {
         }
 
         if (this.isTerminalSubscriptionStatus(subscription.status)) {
-            const outcome = this.buildPaymentCheckOutcome(
-                subscription,
-                subscription.status === SubscriptionStatus.EXPIRED
-                    ? 'expired'
-                    : subscription.status === SubscriptionStatus.CANCELLED
-                      ? 'failed'
-                      : null,
-            );
+            const outcome = this.buildPaymentCheckOutcome(subscription);
             await this.cacheResolvedStatusOutcome(
                 { userId: subscription.userId, outcome },
                 cleanRef,
@@ -4165,15 +4938,26 @@ export class SubscriptionService implements OnModuleInit {
                         return { userId: subscription.userId, outcome };
                     }
                     if (remote.isFailed) {
-                        const isExpired = remote.rawStatus === 'expired';
+                        const isExpired =
+                            remote.rawStatus === 'expired' ||
+                            remote.failureCode === 'customer_timeout';
                         const targetStatus = isExpired
                             ? SubscriptionStatus.EXPIRED
                             : SubscriptionStatus.CANCELLED;
                         const reasonMsg =
-                            String(remote.message || '').trim() ||
+                            String(remote.failureMessage || remote.message || '').trim() ||
                             (isExpired
                                 ? 'O tempo limite de confirmação da transação expirou.'
                                 : 'A transação foi cancelada ou não autorizada pela operadora.');
+
+                        subscription.gatewayMetadata = {
+                            ...(subscription.gatewayMetadata || {}),
+                            failureCode: remote.failureCode || null,
+                            failureCause: remote.failureCause || null,
+                            failureMessage: reasonMsg,
+                            failedAt: new Date().toISOString(),
+                        };
+
                         await this.markSubscriptionFailedOrExpired(
                             subscription,
                             targetStatus,
@@ -4183,7 +4967,8 @@ export class SubscriptionService implements OnModuleInit {
                         );
                         const outcome = this.buildPaymentCheckOutcome(
                             subscription,
-                            isExpired ? 'expired' : reasonMsg,
+                            reasonMsg,
+                            remote.failureCode || null,
                         );
                         await this.cacheResolvedStatusOutcome(
                             { userId: subscription.userId, outcome },
@@ -4549,6 +5334,8 @@ export class SubscriptionService implements OnModuleInit {
             await this.renewalInvoiceRepo.save(invoice);
         }
 
+        const plans = await this.getActivePlans();
+
         return {
             token: invoice.token,
             tier: invoice.tier,
@@ -4559,6 +5346,7 @@ export class SubscriptionService implements OnModuleInit {
             dueDate: invoice.dueDate.toISOString(),
             expiresAt: invoice.expiresAt.toISOString(),
             paidAt: invoice.paidAt ? invoice.paidAt.toISOString() : null,
+            plans,
             geo,
         };
     }
@@ -4590,8 +5378,24 @@ export class SubscriptionService implements OnModuleInit {
             throw new BadRequestException('Este link de renovação expirou ou foi cancelado.');
         }
 
+        const requestedTier = String(dto.tier || invoice.tier || '').trim().toUpperCase();
+        const requestedCycle = String(dto.cycle || invoice.cycle || 'MONTHLY')
+            .trim()
+            .toUpperCase() as SubscriptionCycle;
+        const selectedConfig = await this.findCanonicalPlanConfig(requestedTier);
+        if (!selectedConfig) {
+            throw new BadRequestException(`Plano "${requestedTier}" não encontrado ou inativo.`);
+        }
+        const cycle = Object.values(SubscriptionCycle).includes(requestedCycle)
+            ? requestedCycle
+            : (invoice.cycle as SubscriptionCycle);
+
+        invoice.tier = selectedConfig.tier;
+        invoice.cycle = cycle;
+        invoice.amountUsd = this.getAmountUsd(selectedConfig, cycle);
+        await this.renewalInvoiceRepo.save(invoice);
+
         let result: any;
-        const cycle = invoice.cycle as SubscriptionCycle;
         if (dto.paymentMethod === 'mpesa' || dto.paymentMethod === 'emola') {
             if (!dto.phoneNumber) {
                 throw new BadRequestException('Informe o número de telefone para continuar.');
@@ -4605,6 +5409,7 @@ export class SubscriptionService implements OnModuleInit {
                 false,
                 false,
                 customerContext,
+                { isRenewal: true },
             );
         } else if (dto.paymentMethod === 'card') {
             result = await this.createCardSubscription(
@@ -4616,6 +5421,7 @@ export class SubscriptionService implements OnModuleInit {
                 dto.phoneNumber,
                 false,
                 customerContext,
+                { isRenewal: true },
             );
         } else if (dto.paymentMethod === 'payfast') {
             result = await this.createPayFastSubscription(
@@ -4626,6 +5432,7 @@ export class SubscriptionService implements OnModuleInit {
                 dto.phoneNumber,
                 false,
                 customerContext,
+                { isRenewal: true },
             );
         } else if (dto.paymentMethod === 'pix') {
             if (!dto.payerDocument) {
@@ -4639,6 +5446,7 @@ export class SubscriptionService implements OnModuleInit {
                 undefined,
                 false,
                 false,
+                { isRenewal: true },
             );
         } else if (dto.paymentMethod === 'crypto') {
             result = await this.createCryptoSubscription(
@@ -4648,6 +5456,7 @@ export class SubscriptionService implements OnModuleInit {
                 dto.cryptocurrency || 'USDT.TRC20',
                 false,
                 false,
+                { isRenewal: true },
             );
         } else if (
             ['mb_way', 'satispay', 'bancontact', 'eps', 'amazon_pay'].includes(dto.paymentMethod)
@@ -4661,6 +5470,7 @@ export class SubscriptionService implements OnModuleInit {
                     phoneNumber: dto.phoneNumber,
                     epsBank: dto.epsBank,
                     returnUrl: dto.returnUrl,
+                    isRenewal: true,
                 },
             );
         } else {
@@ -4715,6 +5525,7 @@ export class SubscriptionService implements OnModuleInit {
                 cycle: invoice.cycle,
                 nextPollAfterMs: 0,
                 failureReason: null,
+                failureCode: null,
                 paidAt: invoice.paidAt ? invoice.paidAt.toISOString() : null,
             };
         }
@@ -4749,6 +5560,7 @@ export class SubscriptionService implements OnModuleInit {
                 cycle: invoice.cycle,
                 nextPollAfterMs: 0,
                 failureReason: null,
+                failureCode: null,
                 paidAt: invoice.paidAt ? invoice.paidAt.toISOString() : new Date().toISOString(),
             };
         }
@@ -4769,6 +5581,7 @@ export class SubscriptionService implements OnModuleInit {
                     invoice.updatedAt,
                 ),
             failureReason: outcome?.failureReason || null,
+            failureCode: outcome?.failureCode || null,
             paidAt: null,
         };
     }
@@ -4973,15 +5786,111 @@ export class SubscriptionService implements OnModuleInit {
         };
     }
 
+    async promoteDueScheduledSubscription(userId: string): Promise<Subscription | null> {
+        const now = new Date();
+        const candidate = await this.subscriptionRepo.findOne({
+            where: { userId, status: SubscriptionStatus.SCHEDULED },
+            relations: ['planConfig'],
+            order: { scheduledStartAt: 'ASC', createdAt: 'ASC' },
+        });
+        if (!candidate) {
+            return null;
+        }
+
+        const startAt = candidate.scheduledStartAt ? new Date(candidate.scheduledStartAt) : now;
+        if (startAt.getTime() > now.getTime()) {
+            return null;
+        }
+
+        const txResult = await this.subscriptionRepo.manager.transaction(async (manager) => {
+            const lockedScheduled = await manager.findOne(Subscription, {
+                where: { id: candidate.id },
+                lock: { mode: 'pessimistic_write' },
+            });
+            if (!lockedScheduled || lockedScheduled.status !== SubscriptionStatus.SCHEDULED) {
+                return null;
+            }
+
+            const existingActives = await manager.find(Subscription, {
+                where: {
+                    userId,
+                    status: SubscriptionStatus.ACTIVE,
+                    id: Not(lockedScheduled.id),
+                },
+            });
+
+            const hasUnexpiredActive = existingActives.some(
+                (a) => a.currentPeriodEnd && new Date(a.currentPeriodEnd).getTime() > now.getTime(),
+            );
+            if (hasUnexpiredActive) {
+                return null;
+            }
+
+            const expiredIds: string[] = [];
+            for (const prev of existingActives) {
+                prev.status = SubscriptionStatus.EXPIRED;
+                await manager.save(Subscription, prev);
+                expiredIds.push(prev.id);
+            }
+
+            if (
+                !lockedScheduled.currentPeriodEnd ||
+                new Date(lockedScheduled.currentPeriodEnd).getTime() <= now.getTime()
+            ) {
+                lockedScheduled.currentPeriodEnd = this.addCycleToDate(now, lockedScheduled.cycle);
+            }
+            lockedScheduled.status = SubscriptionStatus.ACTIVE;
+            await manager.save(Subscription, lockedScheduled);
+            return { expiredIds, currentPeriodEnd: lockedScheduled.currentPeriodEnd };
+        });
+
+        if (!txResult) {
+            return null;
+        }
+
+        for (const prevId of txResult.expiredIds) {
+            await this.cancelScheduledSubscriptionJobs(prevId);
+        }
+        await this.invalidateUserPlanCaches(userId);
+        await this.scheduleSubscriptionLifecycleJobs(candidate.id, txResult.currentPeriodEnd);
+
+        return this.subscriptionRepo.findOne({
+            where: { id: candidate.id },
+            relations: ['planConfig'],
+        });
+    }
+
     async getSubscriptionStatus(userId: string) {
-        const sub = await this.subscriptionRepo.findOne({
+        let sub = await this.subscriptionRepo.findOne({
             where: { userId, status: SubscriptionStatus.ACTIVE },
             relations: ['planConfig'],
             order: { currentPeriodEnd: 'DESC' }
         });
 
+        const now = new Date();
+        if (sub && sub.currentPeriodEnd && sub.currentPeriodEnd.getTime() <= now.getTime()) {
+            const promoted = await this.promoteDueScheduledSubscription(userId);
+            if (promoted) {
+                sub = promoted;
+            } else {
+                this.logger.log(`Subscription ${sub.id} for user ${userId} has expired (checked on access, background job will update status).`);
+
+                return {
+                    hasActive: false,
+                    isExpired: true,
+                    tier: sub.planConfig?.tier || 'BASIC',
+                    isTrial: sub.paymentMethod === 'TRIAL',
+                    trialEligible: false,
+                };
+            }
+        } else if (!sub) {
+            const promoted = await this.promoteDueScheduledSubscription(userId);
+            if (promoted) {
+                sub = promoted;
+            }
+        }
+
         if (sub) {
-            const now = new Date();
             const diff = sub.currentPeriodEnd.getTime() - now.getTime();
             const daysLeft = Math.ceil(diff / (1000 * 60 * 60 * 24));
 
@@ -5012,6 +5921,12 @@ export class SubscriptionService implements OnModuleInit {
                 }
             }
 
+            const upcomingScheduled = await this.subscriptionRepo.findOne({
+                where: { userId, status: SubscriptionStatus.SCHEDULED },
+                relations: ['planConfig'],
+                order: { scheduledStartAt: 'ASC', createdAt: 'ASC' },
+            });
+
             return {
                 hasActive: true,
                 tier: sub.planConfig?.tier || 'BASIC',
@@ -5022,6 +5937,15 @@ export class SubscriptionService implements OnModuleInit {
                 expiryDate: sub.currentPeriodEnd,
                 showWarning,
                 trialEligible: false,
+                scheduledPlan: upcomingScheduled
+                    ? {
+                          tier: upcomingScheduled.planConfig?.tier || 'BASIC',
+                          cycle: upcomingScheduled.cycle,
+                          scheduledStartAt:
+                              upcomingScheduled.scheduledStartAt || sub.currentPeriodEnd,
+                          currentPeriodEnd: upcomingScheduled.currentPeriodEnd,
+                      }
+                    : null,
             };
         }
 
@@ -5095,6 +6019,15 @@ export class SubscriptionService implements OnModuleInit {
             return { action: 'superseded', sub };
         }
 
+        // Promote any paid scheduled plan (e.g. scheduled downgrade) instead of renewing the expiring tier
+        const promotedScheduled = await this.promoteDueScheduledSubscription(sub.userId);
+        if (promotedScheduled) {
+            this.logger.log(
+                `Promoted scheduled subscription ${promotedScheduled.id} (${promotedScheduled.planConfig?.tier || 'BASIC'}) for user ${sub.userId} instead of renewing expiring subscription ${sub.id}.`,
+            );
+            return { action: 'superseded', sub: promotedScheduled };
+        }
+
         const user = sub.user || (await this.userRepo.findOne({ where: { id: sub.userId } }));
         const method = user?.lastPaymentMethod;
         const phone =
@@ -5142,6 +6075,10 @@ export class SubscriptionService implements OnModuleInit {
                 sub.cycle,
                 method,
                 phone,
+                false,
+                false,
+                undefined,
+                { isRenewal: true },
             );
             if (!sub.currentPeriodEnd || new Date(sub.currentPeriodEnd).getTime() <= Date.now()) {
                 sub.status = SubscriptionStatus.EXPIRED;

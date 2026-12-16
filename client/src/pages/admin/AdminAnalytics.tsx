@@ -794,9 +794,9 @@ export const AdminAnalytics = () => {
     return (
         <div className="space-y-6 animate-in fade-in duration-300">
             <AdminPageHeader
-                badge="Governança & Inteligência"
-                title="Analytics, UTMs, Pixels & E-mails"
-                subtitle="Rastreamento completo de tráfego, cliques em CTAs, atribuição dos cadastros e desempenho de e-mails."
+                badge="Marketing"
+                title="Marketing & Analytics"
+                subtitle="Tráfego, UTMs, funil e e-mails."
                 icon={<Activity className="h-5 w-5" />}
                 actions={
                     <div className="flex flex-wrap items-center gap-2">

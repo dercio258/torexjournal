@@ -52,6 +52,8 @@ export const HeroSection = ({ locale = 'pt' }: { locale?: LandingLocale }) => {
                         alt={hero.mockupAlt}
                         width={1366}
                         height={680}
+                        fetchPriority="high"
+                        decoding="async"
                         className="block h-auto w-full rounded-xl border border-line object-contain"
                     />
                 </ShowcaseFrame>

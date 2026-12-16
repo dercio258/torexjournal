@@ -125,9 +125,9 @@ export const LANDING_CONTENT: Record<LandingLocale, LandingCopy> = {
             homeHref: '/',
             links: [
                 { label: 'Plataforma', href: '#plataforma' },
-                { label: 'Recursos', href: '#recursos' },
-                { label: 'Premiações', href: '#premiacoes', badge: '3 meses' },
+                { label: 'Soluções', href: '/solucoes' },
                 { label: 'Planos', href: '/pricing' },
+                { label: 'Contacto', href: '/contato' },
             ],
             loginLabel: 'Entrar',
             ctaDesktop: 'Começar agora',
@@ -292,18 +292,29 @@ export const LANDING_CONTENT: Record<LandingLocale, LandingCopy> = {
                 'Plataforma de trading journal quantitativo, análise de performance e desenvolvimento de disciplina financeira para operadores do mercado financeiro.',
             columns: [
                 {
-                    title: 'Navegação',
+                    title: 'Soluções',
+                    links: [
+                        { label: 'Todas as Soluções', href: '/solucoes' },
+                        { label: 'Backtesting & Replay', href: '/solucoes/backtesting' },
+                        { label: 'Torex AI & Psicologia', href: '/solucoes/torex-ai' },
+                        { label: 'Diário de Trading', href: '/solucoes/diario-de-trading' },
+                        { label: 'Sincronização MT5/Deriv', href: '/solucoes/sincronizacao-mt5' },
+                        { label: 'Gestão de Risco', href: '/solucoes/gestao-de-risco' },
+                    ],
+                },
+                {
+                    title: 'Navegação & Suporte',
                     links: [
                         { label: 'Plataforma', href: '#plataforma' },
-                        { label: 'Recursos', href: '#recursos' },
-                        { label: 'Premiações', href: '#premiacoes' },
                         { label: 'Planos & Preços', href: '/pricing' },
+                        { label: 'Contacto & Localização', href: '/contato' },
                         { label: 'Acessar conta', href: '/login' },
                     ],
                 },
                 {
                     title: 'Compliance & Legal',
                     links: [
+                        { label: 'Central Legal', href: '/legal' },
                         { label: 'Política de Privacidade', href: '/privacy' },
                         { label: 'Política de Cookies', href: '/cookies' },
                         { label: 'Termos de Uso', href: '/terms' },

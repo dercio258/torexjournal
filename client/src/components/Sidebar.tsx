@@ -15,6 +15,7 @@ import {
     PanelLeftOpen,
     Sparkles,
     Crown,
+    GraduationCap,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
@@ -168,6 +169,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         ) : (
             <NavLink
                 to={to}
+                data-tour={`sidebar-${to.replace(/^\//, '').replace(/[^a-z0-9-]/gi, '-')}`}
                 onClick={(e) => {
                     if (requiresPremium && isBasic && to.startsWith('/calendar')) {
                         e.preventDefault();
@@ -309,6 +311,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         <NavItem key={link.to} {...link} />
                     ))}
                 </nav>
+
+                {/* Guia Interativo para Iniciantes */}
+                <div className="px-2 pb-1.5 shrink-0">
+                    <button
+                        type="button"
+                        data-tour="sidebar-guide-trigger"
+                        onClick={() => {
+                            window.dispatchEvent(new CustomEvent('torex:open-beginner-guide'));
+                            if (onClose) onClose();
+                        }}
+                        title={isEn ? 'Beginner Step-by-Step Guide' : 'Guia Inicial por Etapas'}
+                        className={cn(
+                            'w-full flex items-center rounded-lg py-2 text-accent-fg bg-accent/10 border border-accent/25 hover:bg-accent/15 transition-colors cursor-pointer text-[11.5px] font-semibold',
+                            collapsed ? 'justify-center px-0' : 'gap-2.5 px-2.5'
+                        )}
+                    >
+                        <GraduationCap size={15} className="shrink-0" />
+                        {!collapsed && (
+                            <span className="truncate">
+                                {isEn ? 'Beginner Guide' : 'Guia Inicial'}
+                            </span>
+                        )}
+                    </button>
+                </div>
 
                 {/* Rodapé discreto para expandir/recolher rapidamente */}
                 {onToggleCollapse && (

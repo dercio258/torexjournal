@@ -3,7 +3,7 @@ import { Injectable, Logger, Optional } from '@nestjs/common';
 import { JobOptions, Queue } from 'bull';
 import { getCorrelationId } from '../common/observability/correlation.context';
 import { TelemetryService } from '../common/observability/telemetry.service';
-import { EmailTemplateName, EmailTemplatePayloadMap } from './templates';
+import { EmailLocale, EmailTemplateName, EmailTemplatePayload } from './templates';
 
 export interface EmailTrackingMeta {
     broadcastId?: string;
@@ -19,6 +19,7 @@ export interface EnqueueEmailOptions {
     attempts?: number;
     correlationId?: string;
     trackingMeta?: EmailTrackingMeta;
+    locale?: EmailLocale;
 }
 
 const TEMPLATE_DEFAULT_PRIORITY: Record<EmailTemplateName, 1 | 2 | 3> = {
@@ -29,6 +30,7 @@ const TEMPLATE_DEFAULT_PRIORITY: Record<EmailTemplateName, 1 | 2 | 3> = {
     PAYMENT_INITIATED: 2,
     CRYPTO_PAYMENT_INITIATED: 2,
     PAYMENT_SUCCESS: 2,
+    ADMIN_PAYMENT_RECEIVED: 2,
     PAYMENT_FAILED: 2,
     TRIAL_WELCOME: 2,
     SUBSCRIPTION_EXPIRING: 2,
@@ -44,6 +46,8 @@ const TEMPLATE_DEFAULT_PRIORITY: Record<EmailTemplateName, 1 | 2 | 3> = {
     SYSTEM_ALERT: 3,
     GENERAL_NOTIFICATION: 3,
     REMARKETING_FOLLOWUP: 3,
+    LIFECYCLE_REENGAGEMENT: 3,
+    BEHAVIORAL_TRIGGER_EMAIL: 2,
 };
 
 @Injectable()
@@ -62,7 +66,7 @@ export class EmailProducerService {
     async enqueue<K extends EmailTemplateName>(
         to: string,
         template: K,
-        data: EmailTemplatePayloadMap[K],
+        data: EmailTemplatePayload<K>,
         options: EnqueueEmailOptions = {},
     ): Promise<boolean> {
         const cleanTo = (to || '').trim().toLowerCase();
@@ -124,6 +128,7 @@ export class EmailProducerService {
                         data,
                         correlationId,
                         trackingMeta: options.trackingMeta,
+                        locale: options.locale ?? (data as any)?.locale,
                         enqueuedAt: new Date().toISOString(),
                     },
                     jobOptions,
@@ -153,9 +158,10 @@ export class EmailProducerService {
         items: Array<{
             to: string;
             template: K;
-            data: EmailTemplatePayloadMap[K];
+            data: EmailTemplatePayload<K>;
             jobId?: string;
             trackingMeta?: EmailTrackingMeta;
+            locale?: EmailLocale;
         }>,
         options: Omit<EnqueueEmailOptions, 'jobId'> = {},
     ): Promise<number> {
@@ -181,6 +187,7 @@ export class EmailProducerService {
                         data: item.data,
                         correlationId,
                         trackingMeta: item.trackingMeta || options.trackingMeta,
+                        locale: item.locale ?? options.locale ?? (item.data as any)?.locale,
                         enqueuedAt: new Date().toISOString(),
                     },
                     opts: {

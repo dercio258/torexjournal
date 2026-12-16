@@ -188,12 +188,196 @@ export function buildCheckoutFailureUrl(params: {
     return `${basePath}${sep}${qs.toString()}`;
 }
 
+const EPAY_FAILURE_COPY: Record<
+    string,
+    { pt: { title: string; message: string }; en: { title: string; message: string } }
+> = {
+    customer_cancelled: {
+        pt: {
+            title: 'Cancelado no Telemóvel',
+            message:
+                'Cancelou o pagamento no seu telemóvel. Nenhuma cobrança foi feita — pode tentar novamente quando quiser.',
+        },
+        en: {
+            title: 'Cancelled on Phone',
+            message:
+                'You cancelled the payment on your phone. No charge was made—you can try again anytime.',
+        },
+    },
+    customer_timeout: {
+        pt: {
+            title: 'Tempo Limite Expirado',
+            message:
+                'O tempo para confirmar o PIN no telemóvel expirou. Tente novamente e confirme a notificação USSD.',
+        },
+        en: {
+            title: 'Confirmation Timed Out',
+            message:
+                'You did not enter your PIN in time on your phone. Please retry and approve the USSD prompt.',
+        },
+    },
+    insufficient_funds: {
+        pt: {
+            title: 'Saldo Insuficiente',
+            message:
+                'Saldo insuficiente na sua carteira móvel para concluir este pagamento. Reforce a conta ou escolha outro método.',
+        },
+        en: {
+            title: 'Insufficient Balance',
+            message:
+                'Insufficient funds in your mobile wallet to complete this payment. Top up or use another method.',
+        },
+    },
+    pin_incorrect: {
+        pt: {
+            title: 'PIN Incorreto',
+            message:
+                'O PIN introduzido na carteira está incorreto. Tente novamente com o PIN correto.',
+        },
+        en: {
+            title: 'Incorrect PIN',
+            message:
+                'The PIN entered for your wallet was incorrect. Please try again with the right PIN.',
+        },
+    },
+    customer_declined: {
+        pt: {
+            title: 'Recusado na Carteira',
+            message:
+                'Pagamento recusado pelo cliente ou pela carteira (verifique o saldo, o PIN ou a aprovação no telemóvel).',
+        },
+        en: {
+            title: 'Declined by Wallet',
+            message:
+                'The payment was declined by your wallet or on your phone (check your balance, PIN, or prompt).',
+        },
+    },
+    duplicate_attempt: {
+        pt: {
+            title: 'Tentativa Duplicada',
+            message:
+                'Já existe uma tentativa com este número há menos de 60 segundos. Aguarde um minuto antes de tentar novamente.',
+        },
+        en: {
+            title: 'Duplicate Attempt',
+            message:
+                'Another payment attempt was made with this number within 60 seconds. Please wait a minute and retry.',
+        },
+    },
+    wallet_not_registered: {
+        pt: {
+            title: 'Carteira Não Registada',
+            message:
+                'Este número de telefone não possui uma carteira móvel registada no método selecionado.',
+        },
+        en: {
+            title: 'Wallet Not Registered',
+            message:
+                'This phone number does not have an active mobile wallet registered for the selected method.',
+        },
+    },
+    wallet_restricted: {
+        pt: {
+            title: 'Carteira Restrita',
+            message:
+                'A conta desta carteira móvel tem uma restrição ativa na operadora. Contacte a operadora ou use outro método.',
+        },
+        en: {
+            title: 'Wallet Restricted',
+            message:
+                'This mobile wallet account currently has an operator restriction. Contact your carrier or choose another method.',
+        },
+    },
+    invalid_phone: {
+        pt: {
+            title: 'Número Inválido',
+            message:
+                'O número de telefone informado é inválido. Verifique os 9 dígitos de Moçambique (84/85/86/87) e tente novamente.',
+        },
+        en: {
+            title: 'Invalid Phone Number',
+            message:
+                'The phone number entered is invalid. Please check your 9-digit number and try again.',
+        },
+    },
+    amount_over_limit: {
+        pt: {
+            title: 'Valor Acima do Limite',
+            message:
+                'O valor ultrapassa o teto permitido pela sua carteira móvel. Ajuste o limite ou pague com Cartão.',
+        },
+        en: {
+            title: 'Amount Over Wallet Limit',
+            message:
+                'The amount exceeds your mobile wallet transaction limit. Please adjust the limit or pay by card.',
+        },
+    },
+    operator_declined: {
+        pt: {
+            title: 'Recusado pela Operadora',
+            message:
+                'A transação foi recusada pela operadora móvel. Tente novamente em instantes ou use outro método.',
+        },
+        en: {
+            title: 'Declined by Operator',
+            message:
+                'The transaction was declined by the mobile operator. Please try again or pick another method.',
+        },
+    },
+    operator_error: {
+        pt: {
+            title: 'Erro na Operadora',
+            message:
+                'Ocorreu um erro temporário no sistema da operadora móvel. Pode tentar novamente em alguns segundos.',
+        },
+        en: {
+            title: 'Operator System Error',
+            message:
+                'A temporary error occurred in the mobile operator system. Please try again shortly.',
+        },
+    },
+    operator_unavailable: {
+        pt: {
+            title: 'Operadora Indisponível',
+            message:
+                'A operadora móvel não respondeu a tempo. Por favor, aguarde alguns segundos e tente novamente.',
+        },
+        en: {
+            title: 'Operator Unavailable',
+            message:
+                'The mobile operator did not respond in time. Please wait a few seconds and try again.',
+        },
+    },
+    unknown: {
+        pt: {
+            title: 'Motivo Desconhecido',
+            message:
+                'A operadora não informou o motivo exato da recusa. Tente novamente ou escolha outro método de pagamento.',
+        },
+        en: {
+            title: 'Unknown Failure Reason',
+            message:
+                'The provider did not report a specific failure reason. Please retry or use another payment method.',
+        },
+    },
+};
+
 export function resolvePaymentFailureCopy(
     reason?: string | null,
     isEn = false,
+    failureCode?: string | null,
 ): { title: string; message: string } {
+    const code = String(failureCode || '').trim().toLowerCase();
+    if (code && EPAY_FAILURE_COPY[code]) {
+        return isEn ? EPAY_FAILURE_COPY[code].en : EPAY_FAILURE_COPY[code].pt;
+    }
+
     const clean = String(reason || '').trim();
     const lower = clean.toLowerCase();
+
+    if (lower && EPAY_FAILURE_COPY[lower]) {
+        return isEn ? EPAY_FAILURE_COPY[lower].en : EPAY_FAILURE_COPY[lower].pt;
+    }
 
     if (lower === 'expired' || lower === 'timeout') {
         return isEn

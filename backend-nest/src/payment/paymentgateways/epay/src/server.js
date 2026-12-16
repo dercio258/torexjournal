@@ -1,7 +1,12 @@
 const http = require('http');
+const path = require('path');
+const dotenv = require('dotenv');
 const { BrowserManager } = require('./browserManager');
 const { EPayClient } = require('./epayClient');
-require('dotenv').config();
+
+// Load microservice .env first, then fallback to backend-nest/.env without overriding
+dotenv.config({ path: path.resolve(__dirname, '../.env'), override: false });
+dotenv.config({ path: path.resolve(__dirname, '../../../../.env'), override: false });
 
 const browserManager = new BrowserManager();
 const epayClient = new EPayClient();
@@ -55,10 +60,18 @@ function sendJson(res, statusCode, data) {
  * 3. Query Param: ?token=<TOKEN> ou ?api_key=<TOKEN>
  */
 function authenticate(req, reqUrl) {
-  const authRequired = process.env.AUTH_REQUIRED === 'true';
+  const configuredSecret = (
+    process.env.EPAY_API_SECRET_KEY ||
+    process.env.API_SECRET_KEY ||
+    ''
+  ).trim();
+  const authDisabled = String(process.env.AUTH_REQUIRED || '').toLowerCase() === 'false';
+  const authRequired =
+    String(process.env.AUTH_REQUIRED || '').toLowerCase() === 'true' ||
+    (!authDisabled && Boolean(configuredSecret));
   if (!authRequired) return true;
 
-  const secretKey = process.env.API_SECRET_KEY || 'ratixpay_secret_2026';
+  const secretKey = configuredSecret || 'ratixpay_secret_2026';
 
   let providedToken = null;
 
@@ -152,19 +165,27 @@ const server = http.createServer(async (req, res) => {
     if (method === 'POST' && (pathname === '/api/v1/checkout' || pathname === '/browser/checkout')) {
       const body = await readJsonBody(req);
       let checkoutUrl = body.checkout_url;
+      let createdPaymentId = body.payment_id || body.id || null;
 
-      // Se o usuário não enviou checkout_url mas enviou dados de pagamento, cria na ePay automaticamente!
+      // Se o usuário não enviou checkout_url mas enviou dados completos de pagamento, cria na ePay automaticamente!
       if (!checkoutUrl && body.amount) {
         console.log('[API] checkout_url não informada. Criando cobrança na ePay API primeiro...');
         const orderRef = body.external_reference || `order-${Date.now().toString().slice(-4)}`;
         const payment = await epayClient.createPayment({
           amount: body.amount,
           currency: body.currency || 'MZN',
-          description: body.description || 'Pagamento RatixPay',
+          description: body.description || 'Pagamento Torex Journal',
           external_reference: orderRef,
-          customer_email: body.buyer_email || body.customer_email
+          customer_email: body.buyer_email || body.customer_email,
+          customer_name: body.buyer_name || body.customer_name,
+          customer_phone: body.buyer_phone || body.customer_phone,
+          payment_type: body.payment_type || 'M',
+          callback_url: body.callback_url,
+          return_url: body.return_url,
         });
-        checkoutUrl = payment.payment_url;
+        const paymentData = payment?.data && typeof payment.data === 'object' ? payment.data : payment;
+        createdPaymentId = paymentData?.id || paymentData?.payment_id || payment?.id || createdPaymentId;
+        checkoutUrl = paymentData?.payment_url || paymentData?.checkout_url || payment?.payment_url || payment?.checkout_url;
       }
 
       if (!checkoutUrl) {
@@ -179,19 +200,23 @@ const server = http.createServer(async (req, res) => {
       const result = await browserManager.fastCheckoutAndSubmit({
         checkout_url: checkoutUrl,
         payment_type: body.payment_type || 'M', // 'M' = M-Pesa
-        buyer_name: body.buyer_name || process.env.DEFAULT_BUYER_NAME,
-        buyer_phone: body.buyer_phone || process.env.DEFAULT_BUYER_PHONE,
-        buyer_email: body.buyer_email || process.env.DEFAULT_BUYER_EMAIL,
+        buyer_name: body.buyer_name || body.customer_name || process.env.DEFAULT_BUYER_NAME,
+        buyer_phone: body.buyer_phone || body.customer_phone || process.env.DEFAULT_BUYER_PHONE,
+        buyer_email: body.buyer_email || body.customer_email || process.env.DEFAULT_BUYER_EMAIL,
         wait_for_confirmation: waitConfirmation
       });
 
-      // Retorna 201 CREATED conforme solicitado
+      const resolvedTxId = createdPaymentId || result.transaction_id;
+
+      // Retorna 201 CREATED mantendo o cliente no checkout da Torex Journal (sem redirecionamento de link)
       return sendJson(res, 201, {
         status: 'success',
         statusCode: 201,
-        transaction_id: result.transaction_id,
+        payment_id: resolvedTxId,
+        transaction_id: resolvedTxId,
+        browser_transaction_id: result.transaction_id || null,
+        external_reference: body.external_reference || null,
         message: 'Formulário preenchido e pagamento submetido com sucesso. Aguardando confirmação no telemóvel.',
-        checkout_url: result.checkout_url,
         payment_type: result.payment_type,
         customer: result.customer,
         duration_ms: result.duration_ms,
@@ -270,14 +295,44 @@ const server = http.createServer(async (req, res) => {
   }
 });
 
-const PORT = process.env.PORT || 3000;
+function resolveMicroservicePort() {
+  const candidates = [process.env.EPAY_LOCAL_PORT];
+
+  if (process.env.EPAY_LOCAL_API_URL) {
+    try {
+      const parsed = new URL(process.env.EPAY_LOCAL_API_URL);
+      if (parsed.port) {
+        candidates.push(parsed.port);
+      }
+    } catch {
+      // ignore invalid URL
+    }
+  }
+
+  candidates.push(process.env.EPAY_PORT);
+
+  for (const raw of candidates) {
+    const parsed = Number(raw);
+    if (Number.isInteger(parsed) && parsed > 0 && parsed <= 65535) {
+      return parsed;
+    }
+  }
+
+  return 3009;
+}
+
+const PORT = resolveMicroservicePort();
 
 if (require.main === module) {
   server.listen(PORT, () => {
+    const authDisabled = String(process.env.AUTH_REQUIRED || '').toLowerCase() === 'false';
+    const authEnabled =
+      String(process.env.AUTH_REQUIRED || '').toLowerCase() === 'true' ||
+      (!authDisabled && Boolean(process.env.EPAY_API_SECRET_KEY || process.env.API_SECRET_KEY));
     console.log(`\n=============================================================`);
-    console.log(`🚀 RatixPay - API de Automação Fluida ePay (Playwright v2)`);
+    console.log(`🚀 TorexJournal / ePay - API de Automação Fluida (Playwright v2)`);
     console.log(`📡 Servidor rodando em: http://localhost:${PORT}`);
-    console.log(`🔑 Autenticação: ${process.env.AUTH_REQUIRED === 'true' ? 'ATIVADA' : 'DESATIVADA'}`);
+    console.log(`🔑 Autenticação: ${authEnabled ? 'ATIVADA' : 'DESATIVADA'}`);
     console.log(`=============================================================\n`);
     console.log(`Rotas disponíveis:`);
     console.log(`  POST http://localhost:${PORT}/api/v1/checkout   (Preenche, Submete e Retorna 201)`);

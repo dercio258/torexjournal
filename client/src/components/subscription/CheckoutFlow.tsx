@@ -911,6 +911,8 @@ export const PlanSummary = ({
     total,
     baseTotal,
     appliedCredit = 0,
+    specialOfferOriginalTotal = null,
+    bonusDays = 0,
     isEn = false,
     onChangeBillingCycle,
 }: {
@@ -919,6 +921,8 @@ export const PlanSummary = ({
     total: number;
     baseTotal?: number;
     appliedCredit?: number;
+    specialOfferOriginalTotal?: number | null;
+    bonusDays?: number;
     isEn?: boolean;
     onChangeBillingCycle?: (cycle: WorkspaceBillingCycle) => void;
 }) => {
@@ -930,7 +934,11 @@ export const PlanSummary = ({
     const discountPercent = pricing.discountPercent;
     const subtotal = pricing.subtotalUsd;
     const effectiveBaseTotal = typeof baseTotal === 'number' ? baseTotal : pricing.totalUsd;
-    const discount = Math.max(0, Number((subtotal - effectiveBaseTotal).toFixed(2)));
+    const discount = Math.max(0, Number((subtotal - pricing.totalUsd).toFixed(2)));
+    const upgradeSavings =
+        specialOfferOriginalTotal != null && specialOfferOriginalTotal > effectiveBaseTotal
+            ? Number((specialOfferOriginalTotal - effectiveBaseTotal).toFixed(2))
+            : 0;
     const cycleLabel = getCycleDisplayLabel(normalizedCycle, isEn);
     const discountTitle =
         normalizedCycle === 'MONTHLY'
@@ -971,36 +979,65 @@ export const PlanSummary = ({
                     </div>
                 </div>
                 {onChangeBillingCycle && (
-                    <div className="grid grid-cols-2 gap-1.5 mt-3">
-                        {WORKSPACE_BILLING_CYCLES.map((cycleOption) => {
-                            const optPricing = calculatePlanCyclePricing(plan, cycleOption);
-                            const active = cycleOption === normalizedCycle;
-                            return (
-                                <button
-                                    key={cycleOption}
-                                    type="button"
-                                    onClick={() => onChangeBillingCycle(cycleOption)}
-                                    className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between gap-1 ${
-                                        active
-                                            ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
-                                            : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
-                                    }`}
-                                >
-                                    <span className="truncate">
-                                        {getCycleDisplayLabel(cycleOption, isEn, true)}
-                                    </span>
-                                    {optPricing.discountPercent > 0 && (
-                                        <span
-                                            className={`text-[10px] font-extrabold shrink-0 ${
-                                                active ? 'text-emerald-200' : 'text-emerald-600'
-                                            }`}
-                                        >
-                                            -{optPricing.discountPercent}%
+                    <div className="mt-3 space-y-2">
+                        <div className="grid grid-cols-2 gap-1.5">
+                            {WORKSPACE_BILLING_CYCLES.map((cycleOption) => {
+                                const optPricing = calculatePlanCyclePricing(plan, cycleOption);
+                                const active = cycleOption === normalizedCycle;
+                                return (
+                                    <button
+                                        key={cycleOption}
+                                        type="button"
+                                        onClick={() => onChangeBillingCycle(cycleOption)}
+                                        className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between gap-1 ${
+                                            active
+                                                ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
+                                                : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                                        }`}
+                                    >
+                                        <span className="truncate">
+                                            {getCycleDisplayLabel(cycleOption, isEn, true)}
                                         </span>
-                                    )}
-                                </button>
-                            );
-                        })}
+                                        {optPricing.discountPercent > 0 && (
+                                            <span
+                                                className={`text-[10px] font-extrabold shrink-0 ${
+                                                    active ? 'text-emerald-200' : 'text-emerald-600'
+                                                }`}
+                                            >
+                                                -{optPricing.discountPercent}%
+                                            </span>
+                                        )}
+                                    </button>
+                                );
+                            })}
+                        </div>
+                        {normalizedCycle === 'MONTHLY' &&
+                            (() => {
+                                const yearlyOpt = calculatePlanCyclePricing(plan, 'YEARLY');
+                                const monthlyAnnualized =
+                                    calculatePlanCyclePricing(plan, 'MONTHLY').totalUsd * 12;
+                                const savingsUsd = Math.max(
+                                    0,
+                                    Number((monthlyAnnualized - yearlyOpt.totalUsd).toFixed(2)),
+                                );
+                                if (yearlyOpt.discountPercent <= 0 || savingsUsd <= 0) return null;
+                                return (
+                                    <button
+                                        type="button"
+                                        onClick={() => onChangeBillingCycle('YEARLY')}
+                                        className="w-full rounded-xl bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 px-3 py-2 text-left text-[11px] font-bold text-emerald-800 flex items-center justify-between gap-2 transition-colors cursor-pointer"
+                                    >
+                                        <span>
+                                            {isEn
+                                                ? `Save $${savingsUsd.toFixed(2)}/yr (-${yearlyOpt.discountPercent}%) with Annual`
+                                                : `Economize $${savingsUsd.toFixed(2)}/ano (-${yearlyOpt.discountPercent}%) no Anual`}
+                                        </span>
+                                        <span className="shrink-0 underline">
+                                            {isEn ? 'Switch' : 'Aplicar'}
+                                        </span>
+                                    </button>
+                                );
+                            })()}
                     </div>
                 )}
             </div>
@@ -1037,9 +1074,54 @@ export const PlanSummary = ({
                         <span className="font-mono">- $ {appliedCredit.toFixed(2)} USD</span>
                     </div>
                 )}
+                {upgradeSavings > 0 && (
+                    <div className="flex items-center justify-between text-emerald-700 font-semibold bg-emerald-50 px-2.5 py-2 rounded-xl border border-emerald-200 text-xs sm:text-sm">
+                        <span>
+                            {isEn ? 'Special upgrade price' : 'Condição especial de upgrade'}
+                        </span>
+                        <span className="font-mono">- $ {upgradeSavings.toFixed(2)} USD</span>
+                    </div>
+                )}
+                {bonusDays > 0 && (
+                    <div className="flex items-center justify-between text-indigo-700 font-semibold bg-indigo-50 px-2.5 py-2 rounded-xl border border-indigo-200 text-xs">
+                        <span>
+                            {isEn
+                                ? `Includes +${bonusDays} extra days`
+                                : `Inclui +${bonusDays} dias extras de vigência`}
+                        </span>
+                    </div>
+                )}
+                {specialOfferOriginalTotal != null &&
+                    specialOfferOriginalTotal > effectiveBaseTotal && (
+                        <div className="flex items-center justify-between text-emerald-700 font-semibold bg-emerald-50 px-2.5 py-2 rounded-xl border border-emerald-200 text-xs">
+                            <span>
+                                {isEn
+                                    ? 'Special upgrade price applied'
+                                    : 'Preço especial de upgrade aplicado'}
+                            </span>
+                            <span className="font-mono line-through text-slate-400">
+                                $ {specialOfferOriginalTotal.toFixed(2)} USD
+                            </span>
+                        </div>
+                    )}
+                {bonusDays > 0 && (
+                    <div className="flex items-center justify-between text-indigo-700 font-semibold bg-indigo-50 px-2.5 py-2 rounded-xl border border-indigo-200 text-xs">
+                        <span>
+                            {isEn
+                                ? `Includes +${bonusDays} extra days`
+                                : `Inclui +${bonusDays} dias extras de vigência`}
+                        </span>
+                    </div>
+                )}
                 <div className="flex justify-between items-baseline pt-2.5 border-t border-slate-200 text-slate-900">
                     <span className="font-bold">{isEn ? 'Total Due' : 'Total a Pagar'}</span>
                     <div className="text-right">
+                        {specialOfferOriginalTotal != null &&
+                            specialOfferOriginalTotal > total && (
+                                <span className="text-xs font-mono text-slate-400 line-through block">
+                                    $ {specialOfferOriginalTotal.toFixed(2)} USD
+                                </span>
+                            )}
                         <span className="text-xl sm:text-2xl font-black font-mono text-slate-900">
                             $ {total.toFixed(2)} USD
                         </span>
@@ -1971,7 +2053,7 @@ export const CryptoPaymentView = ({
     onChangeCoin: () => void;
     isEn?: boolean;
 }) => {
-    const [copiedField, setCopiedField] = useState<'wallet' | 'amount' | 'extra' | 'paymentId' | null>(null);
+    const [copiedField, setCopiedField] = useState<'wallet' | 'amount' | 'extra' | null>(null);
     const [secondsLeft, setSecondsLeft] = useState<number | null>(null);
     const [coinSearchQuery, setCoinSearchQuery] = useState<string>('');
 
@@ -2000,7 +2082,7 @@ export const CryptoPaymentView = ({
         return () => window.clearInterval(timer);
     }, [activePayment?.expiresAt]);
 
-    const copyText = async (value: string, field: 'wallet' | 'amount' | 'extra' | 'paymentId') => {
+    const copyText = async (value: string, field: 'wallet' | 'amount' | 'extra') => {
         try {
             await navigator.clipboard.writeText(value);
         } catch {
@@ -2231,52 +2313,6 @@ export const CryptoPaymentView = ({
                                             : isEn
                                               ? 'Copy Wallet Address'
                                               : 'Copiar Endereço da Carteira'}
-                                    </span>
-                                </button>
-                            </div>
-                        </div>
-
-                        {/* Copyable Wallet / Payment ID */}
-                        <div className="space-y-1">
-                            <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block">
-                                {isEn ? 'Wallet / Payment ID' : 'ID da Carteira'}
-                            </label>
-                            <div className="flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white border border-slate-200">
-                                <div className="min-w-0">
-                                    <div className="font-mono text-xs font-bold text-slate-900 truncate select-all">
-                                        {activePayment.paymentId || activePayment.reference}
-                                    </div>
-                                    <div className="text-[10px] text-slate-500 font-mono truncate">
-                                        Ref: {activePayment.reference}
-                                    </div>
-                                </div>
-                                <button
-                                    type="button"
-                                    onClick={() =>
-                                        copyText(
-                                            String(activePayment.paymentId || activePayment.reference),
-                                            'paymentId',
-                                        )
-                                    }
-                                    className={`shrink-0 inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-xs font-bold transition-colors cursor-pointer ${
-                                        copiedField === 'paymentId'
-                                            ? 'bg-emerald-600 text-white'
-                                            : 'bg-slate-100 hover:bg-slate-200 text-slate-800'
-                                    }`}
-                                >
-                                    {copiedField === 'paymentId' ? (
-                                        <Check size={13} />
-                                    ) : (
-                                        <Copy size={13} />
-                                    )}
-                                    <span>
-                                        {copiedField === 'paymentId'
-                                            ? isEn
-                                                ? 'Copied'
-                                                : 'Copiado'
-                                            : isEn
-                                              ? 'Copy ID'
-                                              : 'Copiar ID'}
                                     </span>
                                 </button>
                             </div>

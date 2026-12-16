@@ -6,6 +6,7 @@ import {
     CalendarDays,
     FlaskConical,
     Gift,
+    GraduationCap,
     LayoutDashboard,
     Plus,
     Sparkles,
@@ -219,6 +220,21 @@ export const MobileBottomDock: React.FC = () => {
                                 );
                             })}
                         </div>
+
+                        <button
+                            type="button"
+                            onClick={() => {
+                                setMoreOpen(false);
+                                window.dispatchEvent(new CustomEvent('torex:open-beginner-guide'));
+                            }}
+                            className="w-full flex items-center justify-between gap-2 rounded-xl border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/15 transition-colors cursor-pointer"
+                        >
+                            <span className="inline-flex items-center gap-2">
+                                <GraduationCap size={15} />
+                                <span>{isEn ? 'Interactive Guided Tour' : 'Guia Interativo Inicial'}</span>
+                            </span>
+                            <span className="text-[10px] font-bold uppercase tracking-wider">Tour</span>
+                        </button>
                     </div>
                 </>
             )}
@@ -231,6 +247,7 @@ export const MobileBottomDock: React.FC = () => {
                     {/* Slot 1: Contextual Dashboard <-> Backteste */}
                     <Link
                         to={slot1.to}
+                        data-tour="mobile-dock-slot1"
                         className={cn(
                             'relative flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition-colors',
                             slot1.active ? 'text-accent-fg bg-accent/10' : 'text-fg-muted hover:text-fg',
@@ -257,6 +274,7 @@ export const MobileBottomDock: React.FC = () => {
                     {/* Slot 2: IA Coach */}
                     <Link
                         to="/torex-ai"
+                        data-tour="mobile-dock-ai"
                         className={cn(
                             'flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition-colors',
                             isOnAi ? 'text-accent-fg bg-accent/10' : 'text-fg-muted hover:text-fg',
@@ -271,6 +289,7 @@ export const MobileBottomDock: React.FC = () => {
                     {/* Slot 3: Center Highlighted "+ Mais" */}
                     <button
                         type="button"
+                        data-tour="mobile-dock-more"
                         onClick={() => setMoreOpen((prev) => !prev)}
                         aria-expanded={moreOpen}
                         className="flex flex-col items-center justify-center gap-0.5 -mt-3.5 focus:outline-none cursor-pointer group"
@@ -296,6 +315,7 @@ export const MobileBottomDock: React.FC = () => {
                     {/* Slot 4: Diário */}
                     <Link
                         to="/journal"
+                        data-tour="mobile-dock-journal"
                         className={cn(
                             'flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition-colors',
                             isOnJournal ? 'text-accent-fg bg-accent/10' : 'text-fg-muted hover:text-fg',
@@ -311,6 +331,7 @@ export const MobileBottomDock: React.FC = () => {
                     {useTradesInSlot5 ? (
                         <Link
                             to="/trades"
+                            data-tour="mobile-dock-slot5"
                             className={cn(
                                 'flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition-colors',
                                 isOnTrades
@@ -326,6 +347,7 @@ export const MobileBottomDock: React.FC = () => {
                     ) : (
                         <Link
                             to="/backtesting/sessions"
+                            data-tour="mobile-dock-slot5"
                             className={cn(
                                 'flex flex-col items-center justify-center gap-0.5 py-1 rounded-xl transition-colors',
                                 isOnBacktesting ? 'text-accent-fg bg-accent/10' : 'text-fg-muted hover:text-fg',

@@ -602,6 +602,28 @@ export class DashboardService {
         const mlFilterNorm = String(opts.mlFilter || 'ALL').trim().toUpperCase();
         const effectiveTz = this.resolveValidIanaTz(opts.tz);
 
+        const [ver, fp] = await Promise.all([
+            this.getUserCacheVersion(userId),
+            this.getTradesDataFingerprint(accountIds),
+        ]);
+        const tradesPageCacheKey = `dashboard:trades_page:${userId}:v${ver}:fp${fp}:${opts.accountId || 'all'}:p${page}:l${limit}:s${symbolNorm || 'all'}:t${typeNorm}:st${statusNorm}:tk${ticketNorm || 'none'}:sd${opts.startDate || 'all'}:ed${opts.endDate || 'all'}:so${sortNorm}:tz${effectiveTz}:ml${mlFilterNorm}`;
+        try {
+            const cachedPage = await this.cacheManager.get<{
+                items: any[];
+                total: number;
+                page: number;
+                limit: number;
+                totalPages: number;
+                summaryNet: number;
+                availableSymbols: string[];
+            }>(tradesPageCacheKey);
+            if (cachedPage) {
+                return cachedPage;
+            }
+        } catch (err) {
+            this.logger.warn(`Cache get failed for trades_page: ${(err as Error)?.message}`);
+        }
+
         // 1. Símbolos distintos disponíveis na conta/portfólio (query indexada leve)
         const [symRows, openPositionsRaw] = await Promise.all([
             this.tradeRepo
@@ -844,7 +866,7 @@ export class DashboardService {
                 ? await this.enrichTradesWithJournalContext(userId, accountIds, combinedPageRows)
                 : [];
 
-        return {
+        const responsePayload = {
             items: enrichedPageRows,
             total,
             page,
@@ -853,6 +875,13 @@ export class DashboardService {
             summaryNet,
             availableSymbols,
         };
+        try {
+            const ttlMs = openCount > 0 ? 20_000 : 180_000;
+            await this.cacheManager.set(tradesPageCacheKey, responsePayload, ttlMs);
+        } catch {
+            // ignore Redis set errors cleanly
+        }
+        return responsePayload;
     }
 
     private resolveSessionBucket(tag?: string | null): 'asia' | 'london' | 'overlap' | 'ny' | 'other' {
@@ -1937,7 +1966,7 @@ export class DashboardService {
             };
 
             try {
-                await this.cacheManager.set(cacheKey, result, 15000); // 15s responsive cache
+                await this.cacheManager.set(cacheKey, result, 300_000); // 5m versioned Redis cache (invalidated on trade sync/mutations)
             } catch (err) {
                 console.warn(`[DashboardService] Cache set failed for performance: ${err.message}`);
             }
@@ -3188,7 +3217,7 @@ export class DashboardService {
             trades: enrichedLedger
         };
 
-        await this.cacheManager.set(reportCacheKey, reportPayload, 120_000).catch(() => {});
+        await this.cacheManager.set(reportCacheKey, reportPayload, 300_000).catch(() => {});
         return reportPayload;
     }
 

@@ -280,6 +280,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSidebar, isSidebarCollapse
             <div className="flex items-center gap-1.5 sm:gap-2.5 min-w-0 flex-1 mr-1">
                 <button
                     type="button"
+                    data-tour="header-menu"
                     onClick={onOpenSidebar}
                     aria-label={isEn ? 'Open navigation menu' : 'Abrir menu de navegação'}
                     className={`${
@@ -302,6 +303,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSidebar, isSidebarCollapse
                     <div className="relative">
                         <button
                             type="button"
+                            data-tour="header-filters"
                             onClick={() => togglePopover('filters')}
                             className={`h-7 sm:h-8 px-1.5 sm:px-2.5 rounded-lg border text-[11px] sm:text-[11.5px] font-medium flex items-center gap-1 sm:gap-1.5 transition-all cursor-pointer focus:outline-none ${
                                 openPopover === 'filters' || hasActiveFilters
@@ -621,6 +623,7 @@ export const Header: React.FC<HeaderProps> = ({ onOpenSidebar, isSidebarCollapse
                 <div className="relative">
                     <button
                         type="button"
+                        data-tour="header-account"
                         onClick={() => togglePopover('account')}
                         className={`h-7 sm:h-8 px-1.5 sm:px-2.5 rounded-lg border transition-all duration-150 group flex items-center gap-1 sm:gap-2 max-w-[96px] xs:max-w-[120px] sm:max-w-none focus:outline-none cursor-pointer ${
                             openPopover === 'account'

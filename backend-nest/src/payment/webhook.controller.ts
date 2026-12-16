@@ -271,10 +271,11 @@ export class WebhookController {
         const dataObj = body?.data && typeof body.data === 'object' ? body.data : body;
         const externalRef = String(
             dataObj?.external_reference ||
-                dataObj?.reference ||
                 body?.external_reference ||
+                dataObj?.reference ||
                 body?.reference ||
                 dataObj?.payment_id ||
+                dataObj?.id ||
                 '',
         ).trim();
         const eventStatus = String(
@@ -282,12 +283,23 @@ export class WebhookController {
         )
             .trim()
             .toLowerCase();
+        const deliveryId = String(
+            headers?.['x-epay-delivery'] ||
+                headers?.['X-Epay-Delivery'] ||
+                body?.id ||
+                '',
+        ).trim();
 
+        const dedupSeed = deliveryId
+            ? `epay_delivery:${deliveryId}`
+            : externalRef && eventStatus
+              ? `epay:${externalRef}:${eventStatus}`
+              : '';
         const dedupKey =
-            this.redisSecurity && externalRef && eventStatus
+            this.redisSecurity && dedupSeed
                 ? `epay_webhook_dedup:${crypto
                       .createHash('sha256')
-                      .update(`epay:${externalRef}:${eventStatus}`)
+                      .update(dedupSeed)
                       .digest('hex')}`
                 : null;
 

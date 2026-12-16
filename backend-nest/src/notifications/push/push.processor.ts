@@ -36,7 +36,18 @@ export class PushProcessor {
 
     @Process('send-web-push')
     async handleSendWebPush(job: Job<WebPushDispatchPayload>) {
-        const { userId, title, body, url, tag, icon, clickToken, moderationMode } = job.data || {};
+        const {
+            userId,
+            title,
+            body,
+            url,
+            tag,
+            icon,
+            clickToken,
+            actionLabel,
+            priority,
+            moderationMode,
+        } = job.data || {};
         if (!userId || !title || !body) return;
 
         const sanitized = sanitizeSafePushPayload(title, body, tag || '');
@@ -68,7 +79,10 @@ export class PushProcessor {
             url: url || '/dashboard',
             tag: tag || 'torex-general',
             icon: icon || '/pwa-192x192.png',
+            badge: '/pwa-192x192.png',
             clickToken: resolvedClickToken,
+            ...(actionLabel ? { actionLabel: String(actionLabel).slice(0, 32) } : {}),
+            renotify: priority === 'high',
         };
 
         let sentOkCount = 0;

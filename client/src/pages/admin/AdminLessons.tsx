@@ -226,9 +226,9 @@ export const AdminLessons: React.FC = () => {
     return (
         <div className="space-y-6 animate-in fade-in duration-300">
             <AdminPageHeader
-                badge="Comunicação & Conteúdo"
-                title="Academia & Videoaulas (/network)"
-                subtitle="Gerencie embeds de vídeo, ordem, visibilidade e módulos de treinamento da comunidade."
+                badge="Marketing"
+                title="Academia & Aulas"
+                subtitle="Videoaulas e módulos em /network."
                 icon={<Video className="h-5 w-5" />}
                 actions={
                     editingId ? (

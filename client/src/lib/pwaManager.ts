@@ -5,6 +5,7 @@ export const PWA_STATE_EVENT = 'torex:pwa-state-changed';
 const PWA_INSTALLED_KEY = 'torex_pwa_installed_v1';
 const PWA_PROMPT_DISMISSED_AT_KEY = 'torex_pwa_prompt_dismissed_at';
 const PWA_WELCOME_SEEN_KEY = 'torex_pwa_welcome_seen_v1';
+const WORKSPACE_MODAL_SNOOZED_UNTIL_KEY = 'torex_workspace_pwa_push_snooze_until_v1';
 const PROMPT_COOLDOWN_MS = 3 * 86_400_000;
 
 interface BeforeInstallPromptEvent extends Event {
@@ -235,4 +236,44 @@ export async function subscribeUserToPush(options?: {
 
     emitPwaStateChanged();
     return { ok: true };
+}
+
+export function isWorkspacePwaModalSnoozed(): boolean {
+    if (typeof window === 'undefined') return true;
+    try {
+        const raw = window.localStorage.getItem(WORKSPACE_MODAL_SNOOZED_UNTIL_KEY);
+        if (!raw) return false;
+        return Date.now() < Number(raw);
+    } catch {
+        return false;
+    }
+}
+
+export function snoozeWorkspacePwaModal(hours = 24): void {
+    if (typeof window === 'undefined') return;
+    try {
+        const until = Date.now() + Math.max(1, hours) * 3600_000;
+        window.localStorage.setItem(WORKSPACE_MODAL_SNOOZED_UNTIL_KEY, String(until));
+    } catch {
+        // ignore
+    }
+    emitPwaStateChanged();
+}
+
+export async function sendTestPushNotification(
+    locale: 'pt' | 'en' = 'pt',
+): Promise<{ ok: boolean; activeDevices?: number; reason?: string }> {
+    try {
+        const res = await api.post('/notifications/push/test', { locale });
+        return {
+            ok: Boolean(res.data?.queued),
+            activeDevices: Number(res.data?.activeDevices || 0),
+            reason: res.data?.reason,
+        };
+    } catch (err: any) {
+        return {
+            ok: false,
+            reason: err?.response?.data?.message || 'request_failed',
+        };
+    }
 }

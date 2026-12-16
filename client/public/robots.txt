@@ -1,0 +1,55 @@
+# Torex Journal — Global Crawler Policy
+User-agent: *
+Allow: /
+Allow: /pt
+Allow: /en
+Allow: /solucoes
+Allow: /solutions
+Allow: /contato
+Allow: /contact
+Allow: /pricing
+Allow: /legal
+Allow: /terms
+Allow: /privacy
+Allow: /risk-disclosure
+Allow: /refund-policy
+Allow: /cookies
+
+Disallow: /admin
+Disallow: /dashboard
+Disallow: /trades
+Disallow: /journal
+Disallow: /torex-ai
+Disallow: /backtesting
+Disallow: /add-trades
+Disallow: /reports
+Disallow: /network
+Disallow: /notifications
+Disallow: /payments
+Disallow: /configuration
+Disallow: /profile
+Disallow: /checkout
+Disallow: /pay/
+Disallow: /subscription/
+Disallow: /verify-account
+Disallow: /api/
+
+User-agent: Googlebot
+Allow: /
+
+User-agent: Bingbot
+Allow: /
+
+User-agent: OAI-SearchBot
+Allow: /
+
+User-agent: GPTBot
+Allow: /
+
+User-agent: PerplexityBot
+Allow: /
+
+User-agent: ClaudeBot
+Allow: /
+
+Sitemap: https://torexjournal.com/sitemap.xml

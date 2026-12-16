@@ -15,6 +15,7 @@ import { NotificationsService } from '../notifications/notifications.service';
 import { NotificationType } from '../notifications/notification.entity';
 import { Mt5Gateway } from './mt5.gateway';
 import { getQuantInternalHeaders } from '../common/security/security.config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 
 interface PyTorchBehaviorPrediction {
     tradeId: string;
@@ -88,6 +89,8 @@ export class BehavioralProcessor {
         private readonly notificationsService?: NotificationsService,
         @Optional()
         private readonly mt5Gateway?: Mt5Gateway,
+        @Optional()
+        private readonly eventEmitter?: EventEmitter2,
     ) {}
 
     private sortTradesChronologically(trades: TradeEntity[]): TradeEntity[] {
@@ -454,6 +457,19 @@ export class BehavioralProcessor {
             });
             if (created) {
                 recentAlerts.push(created as AlertEntity);
+                if (alert.severity === 'CRITICAL' || alert.severity === 'WARNING') {
+                    const matchedTrade = persistedTradeId ? tradeById.get(persistedTradeId) : null;
+                    this.eventEmitter?.emit('behavior.pattern.detected', {
+                        userId,
+                        accountId,
+                        patternCode: alert.patternCode,
+                        severity: alert.severity,
+                        title: alert.title,
+                        description: alert.description,
+                        symbol: matchedTrade?.symbol || alert.metadata?.symbol,
+                        streakCount: alert.metadata?.streakCount || 3,
+                    });
+                }
                 if (alert.severity === 'CRITICAL') {
                     this.mt5Gateway?.broadcastBehaviorAlert(
                         {
@@ -516,6 +532,7 @@ export class BehavioralProcessor {
         const recentAlerts = await this.fetchRecentUnresolvedAlerts(userId);
         await this.checkTilt(userId, accountId, recentAlerts);
         await this.checkOverconfidence(userId, accountId, recentAlerts);
+        await this.checkConsecutiveLosses(userId, accountId, recentAlerts);
     }
 
     private async checkTilt(userId: string, accountId: string, recentAlerts: AlertEntity[]) {
@@ -551,6 +568,15 @@ export class BehavioralProcessor {
                     avgVolume: avgVolume.toFixed(2),
                     window: 10,
                 },
+            });
+            this.eventEmitter?.emit('behavior.pattern.detected', {
+                userId,
+                accountId,
+                patternCode: 'tilt_risk_escalation',
+                severity: 'CRITICAL',
+                streakCount: recentLosses,
+                symbol: lastTrade.symbol,
+                title: 'Alerta de Tilt Detectado!',
             });
         }
     }
@@ -594,7 +620,60 @@ export class BehavioralProcessor {
                         avgStreakVolume: avgStreakVolume.toFixed(2),
                     },
                 });
+                this.eventEmitter?.emit('behavior.pattern.detected', {
+                    userId,
+                    accountId,
+                    patternCode: 'overconfidence_euphoria',
+                    severity: 'WARNING',
+                    streakCount: streak.length,
+                    symbol: lastTrade.symbol,
+                    title: 'Alerta de Excesso de Confiança',
+                });
             }
+        }
+    }
+
+    private async checkConsecutiveLosses(userId: string, accountId: string, recentAlerts: AlertEntity[]) {
+        if (this.hasRecentPatternAlert(recentAlerts, accountId, 'consecutive_loss_streak')) {
+            return;
+        }
+        const trades = await this.tradeRepo.find({
+            where: { accountId, status: 'CLOSED' },
+            order: { closeTime: 'DESC' },
+            take: 10,
+        });
+        if (trades.length < 3) return;
+
+        let lossStreak = 0;
+        for (const t of trades) {
+            if (Number(t.profit) < 0) lossStreak++;
+            else break;
+        }
+        if (lossStreak >= 3) {
+            const latest = trades[0];
+            await this.alertsService.create(userId, {
+                type: AlertType.PSYCHOLOGY,
+                severity: AlertSeverity.WARNING,
+                title: `Sequência Negativa (${lossStreak} Perdas)`,
+                description: `Você acumulou ${lossStreak} perdas consecutivas recentemente (${latest.symbol || 'conta'}). Recomenda-se pausa operacional antes de abrir nova posição.`,
+                tradeId: latest.id,
+                metadata: {
+                    accountId,
+                    patternCode: 'consecutive_loss_streak',
+                    source: 'deterministic-fallback',
+                    streakCount: lossStreak,
+                    symbol: latest.symbol,
+                },
+            });
+            this.eventEmitter?.emit('behavior.pattern.detected', {
+                userId,
+                accountId,
+                patternCode: 'consecutive_loss_streak',
+                severity: lossStreak >= 4 ? 'CRITICAL' : 'WARNING',
+                streakCount: lossStreak,
+                symbol: latest.symbol,
+                title: `Sequência Negativa (${lossStreak} Perdas)`,
+            });
         }
     }
 }

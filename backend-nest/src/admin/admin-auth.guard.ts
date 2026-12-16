@@ -9,12 +9,19 @@ import {
 } from '@nestjs/common';
 import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
+import { InjectDataSource } from '@nestjs/typeorm';
+import { DataSource } from 'typeorm';
 import {
     extractTrustedClientIp,
     getAdminJwtSecret,
 } from '../common/security/security.config';
 import { extractAdminToken } from '../common/security/cookie-security.util';
 import { RedisSecurityService } from '../common/security/redis-security.service';
+import {
+    AdminAccountsService,
+    readConfiguredEnvAdminAccounts,
+} from './admin-accounts.service';
+import type { AdminRoleType } from './entities/admin-account.entity';
 
 function normalizeIpString(rawIp?: string): string {
     const cleaned = String(rawIp || '').trim().toLowerCase();
@@ -87,6 +94,8 @@ export class AdminAuthGuard implements CanActivate {
         private jwtService: JwtService,
         private configService: ConfigService,
         @Optional() private redisSecurity?: RedisSecurityService,
+        @Optional() private adminAccountsService?: AdminAccountsService,
+        @Optional() @InjectDataSource() private dataSource?: DataSource,
     ) {}
 
     private isIpAllowed(request: any): boolean {
@@ -130,29 +139,51 @@ export class AdminAuthGuard implements CanActivate {
 
         try {
             const payload = await this.jwtService.verifyAsync(token, { secret });
-            const rawAdminEmail = (
-                this.configService.get<string>('ADMIN_EMAIL') ??
-                process.env.ADMIN_EMAIL ??
-                ''
-            )
-                .replace(/\r/g, '')
-                .trim();
-            const adminEmail = (
-                (rawAdminEmail.startsWith('"') && rawAdminEmail.endsWith('"') && rawAdminEmail.length >= 2) ||
-                (rawAdminEmail.startsWith("'") && rawAdminEmail.endsWith("'") && rawAdminEmail.length >= 2)
-                    ? rawAdminEmail.slice(1, -1)
-                    : rawAdminEmail
-            )
-                .trim()
-                .toLowerCase();
             const tokenEmail = String(payload?.email || '').trim().toLowerCase();
 
-            if (!adminEmail || payload.role !== 'admin' || tokenEmail !== adminEmail || !payload.isAdmin) {
+            if (!tokenEmail || payload.role !== 'admin' || !payload.isAdmin) {
                 throw new UnauthorizedException('Acesso não autorizado para administradores');
             }
 
             if (payload.otpVerified !== true) {
                 throw new UnauthorizedException('Sessão administrativa sem verificação OTP válida.');
+            }
+
+            const envAccounts = readConfiguredEnvAdminAccounts(this.configService);
+            let resolvedAdminType: AdminRoleType | null = null;
+
+            if (envAccounts.superAdmin && tokenEmail === envAccounts.superAdmin.email) {
+                resolvedAdminType = 'SUPER_ADMIN';
+            } else if (envAccounts.auditors.some((a) => a.email === tokenEmail)) {
+                resolvedAdminType = 'AUDITOR';
+            } else if (this.adminAccountsService) {
+                const dbAccount = await this.adminAccountsService.findActiveDbAccountByEmail(tokenEmail);
+                if (dbAccount) {
+                    resolvedAdminType = dbAccount.adminType;
+                }
+            } else if (this.dataSource?.isInitialized) {
+                const rows = await this.dataSource
+                    .query(
+                        `SELECT admin_type AS "adminType"
+                         FROM admin_accounts
+                         WHERE LOWER(email) = $1 AND is_active = true
+                         LIMIT 1`,
+                        [tokenEmail],
+                    )
+                    .catch(() => []);
+                const first = Array.isArray(rows) ? rows[0] : null;
+                if (first?.adminType) {
+                    resolvedAdminType =
+                        first.adminType === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'AUDITOR';
+                }
+            }
+
+            if (!resolvedAdminType) {
+                throw new UnauthorizedException('Acesso não autorizado para administradores');
+            }
+
+            if (payload.adminType && payload.adminType !== resolvedAdminType) {
+                throw new UnauthorizedException('Perfil administrativo da sessão não corresponde à conta.');
             }
 
             if (payload?.jti && this.redisSecurity) {
@@ -164,7 +195,28 @@ export class AdminAuthGuard implements CanActivate {
                 }
             }
 
-            request.admin = payload;
+            if (resolvedAdminType === 'AUDITOR') {
+                const method = String(request.method || 'GET').toUpperCase();
+                const path = String(request.url || '').split('?')[0].toLowerCase();
+                const isSafeRead =
+                    method === 'GET' || method === 'HEAD' || method === 'OPTIONS';
+                const isAllowedAuditorPost =
+                    method === 'POST' &&
+                    (path.endsWith('/admin/auth/logout') ||
+                        /\/admin\/crm\/templates\/[^/]+\/preview$/.test(path));
+
+                if (!isSafeRead && !isAllowedAuditorPost) {
+                    throw new ForbiddenException(
+                        'Perfil Auditor possui acesso somente leitura. Edições e ações são restritas ao Super Admin.',
+                    );
+                }
+            }
+
+            request.admin = {
+                ...payload,
+                email: tokenEmail,
+                adminType: resolvedAdminType,
+            };
             return true;
         } catch (err) {
             if (err instanceof UnauthorizedException || err instanceof ForbiddenException) {

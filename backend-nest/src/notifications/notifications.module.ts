@@ -24,6 +24,8 @@ import { PushCopyAiService } from './push/push-copy-ai.service';
 import { PushProducerService } from './push/push-producer.service';
 import { PushProcessor } from './push/push.processor';
 import { PushNotificationsController } from './push/push-notifications.controller';
+import { CrmSystemTemplateEntity } from './crm-system-template.entity';
+import { LifecycleAutomationService } from './lifecycle-automation.service';
 
 @Module({
     imports: [
@@ -32,6 +34,7 @@ import { PushNotificationsController } from './push/push-notifications.controlle
             BroadcastNotificationEntity,
             PushSubscriptionEntity,
             PushDeliveryLogEntity,
+            CrmSystemTemplateEntity,
             AccountEntity,
             UserEntity,
             TradeEntity,
@@ -65,6 +68,7 @@ import { PushNotificationsController } from './push/push-notifications.controlle
         BroadcastingService,
         PushCopyAiService,
         PushProducerService,
+        LifecycleAutomationService,
         ...(process.env.MT5_DEDICATED_SERVER === 'true'
             ? []
             : [NotificationsCronService, PushProcessor]),
@@ -73,6 +77,7 @@ import { PushNotificationsController } from './push/push-notifications.controlle
         NotificationsService,
         BroadcastingService,
         PushProducerService,
+        LifecycleAutomationService,
     ],
 })
 export class NotificationsModule { }

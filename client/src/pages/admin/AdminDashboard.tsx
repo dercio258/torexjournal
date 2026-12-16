@@ -243,20 +243,27 @@ export const AdminDashboard = () => {
     return (
         <div className="space-y-6">
             <AdminPageHeader
-                badge="Visão Executiva · Dados Concretos (USD)"
-                title="Centro de Comando Administrativo"
-                subtitle="Métricas reais de receita paga em USD (utilizadores em trial contabilizam $0.00), crescimento e saúde técnica."
+                badge="Visão Executiva"
+                title="Visão Geral"
+                subtitle="Receita USD (trials = $0), crescimento e infra."
                 icon={<Activity className="h-5 w-5" />}
                 actions={
-                    <Button
-                        variant="outline"
-                        size="sm"
-                        onClick={() => void fetchOverview()}
-                        isLoading={refreshing}
-                        icon={<RefreshCw className="h-3.5 w-3.5" />}
-                    >
-                        Atualizar
-                    </Button>
+                    <>
+                        <Link to="/admin/finance">
+                            <Button variant="outline" size="sm" icon={<DollarSign className="h-3.5 w-3.5" />}>
+                                Financeiro
+                            </Button>
+                        </Link>
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => void fetchOverview()}
+                            isLoading={refreshing}
+                            icon={<RefreshCw className="h-3.5 w-3.5" />}
+                        >
+                            Atualizar
+                        </Button>
+                    </>
                 }
             />
 
@@ -339,8 +346,8 @@ export const AdminDashboard = () => {
             {/* 2-Column Focused Action Row */}
             <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
                 <AdminSectionCard
-                    title="Canais de Marketing (Receita Real USD)"
-                    subtitle="Conversões exclusivamente pagas por canal de origem (trials excluídos)."
+                    title="Canais de Marketing (USD)"
+                    subtitle="Receita paga por canal"
                     icon={<Sparkles className="h-4 w-4" />}
                     actions={
                         <Link
@@ -380,8 +387,8 @@ export const AdminDashboard = () => {
                 </AdminSectionCard>
 
                 <AdminSectionCard
-                    title="Fila Operacional & Cobranças Prioritárias"
-                    subtitle="Ações imediatas de recuperação, retenção e estabilidade técnica."
+                    title="Fila Operacional"
+                    subtitle="Ações prioritárias"
                     icon={<Shield className="h-4 w-4" />}
                 >
                     <div className="space-y-2.5">

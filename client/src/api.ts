@@ -33,6 +33,62 @@ import {
     isEncryptedEnvelope,
     ServerKemPublicBundle,
 } from './lib/payloadCrypto';
+import {
+    getOrCreateClientDeviceId,
+    isStandalonePwaClient,
+    setKnownSessionFlag,
+} from './lib/deviceIdentity';
+
+let silentRefreshInFlight: Promise<string | null> | null = null;
+
+export async function trySilentSessionRefresh(): Promise<string | null> {
+    if (typeof window === 'undefined') return null;
+    if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
+    if (silentRefreshInFlight) return silentRefreshInFlight;
+
+    let reqPromise: Promise<string | null> | null = null;
+    reqPromise = (async (): Promise<string | null> => {
+        try {
+            const headers: Record<string, string> = {
+                'X-Torex-Device': getOrCreateClientDeviceId(),
+            };
+            if (isStandalonePwaClient()) {
+                headers['X-Torex-Pwa'] = '1';
+            }
+            const kemHeader = await getClientKemPublicKeyHeader().catch(() => null);
+            if (kemHeader) {
+                headers['X-Torex-Kem'] = kemHeader;
+            }
+            const res = await axios.post(
+                '/api/auth/refresh',
+                {},
+                { withCredentials: true, timeout: 8000, headers },
+            );
+            const data = isEncryptedEnvelope(res?.data)
+                ? await decryptJsonEnvelope(res.data)
+                : res.data;
+            const nextToken = data?.token;
+            if (typeof nextToken === 'string' && nextToken.trim()) {
+                localStorage.setItem('token', nextToken);
+                setKnownSessionFlag(true);
+                window.dispatchEvent(
+                    new CustomEvent('auth:token-refreshed', { detail: { token: nextToken } }),
+                );
+                return nextToken;
+            }
+            return null;
+        } catch {
+            return null;
+        } finally {
+            if (silentRefreshInFlight === reqPromise) {
+                silentRefreshInFlight = null;
+            }
+        }
+    })();
+
+    silentRefreshInFlight = reqPromise;
+    return reqPromise;
+}
 
 const api = axios.create({
     baseURL: '/api',
@@ -703,6 +759,12 @@ api.interceptors.request.use(async (config) => {
     if (token) {
         config.headers.Authorization = `Bearer ${token}`;
     }
+    if (!isAdminRequest) {
+        config.headers['X-Torex-Device'] = getOrCreateClientDeviceId();
+        if (isStandalonePwaClient()) {
+            config.headers['X-Torex-Pwa'] = '1';
+        }
+    }
     if (!isAdminRequest && !(config as any)._isSyncEngineRequest && !config.headers['x-account-id']) {
         const accountId = localStorage.getItem('torex_selected_account_id');
         if (accountId) {
@@ -793,7 +855,41 @@ api.interceptors.response.use(
         }
 
         if (error.response?.status === 401) {
+            const reqUrl = String(error.config?.url || '');
+            const isAdminRequest = isAdminApiUrl(reqUrl);
+            const isAiChatRequest = reqUrl.startsWith('/ai/chat');
+            const isPublicAuthFlowRequest =
+                reqUrl.startsWith('/auth/login') ||
+                reqUrl.startsWith('/auth/refresh') ||
+                reqUrl.startsWith('/auth/register') ||
+                reqUrl.startsWith('/auth/verify-2fa') ||
+                reqUrl.startsWith('/auth/resend-2fa') ||
+                reqUrl.startsWith('/auth/forgot-password') ||
+                reqUrl.startsWith('/auth/reset-password') ||
+                reqUrl.startsWith('/auth/oauth/exchange') ||
+                reqUrl.startsWith('/admin/auth/login') ||
+                reqUrl.startsWith('/admin/auth/verify') ||
+                reqUrl.startsWith('/api/admin/auth/login') ||
+                reqUrl.startsWith('/api/admin/auth/verify');
+
+            if (
+                !isAdminRequest &&
+                !isAiChatRequest &&
+                !isPublicAuthFlowRequest &&
+                reqConfig &&
+                !reqConfig._authRefreshRetried
+            ) {
+                const refreshedToken = await trySilentSessionRefresh();
+                if (refreshedToken) {
+                    reqConfig._authRefreshRetried = true;
+                    if (!reqConfig.headers) reqConfig.headers = {};
+                    reqConfig.headers.Authorization = `Bearer ${refreshedToken}`;
+                    return api.request(reqConfig);
+                }
+            }
+
             if ((error.config as any)?._isSyncEngineRequest) {
+                setKnownSessionFlag(false);
                 useOfflineSyncStore
                     .getState()
                     .setSyncState({ syncStatus: 'paused_auth' });
@@ -802,25 +898,11 @@ api.interceptors.response.use(
                 return Promise.reject(error);
             }
 
-            const reqUrl = String(error.config?.url || '');
-            const isAiChatRequest = reqUrl.startsWith('/ai/chat');
-            const isPublicAuthFlowRequest =
-                reqUrl.startsWith('/auth/login') ||
-                reqUrl.startsWith('/auth/register') ||
-                reqUrl.startsWith('/auth/verify-2fa') ||
-                reqUrl.startsWith('/auth/resend-2fa') ||
-                reqUrl.startsWith('/auth/forgot-password') ||
-                reqUrl.startsWith('/auth/reset-password') ||
-                reqUrl.startsWith('/admin/auth/login') ||
-                reqUrl.startsWith('/admin/auth/verify') ||
-                reqUrl.startsWith('/api/admin/auth/login') ||
-                reqUrl.startsWith('/api/admin/auth/verify');
             if (!isAiChatRequest && !isPublicAuthFlowRequest) {
                 console.error(
                     `API Auth Error (401) on URL:`,
                     error.config?.url
                 );
-                const isAdminRequest = isAdminApiUrl(error.config?.url);
                 if (isAdminRequest) {
                     localStorage.removeItem('adminToken');
                     if (
@@ -830,6 +912,7 @@ api.interceptors.response.use(
                         window.location.href = '/admin';
                     }
                 } else {
+                    setKnownSessionFlag(false);
                     localStorage.removeItem('token');
                     const path = window.location.pathname;
                     if (

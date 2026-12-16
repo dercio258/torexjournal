@@ -18,6 +18,7 @@ import { Cache } from 'cache-manager';
 import { RedisSecurityService } from '../common/security/redis-security.service';
 import { PushSubscriptionEntity } from './push/push-subscription.entity';
 import { PushProducerService } from './push/push-producer.service';
+import { LifecycleAutomationService } from './lifecycle-automation.service';
 
 @Injectable()
 export class NotificationsCronService {
@@ -45,6 +46,7 @@ export class NotificationsCronService {
         private redisSecurity: RedisSecurityService,
         @Inject(CACHE_MANAGER) private cacheManager: Cache,
         @Optional() private pushProducer?: PushProducerService,
+        @Optional() private lifecycleAutomation?: LifecycleAutomationService,
     ) {}
 
     // Runs every day at 08:00 AM server time
@@ -82,6 +84,9 @@ export class NotificationsCronService {
                     if (!journal) {
                         const account = await this.accountRepo.findOne({ where: { id: accountId } });
                         if (account && account.userId) {
+                            const tradesCount = tradesYesterday.filter(
+                                (t) => t.accountId === accountId,
+                            ).length;
                             await this.alertsService.create(account.userId, {
                                 type: AlertType.JOURNAL,
                                 severity: AlertSeverity.WARNING,
@@ -90,11 +95,25 @@ export class NotificationsCronService {
                                     'Você encerrou operações ontem sem preencher o diário técnico. Mantenha seus registros atualizados para preservar a precisão das métricas.',
                                 metadata: {
                                     date: dateStr,
-                                    tradesCount: tradesYesterday.filter(
-                                        (t) => t.accountId === accountId,
-                                    ).length,
+                                    tradesCount,
                                 },
                             });
+
+                            if (this.lifecycleAutomation) {
+                                const user = await this.userRepo.findOne({
+                                    where: { id: account.userId },
+                                });
+                                if (user) {
+                                    await this.lifecycleAutomation
+                                        .dispatchTriggerForUser('BEHAVIOR_JOURNAL_GAP', user, {
+                                            tradesCount,
+                                            accountName:
+                                                account.name || account.mt5Id || 'Principal',
+                                            date: dateStr,
+                                        })
+                                        .catch(() => {});
+                                }
+                            }
                         }
                     }
                 }
@@ -198,9 +217,17 @@ export class NotificationsCronService {
     async checkMarketingForInactiveUsers() {
         if (process.env.MT5_DEDICATED_SERVER === 'true') return;
         await this.redisSecurity.withLock('cron:marketing_inactive_users', 10 * 60 * 1000, async () => {
-            this.logger.log('Starting daily check for inactive user onboarding...');
+            this.logger.log('Starting daily check for inactive user onboarding & 7-day retention...');
 
             try {
+                if (this.lifecycleAutomation) {
+                    const summary = await this.lifecycleAutomation.runDailyRetentionAndSyncSweep();
+                    this.logger.log(
+                        `Daily CRM retention/sync sweep complete: evaluated=${summary.evaluatedUsers}, dispatched=${summary.totalDispatched}`,
+                    );
+                    return;
+                }
+
                 await this.sendMarketingAlertsForDaysAgo(
                     3,
                     'Complete sua configuração operacional',

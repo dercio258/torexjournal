@@ -43,7 +43,9 @@ import {
     AdminLoadingState,
     AdminPageHeader,
     AdminSectionCard,
+    AdminTabBar,
 } from './components/AdminPrimitives';
+import { getAdminSession } from '../../lib/adminAuth';
 import { TransactionsLedger } from './finance/TransactionsLedger';
 import { EarningsCalendar } from './finance/EarningsCalendar';
 import { formatLocalFromUsd, formatUsd } from '../../lib/adminFinanceFormat';
@@ -306,23 +308,25 @@ export const AdminFinance = () => {
     return (
         <div className="space-y-6 pb-12 animate-in fade-in duration-300">
             <AdminPageHeader
-                badge="Financeiro · Base USD (Trials = $0.00)"
-                title="Financeiro CFO, Transações & Calendário"
-                subtitle="Receita consolidada em USD (utilizadores em trial contabilizam $0), saldo de caixa, burn rate & runway, churn e ganhos."
+                badge="Financeiro"
+                title="Financeiro (USD)"
+                subtitle="MRR, caixa, burn rate, churn e transações."
                 icon={<DollarSign className="h-5 w-5" />}
                 actions={
                     <div className="flex flex-wrap items-center gap-2">
+                        {!getAdminSession()?.isAuditor && (
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                isLoading={sanitizingTrials}
+                                onClick={() => void handleSanitizeTrials()}
+                                icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+                            >
+                                Limpar Trials ($0)
+                            </Button>
+                        )}
                         <Button
-                            variant="secondary"
-                            size="sm"
-                            isLoading={sanitizingTrials}
-                            onClick={() => void handleSanitizeTrials()}
-                            icon={<CheckCircle2 className="h-3.5 w-3.5" />}
-                        >
-                            Limpar Trials ($0)
-                        </Button>
-                        <Button
-                            variant="secondary"
+                            variant="outline"
                             size="sm"
                             onClick={() => setIsSettingsOpen(true)}
                             icon={<Settings className="h-3.5 w-3.5" />}
@@ -330,7 +334,7 @@ export const AdminFinance = () => {
                             Caixa &amp; Taxas
                         </Button>
                         <Button
-                            variant="secondary"
+                            variant="outline"
                             size="sm"
                             onClick={fetchOverview}
                             icon={<RefreshCw className="h-3.5 w-3.5" />}
@@ -351,47 +355,15 @@ export const AdminFinance = () => {
 
             {/* FX Strip + Tab Switcher */}
             <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                <div className="inline-flex rounded-xl border border-line bg-surface p-1">
-                    <button
-                        type="button"
-                        onClick={() => setActiveTab('overview')}
-                        className={cn(
-                            'flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-all',
-                            activeTab === 'overview'
-                                ? 'bg-accent text-accent-on shadow-sm'
-                                : 'text-fg-muted hover:text-fg hover:bg-surface-2',
-                        )}
-                    >
-                        <Activity className="h-3.5 w-3.5" />
-                        Painel CFO (USD)
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setActiveTab('transactions')}
-                        className={cn(
-                            'flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-all',
-                            activeTab === 'transactions'
-                                ? 'bg-accent text-accent-on shadow-sm'
-                                : 'text-fg-muted hover:text-fg hover:bg-surface-2',
-                        )}
-                    >
-                        <ListFilter className="h-3.5 w-3.5" />
-                        Transações & Pagamentos
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => setActiveTab('calendar')}
-                        className={cn(
-                            'flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-all',
-                            activeTab === 'calendar'
-                                ? 'bg-accent text-accent-on shadow-sm'
-                                : 'text-fg-muted hover:text-fg hover:bg-surface-2',
-                        )}
-                    >
-                        <Calendar className="h-3.5 w-3.5" />
-                        Calendário de Ganhos
-                    </button>
-                </div>
+                <AdminTabBar
+                    activeTab={activeTab}
+                    onChange={setActiveTab}
+                    tabs={[
+                        { id: 'overview', label: 'Painel CFO', icon: <Activity className="h-3.5 w-3.5" /> },
+                        { id: 'transactions', label: 'Transações', icon: <ListFilter className="h-3.5 w-3.5" /> },
+                        { id: 'calendar', label: 'Calendário', icon: <Calendar className="h-3.5 w-3.5" /> },
+                    ]}
+                />
 
                 <div className="flex flex-wrap items-center gap-2 text-[11px]">
                     <div className="rounded-lg border border-line bg-surface px-3 py-1.5 font-mono text-fg-muted">
@@ -404,7 +376,7 @@ export const AdminFinance = () => {
                         to="/admin/plans"
                         className="inline-flex items-center gap-1 rounded-lg border border-accent/30 bg-accent/10 px-2.5 py-1.5 font-semibold text-accent-fg hover:bg-accent/20"
                     >
-                        Editar Câmbio <ArrowRight className="h-3 w-3" />
+                        Câmbio <ArrowRight className="h-3 w-3" />
                     </Link>
                 </div>
             </div>
@@ -412,10 +384,7 @@ export const AdminFinance = () => {
             {activeTab === 'overview' && (
                 <>
                     {/* Period Selector */}
-                    <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="text-xs text-fg-muted">
-                            Valores oficiais registados em <strong className="text-fg">USD ($)</strong> com referência local automática.
-                        </div>
+                    <div className="flex flex-wrap items-center justify-end gap-3">
                         <div className="flex bg-surface border border-line rounded-xl p-1 items-center flex-wrap">
                             {(
                                 [

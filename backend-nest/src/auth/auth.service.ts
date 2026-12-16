@@ -1,6 +1,7 @@
 import {
     Injectable,
     Logger,
+    OnModuleInit,
     UnauthorizedException,
     ConflictException,
     NotFoundException,
@@ -26,7 +27,13 @@ import { Repository } from 'typeorm';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { EmailProducerService } from '../email/email-producer.service';
 import { EmailService } from '../email/email.service';
-import { EmailTemplateName, EmailTemplatePayloadMap, resolveFrontendUrl } from '../email/templates';
+import {
+    EmailLocale,
+    EmailTemplateName,
+    EmailTemplatePayload,
+    normalizeEmailLocale,
+    resolveFrontendUrl,
+} from '../email/templates';
 import { PlanPermissionService } from '../payment/plan-permission.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { AuditLogService } from './audit-log.service';
@@ -34,6 +41,7 @@ import { generateSecret, generateURI, verifySync } from 'otplib';
 import * as qrcode from 'qrcode';
 import { ConfigService } from '@nestjs/config';
 import { SessionEntity } from './session.entity';
+import { DeviceTrustLevel, UserDeviceEntity } from './user-device.entity';
 import { RedisSecurityService } from '../common/security/redis-security.service';
 import {
     buildSessionCacheKey,
@@ -56,8 +64,14 @@ import {
     assertStrongPassword,
 } from './registration-security.util';
 
+export interface DeviceRequestContext {
+    deviceToken?: string | null;
+    isPwa?: boolean;
+    trustDevice?: boolean;
+}
+
 @Injectable()
-export class AuthService {
+export class AuthService implements OnModuleInit {
     private readonly logger = new Logger(AuthService.name);
 
     constructor(
@@ -78,7 +92,51 @@ export class AuthService {
         @Optional() private referralService?: ReferralService,
         @Optional() private eventEmitter?: EventEmitter2,
         @Optional() private emailService?: EmailService,
+        @Optional()
+        @InjectRepository(UserDeviceEntity)
+        private userDeviceRepository?: Repository<UserDeviceEntity>,
     ) {}
+
+    async onModuleInit() {
+        if (typeof this.sessionRepository?.manager?.query !== 'function') {
+            return;
+        }
+        try {
+            await this.sessionRepository.manager.query(`
+                CREATE TABLE IF NOT EXISTS "user_devices" (
+                    "id" uuid NOT NULL DEFAULT uuid_generate_v4(),
+                    "userId" character varying NOT NULL,
+                    "deviceKeyHash" character varying(64) NOT NULL,
+                    "deviceLabel" character varying(140) NOT NULL DEFAULT 'Navegador Web',
+                    "userAgent" text,
+                    "lastIp" character varying(64),
+                    "isPwa" boolean NOT NULL DEFAULT false,
+                    "trustLevel" character varying(16) NOT NULL DEFAULT 'NEW',
+                    "loginCount" integer NOT NULL DEFAULT 1,
+                    "refreshCount" integer NOT NULL DEFAULT 0,
+                    "lastSeenAt" TIMESTAMP NOT NULL DEFAULT now(),
+                    "trustedAt" TIMESTAMP,
+                    "isRevoked" boolean NOT NULL DEFAULT false,
+                    "createdAt" TIMESTAMP NOT NULL DEFAULT now(),
+                    "updatedAt" TIMESTAMP NOT NULL DEFAULT now(),
+                    CONSTRAINT "PK_user_devices" PRIMARY KEY ("id")
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS "IDX_user_devices_user_hash" ON "user_devices" ("userId", "deviceKeyHash");
+                CREATE INDEX IF NOT EXISTS "IDX_user_devices_userId" ON "user_devices" ("userId");
+                ALTER TABLE "sessions"
+                    ADD COLUMN IF NOT EXISTS "deviceId" uuid,
+                    ADD COLUMN IF NOT EXISTS "refreshTokenHash" character varying(64),
+                    ADD COLUMN IF NOT EXISTS "refreshExpiresAt" TIMESTAMP,
+                    ADD COLUMN IF NOT EXISTS "trustLevel" character varying(16);
+                CREATE INDEX IF NOT EXISTS "IDX_sessions_deviceId" ON "sessions" ("deviceId");
+                CREATE INDEX IF NOT EXISTS "IDX_sessions_refreshTokenHash" ON "sessions" ("refreshTokenHash");
+            `);
+        } catch (err: any) {
+            this.logger.warn(
+                `Failed ensuring user_devices/sessions device columns at startup: ${err?.message || err}`,
+            );
+        }
+    }
 
     private isUserEmailVerified(user: any): boolean {
         if (!user) return false;
@@ -93,8 +151,8 @@ export class AuthService {
     private async dispatchEmailWithFallback<K extends EmailTemplateName>(
         to: string,
         template: K,
-        data: EmailTemplatePayloadMap[K],
-        options: { jobId?: string } = {},
+        data: EmailTemplatePayload<K>,
+        options: { jobId?: string; locale?: EmailLocale } = {},
     ): Promise<boolean> {
         const queued = await this.emailProducer
             .enqueue(to, template, data, options)
@@ -106,6 +164,7 @@ export class AuthService {
             try {
                 const sent = await this.emailService.sendTemplatedEmail(to, template, data, {
                     throwOnError: false,
+                    locale: options.locale ?? (data as any)?.locale,
                 });
                 if (sent) return true;
             } catch (err: any) {
@@ -135,7 +194,7 @@ export class AuthService {
     }
 
     private async issueEmailVerificationSession(
-        user: { id: string; email: string; name?: string | null },
+        user: { id: string; email: string; name?: string | null; preferredLocale?: string | null },
         options: { forceResend?: boolean; cooldownMs?: number } = {},
     ): Promise<{
         verificationToken: string;
@@ -201,12 +260,19 @@ export class AuthService {
         await this.redisSecurity.deleteKey(`reg_verify_fail:${userId}`);
         await this.redisSecurity.setValue(cooldownKey, '1', options.cooldownMs ?? 45 * 1000);
 
-        const codeSent = await this.dispatchEmailWithFallback(normalizedEmail, 'OTP_CODE', {
-            otp,
-            userName: user.name || undefined,
-            expiresInMinutes: 15,
-            purpose: 'REGISTRATION',
-        });
+        const userLocale = normalizeEmailLocale(user.preferredLocale);
+        const codeSent = await this.dispatchEmailWithFallback(
+            normalizedEmail,
+            'OTP_CODE',
+            {
+                otp,
+                userName: user.name || undefined,
+                expiresInMinutes: 15,
+                purpose: 'REGISTRATION',
+                locale: userLocale,
+            },
+            { locale: userLocale },
+        );
 
         const verificationToken = this.jwtService.sign(
             { verificationId, userId, email: normalizedEmail, purpose: 'account_verify' },
@@ -264,11 +330,12 @@ export class AuthService {
         }
         await this.referralService?.ensureReferralCode(user.id).catch(() => {});
 
+        const welcomeLocale = normalizeEmailLocale(user.preferredLocale);
         await this.dispatchEmailWithFallback(
             user.email,
             'WELCOME_EMAIL',
-            { userName: user.name || undefined },
-            { jobId: `welcome:${user.id}` },
+            { userName: user.name || undefined, locale: welcomeLocale },
+            { jobId: `welcome:${user.id}`, locale: welcomeLocale },
         );
     }
 
@@ -298,7 +365,13 @@ export class AuthService {
         return null;
     }
 
-    async authenticateAndLogin(email: string, pass: string, ip?: string, userAgent?: string) {
+    async authenticateAndLogin(
+        email: string,
+        pass: string,
+        ip?: string,
+        userAgent?: string,
+        deviceContext?: DeviceRequestContext,
+    ) {
         const normalizedEmail = this.normalizeEmail(email);
         if (!normalizedEmail || !pass) {
             throw new BadRequestException('E-mail e senha são obrigatórios');
@@ -371,13 +444,19 @@ export class AuthService {
                         15 * 60 * 1000,
                     );
 
-                    await this.emailProducer.enqueue(user.email, 'ACCOUNT_LOCKED', {
-                        userName: user.name || undefined,
-                        code: recoveryCode,
-                        unlockUrl: this.buildPasswordRecoveryUrl(user.email, token, sig),
-                        failedAttempts: 9,
-                        expiresInMinutes: 15,
-                    });
+                    await this.emailProducer.enqueue(
+                        user.email,
+                        'ACCOUNT_LOCKED',
+                        {
+                            userName: user.name || undefined,
+                            code: recoveryCode,
+                            unlockUrl: this.buildPasswordRecoveryUrl(user.email, token, sig),
+                            failedAttempts: 9,
+                            expiresInMinutes: 15,
+                            locale: normalizeEmailLocale(user.preferredLocale),
+                        },
+                        { locale: normalizeEmailLocale(user.preferredLocale) },
+                    );
                 }
                 await this.redisSecurity.deleteKey(failureKey);
                 throw new HttpException(
@@ -422,10 +501,15 @@ export class AuthService {
         await this.redisSecurity.deleteKey(lockoutKey);
 
         const { passwordHash, ...result } = user;
-        return this.login(result, ip, userAgent);
+        return this.login(result, ip, userAgent, deviceContext);
     }
 
-    async login(user: any, ip?: string, userAgent?: string) {
+    async login(
+        user: any,
+        ip?: string,
+        userAgent?: string,
+        deviceContext?: DeviceRequestContext,
+    ) {
         if (!this.isUserEmailVerified(user)) {
             const verifySession = await this.issueEmailVerificationSession(user);
             await this.auditLogService.log(
@@ -474,7 +558,10 @@ export class AuthService {
             return this.buildTwoFactorChallenge(user, ip, userAgent);
         }
 
-        return this.generateAuthResponse(user, ip, userAgent, false);
+        return this.generateAuthResponse(user, ip, userAgent, false, {
+            deviceContext,
+            authFlowMode: 'login',
+        });
     }
 
     private async buildTwoFactorChallenge(
@@ -522,12 +609,19 @@ export class AuthService {
         await this.redisSecurity.setValue(requestLimitKey, '1', 300000);
 
         if (user.email) {
-            await this.emailProducer.enqueue(user.email, 'OTP_CODE', {
-                otp,
-                userName: user.name || undefined,
-                expiresInMinutes: 5,
-                purpose: 'TWO_FACTOR',
-            });
+            const twoFactorLocale = normalizeEmailLocale(user.preferredLocale);
+            await this.emailProducer.enqueue(
+                user.email,
+                'OTP_CODE',
+                {
+                    otp,
+                    userName: user.name || undefined,
+                    expiresInMinutes: 5,
+                    purpose: 'TWO_FACTOR',
+                    locale: twoFactorLocale,
+                },
+                { locale: twoFactorLocale },
+            );
         }
 
         return {
@@ -555,22 +649,246 @@ export class AuthService {
         return Date.now() > expiresAtMs;
     }
 
+    private parseDeviceLabel(userAgent?: string | null, isPwa?: boolean): string {
+        const ua = String(userAgent || '').trim();
+        let browser = 'Navegador Web';
+        if (/edg\//i.test(ua)) browser = 'Microsoft Edge';
+        else if (/opr\//i.test(ua) || /opera/i.test(ua)) browser = 'Opera';
+        else if (/chrome|crios/i.test(ua) && !/edg/i.test(ua)) browser = 'Chrome';
+        else if (/firefox|fxios/i.test(ua)) browser = 'Firefox';
+        else if (/safari/i.test(ua) && !/chrome|crios/i.test(ua)) browser = 'Safari';
+
+        let os = '';
+        if (/android/i.test(ua)) os = 'Android';
+        else if (/iphone|ipad|ipod/i.test(ua)) os = 'iOS';
+        else if (/windows/i.test(ua)) os = 'Windows';
+        else if (/mac os x|macintosh/i.test(ua)) os = 'macOS';
+        else if (/linux/i.test(ua)) os = 'Linux';
+
+        if (isPwa) {
+            return os ? `Torex App (PWA) · ${os}` : 'Torex App (PWA)';
+        }
+        return os ? `${browser} · ${os}` : browser;
+    }
+
+    private resolveTrustTtls(trustLevel: DeviceTrustLevel): {
+        accessSeconds: number;
+        refreshDays: number;
+        refreshSeconds: number;
+    } {
+        if (trustLevel === 'TRUSTED') {
+            return {
+                accessSeconds: 14 * 24 * 60 * 60,
+                refreshDays: 180,
+                refreshSeconds: 180 * 24 * 60 * 60,
+            };
+        }
+        if (trustLevel === 'KNOWN') {
+            return {
+                accessSeconds: 7 * 24 * 60 * 60,
+                refreshDays: 60,
+                refreshSeconds: 60 * 24 * 60 * 60,
+            };
+        }
+        return {
+            accessSeconds: 24 * 60 * 60,
+            refreshDays: 14,
+            refreshSeconds: 14 * 24 * 60 * 60,
+        };
+    }
+
+    private sanitizeDeviceTokenInput(raw?: string | null): string | null {
+        if (typeof raw !== 'string') return null;
+        const clean = raw.trim();
+        if (clean.length < 12 || clean.length > 128) return null;
+        if (!/^[a-zA-Z0-9._-]+$/.test(clean)) return null;
+        return clean;
+    }
+
+    private async resolveAndTrackDevice(
+        userId: string,
+        ip?: string,
+        userAgent?: string,
+        ctx?: DeviceRequestContext,
+        mode: 'login' | 'refresh' | 'register' = 'login',
+        isTwoFactorVerified = false,
+    ): Promise<{
+        deviceId: string | null;
+        deviceToken: string;
+        deviceLabel: string;
+        trustLevel: DeviceTrustLevel;
+        isNewDevice: boolean;
+        isPwa: boolean;
+    }> {
+        const providedToken = this.sanitizeDeviceTokenInput(ctx?.deviceToken);
+        const deviceToken = providedToken || `td1.${crypto.randomBytes(24).toString('hex')}`;
+        const deviceKeyHash = this.sha256(deviceToken);
+        const isPwa = Boolean(ctx?.isPwa);
+        const deviceLabel = this.parseDeviceLabel(userAgent, isPwa);
+        const cleanIp = ip ? String(ip).slice(0, 64) : null;
+
+        if (!this.userDeviceRepository) {
+            return {
+                deviceId: null,
+                deviceToken,
+                deviceLabel,
+                trustLevel: 'KNOWN',
+                isNewDevice: mode === 'login' && !providedToken,
+                isPwa,
+            };
+        }
+
+        const now = new Date();
+        const existing = await this.userDeviceRepository.findOne({
+            where: { userId, deviceKeyHash },
+        });
+
+        if (!existing || existing.isRevoked) {
+            const initialTrust: DeviceTrustLevel =
+                isTwoFactorVerified || mode === 'register' || ctx?.trustDevice
+                    ? 'KNOWN'
+                    : 'NEW';
+            if (existing) {
+                existing.deviceLabel = deviceLabel;
+                existing.userAgent = userAgent || existing.userAgent || null;
+                existing.lastIp = cleanIp;
+                existing.isPwa = isPwa;
+                existing.trustLevel = initialTrust;
+                existing.loginCount = mode === 'login' ? 1 : 0;
+                existing.refreshCount = mode === 'refresh' ? 1 : 0;
+                existing.lastSeenAt = now;
+                existing.trustedAt = null;
+                existing.isRevoked = false;
+                const saved = await this.userDeviceRepository.save(existing);
+                return {
+                    deviceId: saved.id,
+                    deviceToken,
+                    deviceLabel,
+                    trustLevel: saved.trustLevel,
+                    isNewDevice: true,
+                    isPwa: saved.isPwa,
+                };
+            }
+
+            const created = await this.userDeviceRepository.save(
+                this.userDeviceRepository.create({
+                    userId,
+                    deviceKeyHash,
+                    deviceLabel,
+                    userAgent: userAgent || null,
+                    lastIp: cleanIp,
+                    isPwa,
+                    trustLevel: initialTrust,
+                    loginCount: mode === 'login' ? 1 : 0,
+                    refreshCount: mode === 'refresh' ? 1 : 0,
+                    lastSeenAt: now,
+                    trustedAt: null,
+                    isRevoked: false,
+                }),
+            );
+            return {
+                deviceId: created.id,
+                deviceToken,
+                deviceLabel,
+                trustLevel: created.trustLevel,
+                isNewDevice: true,
+                isPwa: created.isPwa,
+            };
+        }
+
+        // Known non-revoked device: update activity and promote trust level smoothly
+        if (mode === 'login') {
+            existing.loginCount = Number(existing.loginCount || 0) + 1;
+        } else if (mode === 'refresh') {
+            existing.refreshCount = Number(existing.refreshCount || 0) + 1;
+        }
+        existing.lastSeenAt = now;
+        if (cleanIp) existing.lastIp = cleanIp;
+        if (userAgent) existing.userAgent = userAgent;
+        existing.isPwa = existing.isPwa || isPwa;
+        existing.deviceLabel = this.parseDeviceLabel(existing.userAgent || userAgent, existing.isPwa);
+
+        const createdAtMs = existing.createdAt ? new Date(existing.createdAt).getTime() : now.getTime();
+        const ageHours = Math.max(0, (now.getTime() - createdAtMs) / (60 * 60 * 1000));
+        const logins = Number(existing.loginCount || 0);
+        const refreshes = Number(existing.refreshCount || 0);
+
+        let nextLevel: DeviceTrustLevel = existing.trustLevel || 'NEW';
+        if (
+            nextLevel === 'TRUSTED' ||
+            ctx?.trustDevice ||
+            logins >= 3 ||
+            refreshes >= 3 ||
+            (existing.isPwa && (logins >= 2 || refreshes >= 1)) ||
+            (ageHours >= 24 * 7 && logins + refreshes >= 2)
+        ) {
+            nextLevel = 'TRUSTED';
+        } else if (
+            nextLevel === 'KNOWN' ||
+            isTwoFactorVerified ||
+            logins >= 2 ||
+            refreshes >= 1 ||
+            ageHours >= 12
+        ) {
+            nextLevel = 'KNOWN';
+        }
+
+        existing.trustLevel = nextLevel;
+        if (nextLevel === 'TRUSTED' && !existing.trustedAt) {
+            existing.trustedAt = now;
+        }
+
+        const updated = await this.userDeviceRepository.save(existing);
+        return {
+            deviceId: updated.id,
+            deviceToken,
+            deviceLabel: updated.deviceLabel,
+            trustLevel: updated.trustLevel,
+            isNewDevice: false,
+            isPwa: updated.isPwa,
+        };
+    }
+
     private async generateAuthResponse(
         user: any,
         ip?: string,
         userAgent?: string,
         isTwoFactorVerified = false,
-        options: { skipLoginAlert?: boolean } = {},
+        options: {
+            skipLoginAlert?: boolean;
+            deviceContext?: DeviceRequestContext;
+            authFlowMode?: 'login' | 'refresh' | 'register';
+        } = {},
     ) {
+        const flowMode = options.authFlowMode || 'login';
+        const device = await this.resolveAndTrackDevice(
+            user.id,
+            ip,
+            userAgent,
+            options.deviceContext,
+            flowMode,
+            isTwoFactorVerified,
+        );
+        const ttls = this.resolveTrustTtls(device.trustLevel);
+
         const jti = crypto.randomUUID();
-        const payload = { email: user.email, id: user.id, jti, isTwoFactorVerified };
-        const accessToken = this.jwtService.sign(payload);
-        const refreshToken = this.issueRefreshToken(30);
+        const payload = {
+            email: user.email,
+            id: user.id,
+            jti,
+            isTwoFactorVerified,
+            deviceId: device.deviceId || undefined,
+        };
+        const accessToken = this.jwtService.sign(payload, {
+            expiresIn: ttls.accessSeconds,
+        });
+        const refreshToken = this.issueRefreshToken(ttls.refreshDays);
+        const refreshTokenHash = this.sha256(refreshToken);
 
         await this.usersService.updateRefreshToken(user.id, refreshToken);
 
-        const expiresAt = new Date();
-        expiresAt.setHours(expiresAt.getHours() + 24);
+        const expiresAt = new Date(Date.now() + ttls.accessSeconds * 1000);
+        const refreshExpiresAt = new Date(Date.now() + ttls.refreshSeconds * 1000);
 
         await this.sessionRepository.save({
             userId: user.id,
@@ -579,26 +897,45 @@ export class AuthService {
             ipAddress: ip,
             expiresAt,
             isActive: true,
+            deviceId: device.deviceId,
+            refreshTokenHash,
+            refreshExpiresAt,
+            trustLevel: device.trustLevel,
         });
 
-        await this.cacheManager.set(buildSessionCacheKey(accessToken), 'active', 24 * 60 * 60 * 1000);
+        await this.cacheManager.set(
+            buildSessionCacheKey(accessToken),
+            'active',
+            Math.min(ttls.accessSeconds * 1000, 7 * 24 * 60 * 60 * 1000),
+        );
 
         await this.auditLogService.log(
             user.id,
             'LOGIN_SUCCESS',
-            { ip, userAgent },
+            {
+                ip,
+                userAgent,
+                deviceId: device.deviceId,
+                deviceTrustLevel: device.trustLevel,
+                isNewDevice: device.isNewDevice,
+                isPwa: device.isPwa,
+            },
             ip,
             userAgent,
         );
 
         void this.usersService.recordUserActivity(user.id, {
             actionType: 'login',
-            label: options.skipLoginAlert ? 'Acessou após cadastro' : 'Entrou na plataforma',
+            label: options.skipLoginAlert
+                ? flowMode === 'refresh'
+                    ? 'Sessão renovada automaticamente'
+                    : 'Acessou após cadastro'
+                : 'Entrou na plataforma',
             pagePath: '/dashboard',
-            isLogin: true,
+            isLogin: flowMode === 'login',
         });
 
-        // Dispatch Login Alert via Redis (skipped on JWT refresh / registration, deduplicated per IP for 6h)
+        // Analytics event on interactive sign-in; email/in-app security alert ONLY when device is unknown/new
         if (!options.skipLoginAlert && user.email) {
             void this.analyticsService?.recordAuthOrBillingConversion({
                 eventName: 'login',
@@ -606,19 +943,45 @@ export class AuthService {
                 email: user.email,
                 visitorId: user.visitorId,
                 attributionData: user.attributionData,
-                metadata: { ip: ip || null },
+                metadata: {
+                    ip: ip || null,
+                    deviceTrustLevel: device.trustLevel,
+                    isNewDevice: device.isNewDevice,
+                },
             });
-            const cleanIp = ip || 'Não identificado';
-            const dedupKey = `login_alert_dedup:${user.id}:${cleanIp}`;
-            const recentlyAlerted = await this.cacheManager.get(dedupKey).catch(() => null);
-            if (!recentlyAlerted) {
-                await this.cacheManager.set(dedupKey, true, 6 * 60 * 60 * 1000).catch(() => {});
-                await this.emailProducer.enqueue(user.email, 'LOGIN_ALERT', {
-                    userName: user.name || undefined,
-                    ip: cleanIp,
-                    device: userAgent || 'Navegador Web',
-                    time: new Date().toLocaleString('pt-PT', { timeZone: 'Africa/Maputo' }),
-                });
+
+            if (device.isNewDevice) {
+                const cleanIp = ip || 'Não identificado';
+                const dedupKey = `login_alert_dedup:${user.id}:${device.deviceId || cleanIp}`;
+                const recentlyAlerted = await this.cacheManager.get(dedupKey).catch(() => null);
+                if (!recentlyAlerted) {
+                    await this.cacheManager.set(dedupKey, true, 6 * 60 * 60 * 1000).catch(() => {});
+                    const alertLocale = normalizeEmailLocale(user.preferredLocale);
+                    await this.emailProducer.enqueue(
+                        user.email,
+                        'LOGIN_ALERT',
+                        {
+                            userName: user.name || undefined,
+                            ip: cleanIp,
+                            device: device.deviceLabel || userAgent || (alertLocale === 'en' ? 'Web Browser' : 'Navegador Web'),
+                            time: new Date().toLocaleString(alertLocale === 'en' ? 'en-US' : 'pt-PT', {
+                                timeZone: user.timezone || 'Africa/Maputo',
+                            }),
+                            locale: alertLocale,
+                        },
+                        { locale: alertLocale },
+                    );
+                    await this.notificationsService
+                        ?.create?.(
+                            user.id,
+                            {
+                                title: 'Novo acesso detectado',
+                                message: `Um novo dispositivo (${device.deviceLabel}) acessou a sua conta (${cleanIp}). Se não foi você, revogue este dispositivo nas configurações.`,
+                            },
+                            { skipEmail: true },
+                        )
+                        ?.catch?.(() => {});
+                }
             }
         }
 
@@ -629,6 +992,11 @@ export class AuthService {
             message: 'Login successful',
             token: accessToken,
             refreshToken,
+            deviceToken: device.deviceToken,
+            deviceTrustLevel: device.trustLevel,
+            isNewDevice: device.isNewDevice,
+            accessMaxAgeSeconds: ttls.accessSeconds,
+            refreshMaxAgeSeconds: ttls.refreshSeconds,
             user: {
                 id: user.id,
                 name: user.name,
@@ -661,7 +1029,10 @@ export class AuthService {
             select: ['id', 'token'],
         });
         if (activeSessions.length > 0) {
-            await this.sessionRepository.update({ userId, isActive: true }, { isActive: false });
+            await this.sessionRepository.update(
+                { userId, isActive: true },
+                { isActive: false },
+            );
             await Promise.all(
                 activeSessions.flatMap((s) => [
                     this.cacheManager.del(buildSessionCacheKey(s.token)).catch(() => {}),
@@ -669,6 +1040,11 @@ export class AuthService {
                     this.revokeJwtJtiIfPresent(s.token),
                 ]),
             );
+        }
+        if (this.userDeviceRepository) {
+            await this.userDeviceRepository
+                .update({ userId, isRevoked: false }, { isRevoked: true, trustLevel: 'NEW' })
+                .catch(() => {});
         }
         await this.usersService.updateRefreshToken(userId, null);
         this.eventEmitter?.emit('security.revoke_user', { userId, reason });
@@ -684,7 +1060,10 @@ export class AuthService {
                 });
                 resolvedUserId = session?.userId;
             }
-            await this.sessionRepository.update({ token }, { isActive: false });
+            await this.sessionRepository.update(
+                { token },
+                { isActive: false },
+            );
             await Promise.all([
                 this.cacheManager.del(buildSessionCacheKey(token)).catch(() => {}),
                 this.cacheManager.del(`user_session:${token}`).catch(() => {}),
@@ -692,15 +1071,28 @@ export class AuthService {
             ]);
         }
         if (resolvedUserId) {
-            await this.usersService.updateRefreshToken(resolvedUserId, null);
-            this.eventEmitter?.emit('security.revoke_user', {
-                userId: resolvedUserId,
-                reason: 'logout',
-            });
+            const remainingActiveCount =
+                typeof this.sessionRepository.count === 'function'
+                    ? await this.sessionRepository.count({
+                          where: { userId: resolvedUserId, isActive: true },
+                      })
+                    : 0;
+            if (remainingActiveCount === 0) {
+                await this.usersService.updateRefreshToken(resolvedUserId, null);
+                this.eventEmitter?.emit('security.revoke_user', {
+                    userId: resolvedUserId,
+                    reason: 'logout',
+                });
+            }
         }
     }
 
-    async refresh(refreshToken: string, ip?: string, userAgent?: string) {
+    async refresh(
+        refreshToken: string,
+        ip?: string,
+        userAgent?: string,
+        deviceContext?: DeviceRequestContext,
+    ) {
         if (!refreshToken) {
             throw new UnauthorizedException('Token de atualização ausente');
         }
@@ -725,7 +1117,51 @@ export class AuthService {
             );
         }
 
-        const user = await this.usersService.findOneByRefreshToken(refreshToken);
+        const sessionMatch = await this.sessionRepository.findOne({
+            where: { refreshTokenHash: rtHash },
+        });
+
+        let user: any = null;
+        if (sessionMatch) {
+            if (!sessionMatch.isActive) {
+                throw new UnauthorizedException('Sessão encerrada ou revogada. Inicie sessão novamente.');
+            }
+            if (
+                sessionMatch.refreshExpiresAt &&
+                new Date(sessionMatch.refreshExpiresAt).getTime() < Date.now()
+            ) {
+                sessionMatch.isActive = false;
+                await this.sessionRepository.save(sessionMatch);
+                throw new UnauthorizedException('Token de atualização expirado. Faça login novamente.');
+            }
+            if (sessionMatch.deviceId && this.userDeviceRepository) {
+                const boundDevice = await this.userDeviceRepository.findOne({
+                    where: { id: sessionMatch.deviceId },
+                });
+                if (boundDevice?.isRevoked) {
+                    sessionMatch.isActive = false;
+                    await this.sessionRepository.save(sessionMatch);
+                    throw new UnauthorizedException('Dispositivo revogado. Inicie sessão novamente.');
+                }
+            }
+            user = await this.usersService.findOneById(sessionMatch.userId);
+        }
+
+        if (!user) {
+            user = await this.usersService.findOneByRefreshToken(refreshToken);
+            if (user && this.userDeviceRepository) {
+                const providedDev = this.sanitizeDeviceTokenInput(deviceContext?.deviceToken);
+                if (providedDev) {
+                    const devRow = await this.userDeviceRepository.findOne({
+                        where: { userId: user.id, deviceKeyHash: this.sha256(providedDev) },
+                    });
+                    if (devRow?.isRevoked) {
+                        throw new UnauthorizedException('Dispositivo revogado. Inicie sessão novamente.');
+                    }
+                }
+            }
+        }
+
         if (!user) {
             await this.auditLogService.log(
                 null,
@@ -754,13 +1190,22 @@ export class AuthService {
             );
         }
 
+        if (sessionMatch) {
+            sessionMatch.isActive = false;
+            await this.sessionRepository.save(sessionMatch);
+            await Promise.all([
+                this.cacheManager.del(buildSessionCacheKey(sessionMatch.token)).catch(() => {}),
+                this.revokeJwtJtiIfPresent(sessionMatch.token),
+            ]);
+        }
+
         // Mark rotated refresh token as consumed for 7 days to detect replay/theft
         await this.redisSecurity.setValue(`rt_used:${rtHash}`, user.id, 7 * 24 * 60 * 60 * 1000);
 
         await this.auditLogService.log(
             user.id,
             'REFRESH_TOKEN_SUCCESS',
-            { ip, userAgent },
+            { ip, userAgent, deviceId: sessionMatch?.deviceId || null },
             ip,
             userAgent,
         );
@@ -769,8 +1214,107 @@ export class AuthService {
             ip,
             userAgent,
             Boolean(user.twoFactorEnabled),
-            { skipLoginAlert: true },
+            {
+                skipLoginAlert: true,
+                deviceContext,
+                authFlowMode: 'refresh',
+            },
         );
+    }
+
+    async listUserDevices(userId: string, currentDeviceToken?: string | null) {
+        if (!this.userDeviceRepository) return [];
+        const cleanCurrent = this.sanitizeDeviceTokenInput(currentDeviceToken);
+        const currentHash = cleanCurrent ? this.sha256(cleanCurrent) : null;
+        const rows = await this.userDeviceRepository.find({
+            where: { userId, isRevoked: false },
+            order: { lastSeenAt: 'DESC' },
+        });
+        return rows.map((d) => ({
+            id: d.id,
+            deviceLabel: d.deviceLabel,
+            isPwa: Boolean(d.isPwa),
+            trustLevel: d.trustLevel,
+            loginCount: d.loginCount,
+            refreshCount: d.refreshCount,
+            lastIp: d.lastIp || null,
+            lastSeenAt: d.lastSeenAt,
+            trustedAt: d.trustedAt,
+            isCurrentDevice: Boolean(currentHash && d.deviceKeyHash === currentHash),
+        }));
+    }
+
+    async trustUserDevice(userId: string, deviceId: string) {
+        if (!this.userDeviceRepository) {
+            throw new NotFoundException('Dispositivo não encontrado.');
+        }
+        const device = await this.userDeviceRepository.findOne({
+            where: { id: deviceId, userId, isRevoked: false },
+        });
+        if (!device) {
+            throw new NotFoundException('Dispositivo não encontrado.');
+        }
+        device.trustLevel = 'TRUSTED';
+        device.trustedAt = device.trustedAt || new Date();
+        await this.userDeviceRepository.save(device);
+        return {
+            success: true,
+            id: device.id,
+            trustLevel: device.trustLevel,
+            trustedAt: device.trustedAt,
+        };
+    }
+
+    async revokeUserDevice(userId: string, deviceId: string) {
+        if (!this.userDeviceRepository) {
+            throw new NotFoundException('Dispositivo não encontrado.');
+        }
+        const device = await this.userDeviceRepository.findOne({
+            where: { id: deviceId, userId },
+        });
+        if (!device) {
+            throw new NotFoundException('Dispositivo não encontrado.');
+        }
+        device.isRevoked = true;
+        device.trustLevel = 'NEW';
+        await this.userDeviceRepository.save(device);
+        await this.cacheManager
+            ?.del?.(`login_alert_dedup:${userId}:${device.id}`)
+            ?.catch?.(() => {});
+
+        const deviceSessions = await this.sessionRepository.find({
+            where: { userId, deviceId: device.id, isActive: true },
+            select: ['id', 'token'],
+        });
+        if (deviceSessions.length > 0) {
+            await this.sessionRepository.update(
+                { userId, deviceId: device.id, isActive: true },
+                { isActive: false },
+            );
+            await Promise.all(
+                deviceSessions.flatMap((s) => [
+                    this.cacheManager.del(buildSessionCacheKey(s.token)).catch(() => {}),
+                    this.cacheManager.del(`user_session:${s.token}`).catch(() => {}),
+                    this.revokeJwtJtiIfPresent(s.token),
+                ]),
+            );
+        }
+        const remainingActiveCount =
+            typeof this.sessionRepository.count === 'function'
+                ? await this.sessionRepository.count({
+                      where: { userId, isActive: true },
+                  })
+                : 0;
+        if (remainingActiveCount === 0) {
+            await this.usersService.updateRefreshToken(userId, null);
+        }
+
+        await this.auditLogService.log(userId, 'DEVICE_REVOKED', {
+            deviceId: device.id,
+            deviceLabel: device.deviceLabel,
+        });
+
+        return { success: true, id: device.id, revokedSessions: deviceSessions.length };
     }
 
     async sendOtp(email: string) {
@@ -847,12 +1391,19 @@ export class AuthService {
         await this.redisSecurity.deleteKey(`forgot_password_attempts:${normalizedEmail}`);
         await this.redisSecurity.setValue(requestLimitKey, '1', 300000); // 5 mins
 
-        await this.emailProducer.enqueue(user.email, 'PASSWORD_RECOVERY', {
-            userName: user.name || undefined,
-            code,
-            resetUrl: this.buildPasswordRecoveryUrl(user.email, token, sig),
-            expiresInMinutes: 15,
-        });
+        const recoveryLocale = normalizeEmailLocale(user.preferredLocale);
+        await this.emailProducer.enqueue(
+            user.email,
+            'PASSWORD_RECOVERY',
+            {
+                userName: user.name || undefined,
+                code,
+                resetUrl: this.buildPasswordRecoveryUrl(user.email, token, sig),
+                expiresInMinutes: 15,
+                locale: recoveryLocale,
+            },
+            { locale: recoveryLocale },
+        );
 
         return genericResponse;
     }
@@ -1204,6 +1755,7 @@ export class AuthService {
         otp: string,
         ip?: string,
         userAgent?: string,
+        deviceContext?: DeviceRequestContext,
     ) {
         if (!verificationToken || !otp) {
             throw new BadRequestException('Token e código de verificação são obrigatórios.');
@@ -1318,6 +1870,8 @@ export class AuthService {
 
             const authResponse = await this.generateAuthResponse(savedUser, ip, userAgent, false, {
                 skipLoginAlert: true,
+                deviceContext,
+                authFlowMode: 'register',
             });
             return {
                 ...authResponse,
@@ -1437,6 +1991,8 @@ export class AuthService {
 
         const authResponse = await this.generateAuthResponse(newUser, ip, userAgent, false, {
             skipLoginAlert: true,
+            deviceContext,
+            authFlowMode: 'register',
         });
         return {
             ...authResponse,
@@ -1523,12 +2079,19 @@ export class AuthService {
         await this.redisSecurity.setValue(cooldownKey, '1', 55 * 1000);
         await this.redisSecurity.deleteKey(`reg_verify_fail:${verificationId}`);
 
-        await this.dispatchEmailWithFallback(pending.email, 'OTP_CODE', {
-            otp: newOtp,
-            userName: pending.name || undefined,
-            expiresInMinutes: 15,
-            purpose: 'REGISTRATION',
-        });
+        const resendLocale = normalizeEmailLocale(pending.preferredLocale);
+        await this.dispatchEmailWithFallback(
+            pending.email,
+            'OTP_CODE',
+            {
+                otp: newOtp,
+                userName: pending.name || undefined,
+                expiresInMinutes: 15,
+                purpose: 'REGISTRATION',
+                locale: resendLocale,
+            },
+            { locale: resendLocale },
+        );
 
         return {
             success: true,
@@ -1536,7 +2099,12 @@ export class AuthService {
         };
     }
 
-    async register(data: any, ip?: string, userAgent?: string) {
+    async register(
+        data: any,
+        ip?: string,
+        userAgent?: string,
+        deviceContext?: DeviceRequestContext,
+    ) {
         const email = this.normalizeEmail(data?.email);
         const preferredLocale = data?.preferredLocale === 'en' ? 'en' : 'pt';
         const otp = typeof data?.otp === 'string' ? data.otp.trim() : '';
@@ -1666,6 +2234,8 @@ export class AuthService {
 
         const authResponse = await this.generateAuthResponse(newUser, ip, userAgent, false, {
             skipLoginAlert: true,
+            deviceContext,
+            authFlowMode: 'register',
         });
         return {
             ...authResponse,
@@ -1698,6 +2268,10 @@ export class AuthService {
 
     async createOAuthExchangeCode(payload: {
         token?: string | null;
+        refreshToken?: string | null;
+        deviceToken?: string | null;
+        accessMaxAgeSeconds?: number | null;
+        refreshMaxAgeSeconds?: number | null;
         twoFactorRequired?: boolean;
         twoFactorType?: string | null;
         twoFactorToken?: string | null;
@@ -1720,7 +2294,12 @@ export class AuthService {
         }
     }
 
-    async validateGoogleUser(profile: any, ip?: string, userAgent?: string) {
+    async validateGoogleUser(
+        profile: any,
+        ip?: string,
+        userAgent?: string,
+        deviceContext?: DeviceRequestContext,
+    ) {
         if (!profile?.email || profile?.emailVerified !== true) {
             throw new UnauthorizedException('O e-mail da conta Google não está verificado.');
         }
@@ -1756,8 +2335,14 @@ export class AuthService {
                 await this.emailProducer.enqueue(
                     user.email,
                     'WELCOME_EMAIL',
-                    { userName: user.name || undefined },
-                    { jobId: `welcome:${user.id}` },
+                    {
+                        userName: user.name || undefined,
+                        locale: normalizeEmailLocale(user.preferredLocale),
+                    },
+                    {
+                        jobId: `welcome:${user.id}`,
+                        locale: normalizeEmailLocale(user.preferredLocale),
+                    },
                 );
                 void this.analyticsService?.recordAuthOrBillingConversion({
                     eventName: 'signup',
@@ -1792,6 +2377,8 @@ export class AuthService {
 
         const authResponse = await this.generateAuthResponse(user, ip, userAgent, false, {
             skipLoginAlert: isNewUser,
+            deviceContext,
+            authFlowMode: isNewUser ? 'register' : 'login',
         });
         return {
             ...authResponse,
@@ -1799,7 +2386,12 @@ export class AuthService {
         };
     }
 
-    async validateGithubUser(profile: any, ip?: string, userAgent?: string) {
+    async validateGithubUser(
+        profile: any,
+        ip?: string,
+        userAgent?: string,
+        deviceContext?: DeviceRequestContext,
+    ) {
         if (!profile?.email || profile?.emailVerified !== true) {
             throw new UnauthorizedException('O e-mail da conta GitHub não está verificado.');
         }
@@ -1835,8 +2427,14 @@ export class AuthService {
                 await this.emailProducer.enqueue(
                     user.email,
                     'WELCOME_EMAIL',
-                    { userName: user.name || undefined },
-                    { jobId: `welcome:${user.id}` },
+                    {
+                        userName: user.name || undefined,
+                        locale: normalizeEmailLocale(user.preferredLocale),
+                    },
+                    {
+                        jobId: `welcome:${user.id}`,
+                        locale: normalizeEmailLocale(user.preferredLocale),
+                    },
                 );
                 void this.analyticsService?.recordAuthOrBillingConversion({
                     eventName: 'signup',
@@ -1871,6 +2469,8 @@ export class AuthService {
 
         const authResponse = await this.generateAuthResponse(user, ip, userAgent, false, {
             skipLoginAlert: isNewUser,
+            deviceContext,
+            authFlowMode: isNewUser ? 'register' : 'login',
         });
         return {
             ...authResponse,
@@ -1988,7 +2588,13 @@ export class AuthService {
         };
     }
 
-    async verify2fa(twoFactorToken: string, otp: string, ip?: string, userAgent?: string) {
+    async verify2fa(
+        twoFactorToken: string,
+        otp: string,
+        ip?: string,
+        userAgent?: string,
+        deviceContext?: DeviceRequestContext,
+    ) {
         if (!twoFactorToken) {
             throw new BadRequestException('Token de 2FA é obrigatório');
         }
@@ -2062,7 +2668,10 @@ export class AuthService {
                 ip,
                 userAgent,
             );
-            return this.generateAuthResponse(user, ip, userAgent, true);
+            return this.generateAuthResponse(user, ip, userAgent, true, {
+                deviceContext,
+                authFlowMode: 'login',
+            });
         }
 
         const failuresKey = `2fa_failures:${userId}`;
@@ -2150,12 +2759,19 @@ export class AuthService {
         await this.redisSecurity.setValue(`2FA:${user.id}`, otp, 300000);
         await this.redisSecurity.setValue(requestLimitKey, '1', 300000);
 
-        await this.emailProducer.enqueue(user.email, 'OTP_CODE', {
-            otp,
-            userName: user.name || undefined,
-            expiresInMinutes: 5,
-            purpose: 'TWO_FACTOR',
-        });
+        const resend2faLocale = normalizeEmailLocale(user.preferredLocale);
+        await this.emailProducer.enqueue(
+            user.email,
+            'OTP_CODE',
+            {
+                otp,
+                userName: user.name || undefined,
+                expiresInMinutes: 5,
+                purpose: 'TWO_FACTOR',
+                locale: resend2faLocale,
+            },
+            { locale: resend2faLocale },
+        );
 
         await this.auditLogService.log(
             user.id,
@@ -2175,15 +2791,127 @@ export class AuthService {
         const user = await this.usersService.findOneById(userId);
         if (!user) throw new NotFoundException('Usuário não encontrado');
 
-        user.surveyAnswers = surveyData;
+        const existing =
+            user.surveyAnswers && typeof user.surveyAnswers === 'object'
+                ? user.surveyAnswers
+                : {};
+        const mergedChecklist = Array.isArray(surveyData?.completedChecklistIds)
+            ? Array.from(
+                  new Set([
+                      ...(Array.isArray(existing.completedChecklistIds)
+                          ? existing.completedChecklistIds
+                          : []),
+                      ...surveyData.completedChecklistIds,
+                  ]),
+              ).slice(0, 30)
+            : Array.isArray(existing.completedChecklistIds)
+              ? existing.completedChecklistIds
+              : ['profile_setup', 'platform_tour'];
+
+        user.surveyAnswers = {
+            ...existing,
+            ...(surveyData || {}),
+            completedChecklistIds: mergedChecklist,
+            completedAt: existing.completedAt || new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+        };
+
+        if (
+            typeof surveyData?.dailyLossLimit === 'number' &&
+            Number.isFinite(surveyData.dailyLossLimit) &&
+            surveyData.dailyLossLimit > 0
+        ) {
+            user.dailyLossLimit = surveyData.dailyLossLimit;
+        }
+        if (surveyData?.preferredLocale === 'pt' || surveyData?.preferredLocale === 'en') {
+            user.preferredLocale = surveyData.preferredLocale;
+        }
+        if (typeof surveyData?.timezone === 'string' && surveyData.timezone.trim()) {
+            user.timezone = surveyData.timezone.trim().slice(0, 64);
+        }
+
         user.onboardingCompleted = true;
         user.lastActiveAt = new Date();
         user.lastActionType = 'onboarding';
-        user.lastActionLabel = 'Concluiu questionário de onboarding';
+        user.lastActionLabel = 'Concluiu questionário e guia de onboarding';
         user.lastActionPath = '/onboarding';
         await this.usersService.update(user);
 
-        return { success: true, onboardingCompleted: true };
+        return {
+            success: true,
+            onboardingCompleted: true,
+            surveyAnswers: user.surveyAnswers,
+            dailyLossLimit: user.dailyLossLimit,
+        };
+    }
+
+    async getOnboardingProgress(userId: string) {
+        const user = await this.usersService.findOneById(userId);
+        if (!user) throw new NotFoundException('Usuário não encontrado');
+
+        return {
+            onboardingCompleted: Boolean(user.onboardingCompleted),
+            surveyAnswers:
+                user.surveyAnswers && typeof user.surveyAnswers === 'object'
+                    ? user.surveyAnswers
+                    : {},
+            dailyLossLimit: user.dailyLossLimit ?? null,
+            preferredLocale: user.preferredLocale || 'pt',
+            timezone: user.timezone || null,
+        };
+    }
+
+    async updateOnboardingProgress(userId: string, patch: Record<string, any>) {
+        const user = await this.usersService.findOneById(userId);
+        if (!user) throw new NotFoundException('Usuário não encontrado');
+
+        const existing =
+            user.surveyAnswers && typeof user.surveyAnswers === 'object'
+                ? user.surveyAnswers
+                : {};
+        const { markCompleted, ...rest } = patch || {};
+
+        const nextAnswers: Record<string, any> = {
+            ...existing,
+            ...rest,
+            updatedAt: new Date().toISOString(),
+        };
+
+        if (Array.isArray(rest?.completedChecklistIds)) {
+            nextAnswers.completedChecklistIds = Array.from(
+                new Set(rest.completedChecklistIds.map((x: unknown) => String(x))),
+            ).slice(0, 30);
+        }
+
+        if (
+            typeof rest?.dailyLossLimit === 'number' &&
+            Number.isFinite(rest.dailyLossLimit) &&
+            rest.dailyLossLimit > 0
+        ) {
+            user.dailyLossLimit = rest.dailyLossLimit;
+        }
+        if (rest?.preferredLocale === 'pt' || rest?.preferredLocale === 'en') {
+            user.preferredLocale = rest.preferredLocale;
+        }
+        if (typeof rest?.timezone === 'string' && rest.timezone.trim()) {
+            user.timezone = rest.timezone.trim().slice(0, 64);
+        }
+        if (markCompleted === true) {
+            user.onboardingCompleted = true;
+        }
+
+        user.surveyAnswers = nextAnswers;
+        user.lastActiveAt = new Date();
+        user.lastActionType = 'onboarding_progress';
+        user.lastActionLabel = 'Atualizou progresso do guia inicial';
+        await this.usersService.update(user);
+
+        return {
+            success: true,
+            onboardingCompleted: Boolean(user.onboardingCompleted),
+            surveyAnswers: user.surveyAnswers,
+            dailyLossLimit: user.dailyLossLimit ?? null,
+        };
     }
 
     async setTwoFactor(

@@ -84,6 +84,11 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
     const [activatingTrialTier, setActivatingTrialTier] = useState<string | null>(null);
     const [trialError, setTrialError] = useState<string | null>(null);
     const [localTrialDisabled, setLocalTrialDisabled] = useState(false);
+    const [paidSubStatus, setPaidSubStatus] = useState<{
+        hasActive: boolean;
+        isTrial: boolean;
+        tier: string | null;
+    } | null>(null);
 
     // Optional invite/share prompt for Free Trial activation (zero wait, button always unlocked)
     const [trialGatePlan, setTrialGatePlan] = useState<WorkspacePlanConfig | null>(null);
@@ -119,6 +124,26 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
             active = false;
         };
     }, [trialGatePlan, user]);
+
+    useEffect(() => {
+        if (!isOpen || !user?.id) return;
+        let active = true;
+        api.get('/subscription/status')
+            .then((res) => {
+                if (!active || !res.data) return;
+                setPaidSubStatus({
+                    hasActive: Boolean(res.data.hasActive),
+                    isTrial: Boolean(res.data.isTrial),
+                    tier: res.data.tier ? String(res.data.tier).toUpperCase() : null,
+                });
+            })
+            .catch(() => {
+                if (active) setPaidSubStatus(null);
+            });
+        return () => {
+            active = false;
+        };
+    }, [isOpen, user?.id]);
 
     useEffect(() => {
         const nextMode = effectiveTrialAvailable ? 'TRIAL' : 'PAID';
@@ -170,6 +195,13 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
             active = false;
         };
     }, [isOpen, isEn]);
+
+    const isPaidActive = Boolean(
+        paidSubStatus && paidSubStatus.hasActive && !paidSubStatus.isTrial,
+    );
+    const paidTierUpper = isPaidActive
+        ? String(paidSubStatus?.tier || user?.tier || 'FREE').toUpperCase()
+        : null;
 
     if (!isOpen) return null;
 
@@ -591,6 +623,56 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                                 })}
                             </div>
                         )}
+                        {!trialGatePlan && isPaidActive && paidTierUpper && paidTierUpper !== 'FREE' && (
+                            <div className="mt-3 max-w-2xl mx-auto rounded-xl bg-gradient-to-r from-indigo-50 via-white to-emerald-50 border border-indigo-100 px-3.5 py-2.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-left">
+                                <div className="text-[11.5px] sm:text-xs text-slate-700 leading-snug">
+                                    {paidTierUpper === 'BASIC' ? (
+                                        isEn ? (
+                                            <>
+                                                <span className="font-extrabold text-indigo-700">Ready to scale?</span>{' '}
+                                                Upgrade to <span className="font-bold">PRO</span> now for AI Copilot &amp; Backtesting or extend with Annual savings.
+                                            </>
+                                        ) : (
+                                            <>
+                                                <span className="font-extrabold text-indigo-700">Acelere seus resultados:</span>{' '}
+                                                Faça upgrade imediato para o <span className="font-bold">PRO</span> ou acumule prazo com desconto anual.
+                                            </>
+                                        )
+                                    ) : paidTierUpper === 'PRO' ? (
+                                        isEn ? (
+                                            <>
+                                                <span className="font-extrabold text-indigo-700">Lock in your rate:</span>{' '}
+                                                Extend your <span className="font-bold">PRO</span> duration or upgrade to <span className="font-bold">PREMIUM</span> for 4,000 daily AI credits.
+                                            </>
+                                        ) : (
+                                            <>
+                                                <span className="font-extrabold text-indigo-700">Garanta sua vantagem:</span>{' '}
+                                                Estenda o prazo do seu <span className="font-bold">PRO</span> acumulando dias ou suba para o <span className="font-bold">PREMIUM</span>.
+                                            </>
+                                        )
+                                    ) : isEn ? (
+                                        <>
+                                            <span className="font-extrabold text-amber-700">Stack your validity:</span>{' '}
+                                            Extend your <span className="font-bold">PREMIUM</span> plan anytime — new days stack onto your remaining period.
+                                        </>
+                                    ) : (
+                                        <>
+                                            <span className="font-extrabold text-amber-700">Acumule tempo com desconto:</span>{' '}
+                                            Estenda seu <span className="font-bold">PREMIUM</span> a qualquer momento — os novos dias somam aos atuais.
+                                        </>
+                                    )}
+                                </div>
+                                {billingCycle !== 'YEARLY' && billingCycle !== 'BIENNIAL' && (
+                                    <button
+                                        type="button"
+                                        onClick={() => setBillingCycle('YEARLY')}
+                                        className="shrink-0 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold px-3 py-1.5 transition-colors cursor-pointer"
+                                    >
+                                        {isEn ? 'See Annual Discount' : 'Ver Desconto Anual'}
+                                    </button>
+                                )}
+                            </div>
+                        )}
                     </div>
 
                     {trialError && (
@@ -765,7 +847,28 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                                     | 'BASIC'
                                     | 'PRO'
                                     | 'PREMIUM';
-                                const isCurrentTier = user?.tier === plan.tier;
+                                const tierRankMap: Record<string, number> = {
+                                    FREE: 0,
+                                    BASIC: 1,
+                                    PRO: 2,
+                                    PREMIUM: 3,
+                                };
+                                const paidTierRank = isPaidActive && paidTierUpper
+                                    ? tierRankMap[paidTierUpper] ?? 0
+                                    : 0;
+                                const cardRank = tierRankMap[tierUpper] ?? 0;
+                                const isDowngradeDisabled =
+                                    isPaidActive && paidTierRank > 0 && cardRank > 0 && cardRank < paidTierRank;
+                                const isUpgradePlan =
+                                    !isDowngradeDisabled &&
+                                    isPaidActive &&
+                                    paidTierRank > 0 &&
+                                    cardRank > paidTierRank;
+                                const isExtendPlan =
+                                    !isDowngradeDisabled &&
+                                    isPaidActive &&
+                                    paidTierUpper === tierUpper &&
+                                    paidTierRank > 0;
                                 const tierTrialDays = TRIAL_DAYS_BY_TIER_CLIENT[tierUpper] ?? 0;
                                 const isTierWithTrialChoice = effectiveTrialAvailable && tierTrialDays > 0;
                                 const showTrialFreeBadge =
@@ -777,11 +880,18 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                                     isEn,
                                 );
 
-                                const ctaLabel =
-                                    isCurrentTier && user?.tier !== 'FREE'
+                                const ctaLabel = isDowngradeDisabled
+                                    ? isEn
+                                        ? 'Included in your plan'
+                                        : 'Incluído no seu plano'
+                                    : isExtendPlan
+                                      ? isEn
+                                          ? 'Extend Duration'
+                                          : 'Estender Prazo'
+                                      : isUpgradePlan
                                         ? isEn
-                                            ? 'Current Plan'
-                                            : 'Plano Atual'
+                                            ? `Upgrade to ${meta.title}`
+                                            : `Fazer Upgrade (${meta.title})`
                                         : showTrialFreeBadge
                                           ? isEn
                                               ? `Start ${tierTrialDays}-Day Free Trial`
@@ -799,7 +909,10 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                                                 : 'Assinar Premium';
 
                                 return (
-                                    <div key={plan.id} className={meta.cardClass}>
+                                    <div
+                                        key={plan.id}
+                                        className={`${meta.cardClass}${isDowngradeDisabled ? ' opacity-70' : ''}`}
+                                    >
                                         {meta.badge && (
                                             <div
                                                 className={`absolute top-2.5 right-2.5 text-[9px] font-black px-2.5 py-0.5 rounded-full tracking-wider ${meta.badge.bg}`}
@@ -955,12 +1068,32 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                                             </ul>
                                         </div>
 
+                                        {(isExtendPlan || isUpgradePlan) && (
+                                            <div className="mb-2 text-center">
+                                                <span
+                                                    className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-[10px] font-bold ${
+                                                        isUpgradePlan
+                                                            ? 'bg-emerald-50 text-emerald-700'
+                                                            : 'bg-indigo-50 text-indigo-700'
+                                                    }`}
+                                                >
+                                                    {isUpgradePlan
+                                                        ? isEn
+                                                            ? 'Instant activation'
+                                                            : 'Ativação imediata'
+                                                        : isEn
+                                                          ? 'Stacks onto remaining days'
+                                                          : 'Acumula sobre dias restantes'}
+                                                </span>
+                                            </div>
+                                        )}
+
                                         <Button
                                             variant={meta.btnVariant}
                                             className={`w-full py-2 text-xs font-bold min-h-[38px] ${meta.btnClass}`}
                                             isLoading={activatingTrialTier === tierUpper}
-                                            disabled={isCurrentTier && user?.tier !== 'FREE'}
-                                            onClick={() => void handleSelectPlan(plan)}
+                                            disabled={isDowngradeDisabled}
+                                            onClick={() => !isDowngradeDisabled && void handleSelectPlan(plan)}
                                         >
                                             {ctaLabel}
                                         </Button>

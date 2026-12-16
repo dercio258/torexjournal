@@ -1,10 +1,14 @@
 import { BullModule } from '@nestjs/bull';
 import { Module } from '@nestjs/common';
 import { ConfigModule } from '@nestjs/config';
+import { TypeOrmModule } from '@nestjs/typeorm';
+import { AnalyticsModule } from '../analytics/analytics.module';
+import { UserEntity } from '../users/user.entity';
 import { EmailProducerService } from './email-producer.service';
 import { EmailProcessor } from './email.processor';
 import { EmailService } from './email.service';
-import { AnalyticsModule } from '../analytics/analytics.module';
+import { EmailUnsubscribeController } from './email-unsubscribe.controller';
+import { EmailUnsubscribeService } from './email-unsubscribe.service';
 
 @Module({
     imports: [
@@ -20,14 +24,17 @@ import { AnalyticsModule } from '../analytics/analytics.module';
                 removeOnFail: 500,
             },
         }),
+        TypeOrmModule.forFeature([UserEntity]),
         ConfigModule,
         AnalyticsModule,
     ],
+    controllers: [EmailUnsubscribeController],
     providers: [
         EmailService,
+        EmailUnsubscribeService,
         EmailProducerService,
         ...(process.env.MT5_DEDICATED_SERVER === 'true' ? [] : [EmailProcessor]),
     ],
-    exports: [EmailService, EmailProducerService, BullModule],
+    exports: [EmailService, EmailUnsubscribeService, EmailProducerService, BullModule],
 })
 export class EmailModule {}

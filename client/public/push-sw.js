@@ -36,7 +36,17 @@ self.addEventListener('push', (event) => {
         icon: data.icon || '/pwa-192x192.png',
         badge: data.badge || '/pwa-192x192.png',
         tag: data.tag || 'torex-general',
-        renotify: false,
+        renotify: Boolean(data.renotify),
+        vibrate: [120, 60, 120],
+        actions: [
+            {
+                action: 'open',
+                title:
+                    typeof data.actionLabel === 'string' && data.actionLabel.trim()
+                        ? data.actionLabel.trim().slice(0, 32)
+                        : 'Abrir Torex',
+            },
+        ],
         data: {
             url: typeof data.url === 'string' && data.url.startsWith('/') ? data.url : '/dashboard',
             clickToken: typeof data.clickToken === 'string' ? data.clickToken : null,

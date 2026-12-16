@@ -24,6 +24,7 @@ import {
     AdminPageHeader,
     AdminSectionCard,
     AdminStatCard,
+    AdminTabBar,
 } from './components/AdminPrimitives';
 import { CompanyMemberModal } from './company/CompanyMemberModal';
 import { ProfitSplitSection } from './company/ProfitSplitSection';
@@ -36,7 +37,6 @@ import {
     getCurrentMonthKey,
     shiftMonthKey,
 } from '../../lib/adminFinanceFormat';
-import { cn } from '../../lib/cn';
 
 type CompanyTab = 'split' | 'members' | 'payroll' | 'expenses' | 'logs';
 
@@ -164,9 +164,9 @@ export const AdminCompany = () => {
     return (
         <div className="space-y-6 pb-12 animate-in fade-in duration-300">
             <AdminPageHeader
-                badge="Empresa & Governança · Base USD"
-                title="Sócios, Equipe, Divisão % & Folha"
-                subtitle="Configure sócios, funções, salários fixos em USD, percentagens, custos operacionais e registre todas as ações e notas de cada mês."
+                badge="Gestão Admin"
+                title="Empresa & Equipe"
+                subtitle="Sócios, divisão %, folha e custos (USD)."
                 icon={<Building2 className="h-5 w-5" />}
                 actions={
                     <div className="flex flex-wrap items-center gap-2">
@@ -190,7 +190,7 @@ export const AdminCompany = () => {
                             </button>
                         </div>
                         <Button
-                            variant="secondary"
+                            variant="outline"
                             size="sm"
                             onClick={fetchOverview}
                             icon={<RefreshCw className="h-3.5 w-3.5" />}
@@ -243,32 +243,17 @@ export const AdminCompany = () => {
             )}
 
             {/* Navigation Tabs */}
-            <div className="flex flex-wrap gap-1 rounded-xl border border-line bg-surface p-1">
-                {(
-                    [
-                        ['split', 'Visão Geral & Divisão %', PieChart],
-                        ['members', 'Sócios & Funcionários', Users],
-                        ['payroll', 'Folha & Repasses', Calculator],
-                        ['expenses', 'Custos & Infraestrutura', Wallet],
-                        ['logs', 'Ações & Notas do Mês', BookOpen],
-                    ] as Array<[CompanyTab, string, any]>
-                ).map(([tabId, label, Icon]) => (
-                    <button
-                        key={tabId}
-                        type="button"
-                        onClick={() => setActiveTab(tabId)}
-                        className={cn(
-                            'flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-all',
-                            activeTab === tabId
-                                ? 'bg-accent text-accent-on shadow-sm'
-                                : 'text-fg-muted hover:text-fg hover:bg-surface-2',
-                        )}
-                    >
-                        <Icon className="h-3.5 w-3.5" />
-                        {label}
-                    </button>
-                ))}
-            </div>
+            <AdminTabBar
+                activeTab={activeTab}
+                onChange={setActiveTab}
+                tabs={[
+                    { id: 'split', label: 'Divisão %', icon: <PieChart className="h-3.5 w-3.5" /> },
+                    { id: 'members', label: 'Sócios & Equipe', icon: <Users className="h-3.5 w-3.5" /> },
+                    { id: 'payroll', label: 'Folha', icon: <Calculator className="h-3.5 w-3.5" /> },
+                    { id: 'expenses', label: 'Custos USD', icon: <Wallet className="h-3.5 w-3.5" /> },
+                    { id: 'logs', label: 'Notas do Mês', icon: <BookOpen className="h-3.5 w-3.5" /> },
+                ]}
+            />
 
             {isLoading || !overview ? (
                 <AdminLoadingState label="Carregando dados societários e folha em USD..." />
@@ -286,8 +271,8 @@ export const AdminCompany = () => {
 
                     {activeTab === 'members' && (
                         <AdminSectionCard
-                            title="Quadro de Sócios, Funcionários & Comissionados"
-                            subtitle="Gerencie funções, salários fixos em USD, percentagem de divisão e dados de pagamento."
+                            title="Sócios, Funcionários & Comissionados"
+                            subtitle="Salários, percentagens e pagamento"
                             actions={
                                 <div className="flex flex-wrap items-center gap-2">
                                     <select
@@ -445,8 +430,8 @@ export const AdminCompany = () => {
 
                     {activeTab === 'expenses' && (
                         <AdminSectionCard
-                            title="Custos Operacionais & Infraestrutura (USD)"
-                            subtitle="Despesas mensais recorrentes (VPS, IA, domínios, marketing) ou pontuais que compõem o Burn Rate e Calendário."
+                            title="Custos Operacionais (USD)"
+                            subtitle="Despesas recorrentes e pontuais"
                             actions={
                                 <Button
                                     variant="brand"

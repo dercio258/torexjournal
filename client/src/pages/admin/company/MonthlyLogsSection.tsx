@@ -84,8 +84,8 @@ export const MonthlyLogsSection = ({ monthKey, members }: MonthlyLogsSectionProp
         <div className="space-y-6">
             {/* Manual Note Form */}
             <AdminSectionCard
-                title={`Registrar Nota / Decisão de ${monthKey}`}
-                subtitle="Documente atas, acordos de sócios, metas ou observações financeiras do mês."
+                title={`Registar Nota · ${monthKey}`}
+                subtitle="Atas, acordos e observações mensais"
                 icon={<BookOpen className="h-4 w-4" />}
             >
                 <form onSubmit={handleCreateNote} className="space-y-3 text-xs">

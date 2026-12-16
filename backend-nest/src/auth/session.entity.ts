@@ -26,6 +26,20 @@ export class SessionEntity {
     @Column({ default: true })
     isActive: boolean;
 
+    @Column({ type: 'uuid', nullable: true })
+    @Index()
+    deviceId?: string | null;
+
+    @Column({ type: 'varchar', length: 64, nullable: true })
+    @Index()
+    refreshTokenHash?: string | null;
+
+    @Column({ type: 'timestamp', nullable: true })
+    refreshExpiresAt?: Date | null;
+
+    @Column({ type: 'varchar', length: 16, nullable: true })
+    trustLevel?: string | null;
+
     @CreateDateColumn()
     createdAt: Date;
 

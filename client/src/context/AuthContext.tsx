@@ -1,6 +1,11 @@
 import { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode } from 'react';
-import api from '../api';
+import api, { trySilentSessionRefresh } from '../api';
 import { identifyUserOnTracker } from '../lib/tracking';
+import {
+    isKnownSessionFlagSet,
+    isStandalonePwaClient,
+    setKnownSessionFlag,
+} from '../lib/deviceIdentity';
 import {
     getCurrentUserScope,
     getUserProfileFromIDB,
@@ -32,6 +37,20 @@ function decodeJwtSubject(jwtToken: string): string | null {
     }
 }
 
+function isJwtExpiringSoon(jwtToken: string, bufferMs = 15 * 60 * 1000): boolean {
+    try {
+        const parts = jwtToken.split('.');
+        if (parts.length !== 3 || !parts[1]) return true;
+        const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+        const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+        const payload = JSON.parse(atob(padded));
+        if (typeof payload?.exp !== 'number') return false;
+        return payload.exp * 1000 - Date.now() <= bufferMs;
+    } catch {
+        return true;
+    }
+}
+
 export interface AuthUser {
     id: string;
     email: string;
@@ -51,6 +70,7 @@ export interface AuthUser {
     preferredLocale?: 'pt' | 'en';
     timezone?: string | null;
     twoFactorEnabled?: boolean;
+    notificationPreferences?: Record<string, boolean>;
     subscription?: {
         expiresAt: string;
         status?: string;
@@ -63,6 +83,7 @@ interface AuthContextType {
     token: string | null;
     isAuthenticated: boolean;
     isLoading: boolean;
+    isRestoringSession: boolean;
     login: (token: string, email?: string) => void;
     logout: () => void;
     refreshProfile: () => Promise<AuthUser | null>;
@@ -116,6 +137,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         const hasToken = Boolean(localStorage.getItem('token'));
         if (!hasToken) return false;
         return readCachedUser() === null;
+    });
+    const [isRestoringSession, setIsRestoringSession] = useState<boolean>(() => {
+        const hasToken = Boolean(localStorage.getItem('token'));
+        if (hasToken) return false;
+        return isStandalonePwaClient() || isKnownSessionFlagSet();
     });
 
     const inFlightProfileRef = useRef<Promise<AuthUser | null> | null>(null);
@@ -176,9 +202,27 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     useEffect(() => {
         if (!token) {
-            setIsLoading(false);
-            return;
+            if (!isStandalonePwaClient() && !isKnownSessionFlagSet()) {
+                setIsLoading(false);
+                setIsRestoringSession(false);
+                return;
+            }
+            let active = true;
+            setIsRestoringSession(true);
+            void trySilentSessionRefresh().then((nextToken) => {
+                if (!active) return;
+                if (nextToken) {
+                    setTokenObj(nextToken);
+                } else {
+                    setKnownSessionFlag(false);
+                }
+                setIsRestoringSession(false);
+            });
+            return () => {
+                active = false;
+            };
         }
+        setIsRestoringSession(false);
         let cancelled = false;
         if (!user) {
             const scope = getCurrentUserScope();
@@ -193,7 +237,18 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 setIsLoading(false);
             });
         }
-        void fetchProfile();
+        if (isJwtExpiringSoon(token)) {
+            void trySilentSessionRefresh().then((nextToken) => {
+                if (cancelled) return;
+                if (nextToken && nextToken !== token) {
+                    setTokenObj(nextToken);
+                } else {
+                    void fetchProfile();
+                }
+            });
+        } else {
+            void fetchProfile();
+        }
         return () => {
             cancelled = true;
         };
@@ -201,6 +256,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     const performLocalLogoutCleanup = useCallback(() => {
         cancelPendingQueryPersistTimers();
+        setKnownSessionFlag(false);
         localStorage.removeItem('token');
         localStorage.removeItem('userEmail');
         localStorage.removeItem('torex_selected_account_id');
@@ -260,6 +316,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     useEffect(() => {
         const handleUnauthorized = () => {
             // Expiração de sessão 401: remove apenas o JWT e pausa sincronização sem apagar dados locais/IDB
+            setKnownSessionFlag(false);
             localStorage.removeItem('token');
             inFlightProfileRef.current = null;
             setTokenObj(null);
@@ -269,7 +326,15 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 .setSyncState({ syncStatus: 'paused_auth' });
         };
 
+        const handleTokenRefreshed = (evt: Event) => {
+            const detailToken = (evt as CustomEvent<{ token?: string }>)?.detail?.token;
+            if (typeof detailToken === 'string' && detailToken) {
+                setTokenObj(detailToken);
+            }
+        };
+
         window.addEventListener('auth:unauthorized', handleUnauthorized);
+        window.addEventListener('auth:token-refreshed', handleTokenRefreshed);
 
         let bc: BroadcastChannel | null = null;
         try {
@@ -287,6 +352,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
         return () => {
             window.removeEventListener('auth:unauthorized', handleUnauthorized);
+            window.removeEventListener('auth:token-refreshed', handleTokenRefreshed);
             bc?.close();
         };
     }, [performLocalLogoutCleanup]);
@@ -321,6 +387,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         }
 
         clearPendingVerification();
+        setKnownSessionFlag(true);
         localStorage.setItem('token', newToken);
         if (email) {
             const maskedEmail = maskEmailClient(email);
@@ -357,6 +424,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 userEmail,
                 user,
                 isLoading,
+                isRestoringSession,
                 updateUser,
             }}
         >

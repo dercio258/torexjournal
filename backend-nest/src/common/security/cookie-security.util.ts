@@ -5,6 +5,8 @@ export const USER_ACCESS_COOKIE_HTTPS = '__Host-torex_at';
 export const USER_ACCESS_COOKIE_HTTP = 'torex_at';
 export const USER_REFRESH_COOKIE_HTTPS = '__Host-torex_rt';
 export const USER_REFRESH_COOKIE_HTTP = 'torex_rt';
+export const USER_DEVICE_COOKIE_HTTPS = '__Host-torex_did';
+export const USER_DEVICE_COOKIE_HTTP = 'torex_did';
 export const ADMIN_SESSION_COOKIE_HTTPS = '__Host-torex_admin';
 export const ADMIN_SESSION_COOKIE_HTTP = 'torex_admin';
 
@@ -51,6 +53,32 @@ export function extractUserRefreshToken(req: any, bodyToken?: string): string | 
     }
     const cookies = parseCookies(req?.headers?.cookie);
     return cookies[USER_REFRESH_COOKIE_HTTPS] || cookies[USER_REFRESH_COOKIE_HTTP] || null;
+}
+
+export function extractUserDeviceToken(req: any): string | null {
+    const cookies = parseCookies(req?.headers?.cookie);
+    const cookieToken = cookies[USER_DEVICE_COOKIE_HTTPS] || cookies[USER_DEVICE_COOKIE_HTTP];
+    if (typeof cookieToken === 'string') {
+        const cleanCookie = cookieToken.trim();
+        if (cleanCookie.length >= 12 && cleanCookie.length <= 128) {
+            return cleanCookie;
+        }
+    }
+    const headerVal = req?.headers?.['x-torex-device'];
+    const rawHeader = Array.isArray(headerVal) ? headerVal[0] : headerVal;
+    if (typeof rawHeader === 'string') {
+        const cleanHeader = rawHeader.trim();
+        if (cleanHeader.length >= 12 && cleanHeader.length <= 128 && /^[a-zA-Z0-9._-]+$/.test(cleanHeader)) {
+            return cleanHeader;
+        }
+    }
+    return null;
+}
+
+export function isPwaClientRequest(req: any): boolean {
+    const raw = req?.headers?.['x-torex-pwa'];
+    const val = Array.isArray(raw) ? raw[0] : raw;
+    return String(val || '').trim() === '1';
 }
 
 export function extractAdminToken(req: any): string | null {
@@ -130,7 +158,13 @@ function shouldUseSecureCookies(req: any): boolean {
 export function setUserSessionCookies(
     reply: FastifyReply,
     req: any,
-    tokens: { accessToken?: string | null; refreshToken?: string | null },
+    tokens: {
+        accessToken?: string | null;
+        refreshToken?: string | null;
+        accessMaxAgeSeconds?: number;
+        refreshMaxAgeSeconds?: number;
+        deviceToken?: string | null;
+    },
 ): void {
     if (!reply || typeof reply.header !== 'function') return;
     const secure = shouldUseSecureCookies(req);
@@ -144,22 +178,36 @@ export function setUserSessionCookies(
                 secure,
                 sameSite: 'Lax',
                 path: '/',
-                maxAgeSeconds: 24 * 60 * 60,
+                maxAgeSeconds: tokens.accessMaxAgeSeconds ?? 24 * 60 * 60,
             }),
         );
     }
 
     if (tokens.refreshToken) {
-        // __Host- cookies MUST have Path=/ per RFC 6265bis; SameSite=Strict protects refresh endpoint
+        // __Host- cookies MUST have Path=/ per RFC 6265bis; Lax preserves session across PWA launches & OAuth redirects
         const name = secure ? USER_REFRESH_COOKIE_HTTPS : USER_REFRESH_COOKIE_HTTP;
         appendSetCookie(
             reply,
             serializeCookie(name, tokens.refreshToken, {
                 httpOnly: true,
                 secure,
-                sameSite: 'Strict',
+                sameSite: 'Lax',
                 path: '/',
-                maxAgeSeconds: 30 * 24 * 60 * 60,
+                maxAgeSeconds: tokens.refreshMaxAgeSeconds ?? 30 * 24 * 60 * 60,
+            }),
+        );
+    }
+
+    if (tokens.deviceToken) {
+        const name = secure ? USER_DEVICE_COOKIE_HTTPS : USER_DEVICE_COOKIE_HTTP;
+        appendSetCookie(
+            reply,
+            serializeCookie(name, tokens.deviceToken, {
+                httpOnly: true,
+                secure,
+                sameSite: 'Lax',
+                path: '/',
+                maxAgeSeconds: 365 * 24 * 60 * 60,
             }),
         );
     }
@@ -181,7 +229,7 @@ export function clearUserSessionCookies(reply: FastifyReply, req: any): void {
             serializeCookie(name, '', {
                 httpOnly: true,
                 secure: isHostPrefixed || secure,
-                sameSite: name.includes('_rt') ? 'Strict' : 'Lax',
+                sameSite: 'Lax',
                 path: '/',
                 maxAgeSeconds: 0,
             }),

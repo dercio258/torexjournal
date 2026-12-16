@@ -1,5 +1,5 @@
 import React from 'react';
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight, Mail, MapPin } from 'lucide-react';
 import { Logo } from '../ui/Logo';
 import { SmartLink } from '../landing/primitives';
 import { useLocale } from '../../context/LocaleContext';
@@ -81,6 +81,22 @@ export const LandingEnFooter: React.FC = () => {
                         <p className="mt-4 max-w-xs text-[13px] leading-relaxed text-slate-400">
                             {EN_FOOTER.tagline}
                         </p>
+
+                        <div className="mt-4 space-y-1.5 text-xs text-slate-400">
+                            <div className="flex items-center gap-1.5">
+                                <MapPin size={13} className="text-emerald-400 shrink-0" aria-hidden="true" />
+                                <span>Maputo, Mozambique · Serving Traders Worldwide</span>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                                <Mail size={13} className="text-emerald-400 shrink-0" aria-hidden="true" />
+                                <a
+                                    href="mailto:info@torexjournal.com"
+                                    className="font-semibold text-accent-fg hover:underline"
+                                >
+                                    info@torexjournal.com
+                                </a>
+                            </div>
+                        </div>
 
                         {/* Live Operational Pill */}
                         <div className="mt-5 inline-flex items-center gap-2 rounded-full border border-emerald-500/20 bg-emerald-500/[0.06] px-3 py-1 font-mono text-[10.5px] font-medium text-emerald-300/90">

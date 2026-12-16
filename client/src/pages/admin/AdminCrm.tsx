@@ -11,6 +11,7 @@ import {
     RefreshCw,
     RotateCcw,
     Search,
+    Sparkles,
     Users,
     XCircle,
 } from 'lucide-react';
@@ -24,9 +25,11 @@ import {
     AdminPageHeader,
     AdminSectionCard,
     AdminStatCard,
+    AdminTabBar,
 } from './components/AdminPrimitives';
 import { CreateInvoiceModal } from './crm/CreateInvoiceModal';
 import { CrmCustomerDrawer } from './crm/CrmCustomerDrawer';
+import { CrmTemplatesTab } from './crm/CrmTemplatesTab';
 import {
     formatLocalFromUsd,
     formatShortDate,
@@ -34,7 +37,7 @@ import {
 } from '../../lib/adminFinanceFormat';
 import { cn } from '../../lib/cn';
 
-type CrmView = 'pipeline' | 'invoices';
+type CrmView = 'pipeline' | 'invoices' | 'templates';
 
 const STAGE_LABEL: Record<string, string> = {
     EXPIRING_SOON: 'Vencendo ≤ 7d',
@@ -72,6 +75,10 @@ export const AdminCrm = () => {
     const fetchData = useCallback(async () => {
         setIsLoading(true);
         try {
+            if (view === 'templates') {
+                setIsLoading(false);
+                return;
+            }
             if (view === 'pipeline') {
                 const { data } = await api.get('/admin/crm/pipeline', {
                     params: {
@@ -213,14 +220,14 @@ export const AdminCrm = () => {
     return (
         <div className="space-y-6 pb-12 animate-in fade-in duration-300">
             <AdminPageHeader
-                badge="Clientes & Receita · CRM de Cobrança"
-                title="CRM de Cobranças & Faturas (USD)"
-                subtitle="Gerencie vencimentos, faturas manuais/automáticas, cobranças via WhatsApp/E-mail, follow-ups e recuperação de inadimplência."
+                badge="CRM"
+                title="CRM & Cobranças"
+                subtitle="Pipeline, faturas e automações."
                 icon={<Receipt className="h-5 w-5" />}
                 actions={
                     <div className="flex items-center gap-2">
                         <Button
-                            variant="secondary"
+                            variant="outline"
                             size="sm"
                             onClick={fetchData}
                             icon={<RefreshCw className="h-3.5 w-3.5" />}
@@ -238,7 +245,7 @@ export const AdminCrm = () => {
                             }}
                             icon={<FilePlus2 className="h-3.5 w-3.5" />}
                         >
-                            Nova Fatura / Cobrança
+                            Nova Fatura
                         </Button>
                     </div>
                 }
@@ -254,54 +261,34 @@ export const AdminCrm = () => {
 
             {/* View Switcher & Search */}
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="inline-flex rounded-xl border border-line bg-surface p-1">
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setPage(1);
-                            setView('pipeline');
-                        }}
-                        className={cn(
-                            'flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-all',
-                            view === 'pipeline'
-                                ? 'bg-accent text-accent-on shadow-sm'
-                                : 'text-fg-muted hover:text-fg hover:bg-surface-2',
-                        )}
-                    >
-                        <Users className="h-3.5 w-3.5" />
-                        Pipeline de Cobrança (CRM)
-                    </button>
-                    <button
-                        type="button"
-                        onClick={() => {
-                            setPage(1);
-                            setView('invoices');
-                        }}
-                        className={cn(
-                            'flex items-center gap-2 rounded-lg px-4 py-2 text-xs font-semibold transition-all',
-                            view === 'invoices'
-                                ? 'bg-accent text-accent-on shadow-sm'
-                                : 'text-fg-muted hover:text-fg hover:bg-surface-2',
-                        )}
-                    >
-                        <Receipt className="h-3.5 w-3.5" />
-                        Todas as Faturas &amp; Links
-                    </button>
-                </div>
+                <AdminTabBar
+                    activeTab={view}
+                    onChange={(nextView) => {
+                        setPage(1);
+                        setView(nextView);
+                    }}
+                    tabs={[
+                        { id: 'pipeline', label: 'Pipeline', icon: <Users className="h-3.5 w-3.5" /> },
+                        { id: 'invoices', label: 'Faturas', icon: <Receipt className="h-3.5 w-3.5" /> },
+                        { id: 'templates', label: 'Templates & Gatilhos', icon: <Sparkles className="h-3.5 w-3.5" /> },
+                    ]}
+                />
 
-                <div className="relative w-full sm:w-80">
-                    <Search className="h-4 w-4 text-fg-subtle absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                        type="text"
-                        value={search}
-                        onChange={(e) => {
-                            setPage(1);
-                            setSearch(e.target.value);
-                        }}
-                        placeholder="Buscar por nome, email, plano ou ref..."
-                        className="w-full rounded-xl border border-line bg-surface pl-9 pr-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
-                    />
-                </div>
+                {view !== 'templates' && (
+                    <div className="relative w-full sm:w-80">
+                        <Search className="h-4 w-4 text-fg-subtle absolute left-3 top-1/2 -translate-y-1/2" />
+                        <input
+                            type="text"
+                            value={search}
+                            onChange={(e) => {
+                                setPage(1);
+                                setSearch(e.target.value);
+                            }}
+                            placeholder="Buscar por nome, email, plano ou ref..."
+                            className="w-full rounded-xl border border-line bg-surface pl-9 pr-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
+                        />
+                    </div>
+                )}
             </div>
 
             {view === 'pipeline' && (
@@ -741,6 +728,8 @@ export const AdminCrm = () => {
                     </AdminSectionCard>
                 </>
             )}
+
+            {view === 'templates' && <CrmTemplatesTab />}
 
             <CreateInvoiceModal
                 isOpen={isCreateOpen}

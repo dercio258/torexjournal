@@ -40,6 +40,12 @@ export class AdminLoginDto {
     @IsString()
     @MaxLength(4096)
     turnstileToken?: string;
+
+    @IsOptional()
+    @IsIn(['SUPER_ADMIN', 'AUDITOR'], {
+        message: 'Tipo de acesso administrativo inválido.',
+    })
+    adminType?: 'SUPER_ADMIN' | 'AUDITOR';
 }
 
 export class AdminVerifyOtpDto {
@@ -52,6 +58,12 @@ export class AdminVerifyOtpDto {
     @IsString()
     @Matches(/^\d{6}$/, { message: 'O código OTP deve conter 6 dígitos.' })
     otp: string;
+
+    @IsOptional()
+    @IsIn(['SUPER_ADMIN', 'AUDITOR'], {
+        message: 'Tipo de acesso administrativo inválido.',
+    })
+    adminType?: 'SUPER_ADMIN' | 'AUDITOR';
 }
 
 export class ToggleTrialCampaignDto {
@@ -94,4 +106,52 @@ export class AdjustUserSubscriptionDto {
     @IsString()
     @MaxLength(500)
     reason?: string;
+}
+
+export class CreateAdminAccountDto {
+    @Transform(trimString)
+    @IsString()
+    @MinLength(2, { message: 'Nome deve ter pelo menos 2 caracteres.' })
+    @MaxLength(120)
+    name: string;
+
+    @Transform(trimLowerEmail)
+    @IsEmail({}, { message: 'E-mail inválido.' })
+    @MaxLength(180)
+    email: string;
+
+    @IsString()
+    @MinLength(10, { message: 'A senha deve ter pelo menos 10 caracteres.' })
+    @MaxLength(256)
+    password: string;
+
+    @IsIn(['SUPER_ADMIN', 'AUDITOR'], {
+        message: 'Perfil deve ser SUPER_ADMIN ou AUDITOR.',
+    })
+    adminType: 'SUPER_ADMIN' | 'AUDITOR';
+}
+
+export class UpdateAdminAccountDto {
+    @IsOptional()
+    @Transform(trimString)
+    @IsString()
+    @MinLength(2, { message: 'Nome deve ter pelo menos 2 caracteres.' })
+    @MaxLength(120)
+    name?: string;
+
+    @IsOptional()
+    @IsBoolean()
+    isActive?: boolean;
+
+    @IsOptional()
+    @IsIn(['SUPER_ADMIN', 'AUDITOR'], {
+        message: 'Perfil deve ser SUPER_ADMIN ou AUDITOR.',
+    })
+    adminType?: 'SUPER_ADMIN' | 'AUDITOR';
+
+    @IsOptional()
+    @IsString()
+    @MinLength(10, { message: 'A nova senha deve ter pelo menos 10 caracteres.' })
+    @MaxLength(256)
+    password?: string;
 }

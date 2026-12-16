@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { keepPreviousData, useQuery } from '@tanstack/react-query';
 import api from '../api';
 import { formatTradeDateShortTime, getUserTimeZone } from '../utils/timezone';
 
@@ -204,6 +204,8 @@ export const useDashboardStats = (
             };
         },
         enabled: !!startDate && !!endDate,
+        staleTime: 2 * 60_000,
+        placeholderData: keepPreviousData,
     });
 
     return {

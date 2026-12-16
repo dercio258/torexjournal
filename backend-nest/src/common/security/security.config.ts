@@ -121,6 +121,10 @@ export function getAnalyticsHmacSecret(configService?: ConfigService): string {
     return getDomainSecret(configService, ['ANALYTICS_HMAC_SECRET'], 'analytics-hmac');
 }
 
+export function getEmailUnsubscribeSecret(configService?: ConfigService): string {
+    return getDomainSecret(configService, ['EMAIL_UNSUBSCRIBE_SECRET'], 'email-unsubscribe');
+}
+
 export function getMt5CredentialSecret(configService?: ConfigService): string {
     return getDomainSecret(
         configService,

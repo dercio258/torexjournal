@@ -1,106 +1,155 @@
 import { Link } from 'react-router-dom';
-import { ArrowLeft, RefreshCcw } from 'lucide-react';
+import { ArrowRight } from 'lucide-react';
 import { useLocale } from '../../context/LocaleContext';
+import { usePageSeo } from '../../lib/seo';
+import { LegalPageLayout } from './LegalPageLayout';
 
 export const RefundPolicy = () => {
     const { locale } = useLocale();
     const isEn = locale === 'en';
 
+    usePageSeo({
+        title: isEn
+            ? 'Refund & Cancellation Policy — Torex Journal'
+            : 'Política de Reembolso e Cancelamento — Torex Journal',
+        description: isEn
+            ? 'Torex Journal 7-day initial purchase refund guarantee, subscription cancellation rules, and processing times for Stripe, M-Pesa, e-Mola, and Crypto.'
+            : 'Garantia de reembolso de 7 dias na primeira compra do Torex Journal, regras de cancelamento de assinatura e prazos por método de pagamento.',
+        keywords: 'torex journal refund policy, politica de reembolso, cancelamento assinatura, m-pesa, stripe',
+        lang: isEn ? 'en' : 'pt',
+        canonicalPath: '/refund-policy',
+        ptPath: '/refund-policy',
+        enPath: '/refund-policy',
+    });
+
+    const sections = isEn
+        ? [
+              { id: 'guarantee', label: '1. 7-Day Refund Guarantee' },
+              { id: 'exceptions', label: '2. Eligibility & Exceptions' },
+              { id: 'cancellation', label: '3. Subscription Cancellation' },
+              { id: 'timelines', label: '4. Processing Timelines' },
+              { id: 'request', label: '5. How to Request a Refund' },
+          ]
+        : [
+              { id: 'guarantee', label: '1. Garantia de 7 Dias' },
+              { id: 'exceptions', label: '2. Elegibilidade & Exceções' },
+              { id: 'cancellation', label: '3. Cancelamento de Renovação' },
+              { id: 'timelines', label: '4. Prazos de Estorno' },
+              { id: 'request', label: '5. Como Solicitar Reembolso' },
+          ];
+
     return (
-        <div className="min-h-screen bg-canvas text-fg/80 py-20 px-6 font-sans">
-            <div className="max-w-3xl mx-auto bg-surface/40 p-8 md:p-12 rounded-3xl border border-line shadow-2xl">
-                <Link to="/legal" className="inline-flex items-center text-emerald-500 hover:text-accent-fg mb-8 transition-colors text-sm font-medium">
-                    <ArrowLeft className="w-4 h-4 mr-2" />
-                    {isEn ? 'Back to Legal Center' : 'Voltar para Central Legal'}
-                </Link>
-
-                <div className="flex items-center gap-4 mb-6">
-                    <div className="p-3 bg-blue-500/10 rounded-xl text-blue-500">
-                        <RefreshCcw size={32} />
-                    </div>
-                    <h1 className="text-3xl md:text-4xl font-bold text-fg">
-                        {isEn ? 'Refund Policy' : 'Política de Reembolso'}
-                    </h1>
-                </div>
-
-                {isEn ? (
-                    <>
-                        <p className="mb-8 leading-relaxed">
-                            At <strong>Torex Journal</strong>, we stand behind our analytics workspace. Below are the terms governing subscription cancellations and refund requests.
+        <LegalPageLayout
+            category={isEn ? 'Billing & Consumer Protection' : 'Faturamento & Proteção ao Assinante'}
+            title={isEn ? 'Refund & Cancellation Policy' : 'Política de Reembolso e Cancelamento'}
+            subtitle={
+                isEn
+                    ? 'Transparent terms governing our 7-day first-purchase refund guarantee, subscription cancellations, and settlement timelines across global payment methods.'
+                    : 'Termos transparentes que regem nossa garantia de 7 dias na primeira assinatura, cancelamentos automáticos e prazos de devolução por método.'
+            }
+            lastUpdated={isEn ? 'Last Updated: December 15, 2026' : 'Última Atualização: 15 de Dezembro de 2026'}
+            jurisdiction={isEn ? 'Applies to All Global Subscriptions' : 'Aplicável a Todas as Assinaturas'}
+            sections={sections}
+        >
+            {isEn ? (
+                <>
+                    <section id="guarantee" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">1. 7-Day First-Purchase Refund Window</h2>
+                        <p>
+                            We stand behind the quality of <strong>Torex Journal</strong>. Every new subscriber receives a <strong>7-calendar-day refund guarantee</strong> calculated from the timestamp of the initial paid subscription charge, subject to the fair-use safeguards below.
                         </p>
-
-                        <div className="space-y-8 text-base leading-relaxed">
-                            <section>
-                                <h2 className="text-xl font-bold text-fg mb-3">1. 7-Day First-Purchase Refund Window</h2>
-                                <p>We offer a <strong>7-day</strong> refund window from the date of your initial subscription purchase, subject to the usage conditions below.</p>
-                            </section>
-
-                            <section>
-                                <h2 className="text-xl font-bold text-fg mb-3">2. Refund Exceptions</h2>
-                                <p className="mb-2">Refund requests may be <strong>declined</strong> if:</p>
-                                <ul className="list-disc pl-5 space-y-1">
-                                    <li>Bulk trade imports (thousands of records) and full report exports are executed immediately after subscribing solely to extract data prior to cancellation.</li>
-                                    <li>The charge corresponds to a recurring renewal cycle rather than an initial subscription purchase.</li>
-                                    <li>The workspace was suspended for breaching our Terms of Service (e.g., credential sharing or platform abuse).</li>
-                                </ul>
-                            </section>
-
-                            <section>
-                                <h2 className="text-xl font-bold text-fg mb-3">3. Canceling Your Subscription</h2>
-                                <p>You may <strong>cancel auto-renewal</strong> at any time via Settings {'>'} Billing & Plans. Canceling stops future recurring charges while keeping workspace access active through the end of the current paid period.</p>
-                            </section>
-
-                            <section>
-                                <h2 className="text-xl font-bold text-fg mb-3">4. How to Request a Refund</h2>
-                                <p>If you are within the 7-day window and meet eligibility criteria, reach out via our official support channels with your account email. Approved refunds return to your original payment method.</p>
-                            </section>
-
-                            <div className="mt-12 p-6 bg-surface-2/50 rounded-xl border border-line-strong">
-                                <h3 className="font-bold text-fg mb-2">Need Billing Assistance?</h3>
-                                <p className="text-sm">Contact our desk support team via official channels if you encounter any billing or invoice issue.</p>
-                            </div>
-                        </div>
-                    </>
-                ) : (
-                    <>
-                        <p className="mb-8 leading-relaxed">
-                    No <strong>Torex Journal</strong>, buscamos garantir a satisfação dos nossos usuários com as ferramentas analíticas oferecidas. Abaixo detalhamos nossa política referente a cancelamentos e reembolsos.
-                </p>
-
-                <div className="space-y-8 text-base leading-relaxed">
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">1. Regra Geral de Reembolso</h2>
-                        <p>Oferecemos uma política de reembolso de <strong>7 dias</strong> a partir da data da primeira compra de uma assinatura, conforme estabelecido por leis de defesa do consumidor de algumas jurisdições (como o prazo de arrependimento no Brasil).</p>
                     </section>
 
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">2. Exceções à Regra de Reembolso</h2>
-                        <p className="mb-2">O reembolso pode ser <strong>negado</strong> nas seguintes situações:</p>
-                        <ul className="list-disc pl-5 space-y-1">
-                            <li>Se o usuário tiver realizado <strong>importações massivas de dados</strong> (milhares de trades) logo após assinar, sugerindo uso integral do serviço apenas para extrair relatórios antes de cancelar.</li>
-                            <li>Para renovações de assinaturas (o reembolso se aplica apenas à primeira compra).</li>
-                            <li>Se a conta for suspensa por violação dos Termos de Serviço (ex: abuso de plataforma ou compartilhamento de conta).</li>
+                    <section id="exceptions" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">2. Fair-Use Eligibility &amp; Exceptions</h2>
+                        <p>Refund requests may be declined when objective platform evidence shows:</p>
+                        <ul className="list-disc pl-5 space-y-1.5">
+                            <li>Bulk historical extraction (importing thousands of trades or running exhaustive backtest exports immediately after purchase) followed by immediate cancellation solely to extract workspace outputs.</li>
+                            <li>Recurring renewal cycles (automatic or manual renewals after the initial 7-day window has closed).</li>
+                            <li>Accounts suspended for verified breach of our Terms of Service (credential sharing, automated scraping, or payment chargeback abuse).</li>
                         </ul>
                     </section>
 
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">3. Cancelamento da Assinatura</h2>
-                        <p>O <strong>Cancelamento</strong> pode ser feito a qualquer momento através do seu painel de controle (Configurações {'>'} Assinatura). Cancelar a assinatura evita cobranças futuras (nos próximos ciclos), mas não gera reembolso automático referente ao período já pago de forma isolada do prazo de 7 dias iniciais. O seu acesso continuará ativo até o término do ciclo atual.</p>
+                    <section id="cancellation" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">3. Canceling Auto-Renewal</h2>
+                        <p>
+                            You may cancel recurring billing at any time from your workspace under <strong>Settings → Billing &amp; Subscription</strong>. Cancellation immediately stops future charges while keeping your Pro/Basic/Premium access active until the final day of the current paid cycle.
+                        </p>
                     </section>
 
-                    <section>
-                        <h2 className="text-xl font-bold text-fg mb-3">4. Como Solicitar</h2>
-                        <p>Se você estiver dentro do prazo de 7 dias e cumprir os requisitos, entre em contato através do email de suporte, fornecendo o e-mail da sua conta para processarmos a devolução. O estorno será feito no mesmo método de pagamento utilizado na compra e pode levar alguns dias para ser refletido na sua fatura.</p>
+                    <section id="timelines" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">4. Settlement Timelines by Payment Method</h2>
+                        <ul className="list-disc pl-5 space-y-1.5">
+                            <li><strong>Stripe (Card / PIX / MB WAY / European Wallets):</strong> Processed back to the original funding instrument within 5–10 business days depending on the issuing bank.</li>
+                            <li><strong>ePay Mobile Money (M-Pesa / e-Mola):</strong> Verified mobile-number settlement within 24–72 business hours.</li>
+                            <li><strong>Cryptocurrency (NOWPayments):</strong> Settled in equivalent USDT/asset after deducting standard on-chain network fees.</li>
+                        </ul>
                     </section>
 
-                    <div className="mt-12 p-6 bg-surface-2/50 rounded-xl border border-line-strong">
-                        <h3 className="font-bold text-fg mb-2">Tem dúvidas?</h3>
-                        <p className="text-sm">Nossa equipe de suporte está pronta para te ajudar. Basta entrar em contato através dos nossos canais oficiais de atendimento se tiver qualquer problema com seu faturamento.</p>
-                    </div>
-                </div>
-                    </>
-                )}
-            </div>
-        </div>
+                    <section id="request" className="scroll-mt-28 space-y-3">
+                        <h2 className="text-lg font-bold text-fg">5. How to Request a Refund</h2>
+                        <p>
+                            Email <a href="mailto:info@torexjournal.com" className="font-semibold text-emerald-400 hover:underline">info@torexjournal.com</a> or open a billing request on our Contact page with your registered account email and payment reference within 7 days of purchase.
+                        </p>
+                        <Link
+                            to="/contact"
+                            className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 transition-colors"
+                        >
+                            <span>Submit Billing Request</span>
+                            <ArrowRight size={14} aria-hidden />
+                        </Link>
+                    </section>
+                </>
+            ) : (
+                <>
+                    <section id="guarantee" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">1. Garantia de Reembolso de 7 Dias na Primeira Compra</h2>
+                        <p>
+                            Confiamos na entrega do <strong>Torex Journal</strong>. Todo novo assinante dispõe de um prazo de <strong>7 dias corridos de garantia de reembolso</strong> a partir da data da primeira assinatura paga, alinhado às normas de proteção ao consumidor e às diretrizes de uso justo abaixo.
+                        </p>
+                    </section>
+
+                    <section id="exceptions" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">2. Critérios de Elegibilidade e Exceções</h2>
+                        <p>Um pedido de reembolso poderá ser recusado caso seja constatado:</p>
+                        <ul className="list-disc pl-5 space-y-1.5">
+                            <li>Uso intensivo para extração massiva (importação em lote de milhares de trades ou geração exaustiva de relatórios logo após o pagamento) com cancelamento imediato visando apenas extrair resultados.</li>
+                            <li>Cobranças referentes a ciclos de renovação recorrente posteriores à janela inicial de 7 dias da primeira assinatura.</li>
+                            <li>Suspensão da conta por violação confirmada dos Termos de Uso (compartilhamento de login, scraping automatizado ou fraude).</li>
+                        </ul>
+                    </section>
+
+                    <section id="cancellation" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">3. Cancelamento da Renovação Automática</h2>
+                        <p>
+                            Você pode cancelar a renovação a qualquer momento no seu painel em <strong>Configurações → Assinatura e Faturamento</strong>. O cancelamento interrompe cobranças futuras sem cancelar o seu acesso imediato — o seu plano permanece ativo até o último dia do período já pago.
+                        </p>
+                    </section>
+
+                    <section id="timelines" className="scroll-mt-28 space-y-2">
+                        <h2 className="text-lg font-bold text-fg">4. Prazos de Estorno por Método de Pagamento</h2>
+                        <ul className="list-disc pl-5 space-y-1.5">
+                            <li><strong>Stripe (Cartão / PIX / MB WAY / Métodos Europeus):</strong> Estorno automático para o mesmo instrumento em 5 a 10 dias úteis conforme o banco emissor.</li>
+                            <li><strong>ePay Mobile Money (M-Pesa / e-Mola):</strong> Devolução verificada para o mesmo número móvel em 24 a 72 horas úteis.</li>
+                            <li><strong>Criptomoedas (NOWPayments):</strong> Estorno em USDT/ativo equivalente descontada apenas a taxa padrão da rede blockchain.</li>
+                        </ul>
+                    </section>
+
+                    <section id="request" className="scroll-mt-28 space-y-3">
+                        <h2 className="text-lg font-bold text-fg">5. Como Solicitar Reembolso</h2>
+                        <p>
+                            Envie uma mensagem para <a href="mailto:info@torexjournal.com" className="font-semibold text-emerald-400 hover:underline">info@torexjournal.com</a> ou utilize nosso formulário de contacto informando o e-mail da conta e a referência da transação dentro de 7 dias após a compra.
+                        </p>
+                        <Link
+                            to="/contato"
+                            className="inline-flex items-center gap-2 rounded-xl bg-emerald-500 px-4 py-2.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 transition-colors"
+                        >
+                            <span>Abrir Solicitação de Reembolso</span>
+                            <ArrowRight size={14} aria-hidden />
+                        </Link>
+                    </section>
+                </>
+            )}
+        </LegalPageLayout>
     );
 };

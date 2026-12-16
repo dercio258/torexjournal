@@ -4,8 +4,12 @@ import { useAuth } from '../context/AuthContext';
 import { sanitizeReturnTo } from '../lib/attribution';
 
 export const GuestRoute = ({ children }: { children: React.ReactNode }) => {
-    const { isAuthenticated, user } = useAuth();
+    const { isAuthenticated, isRestoringSession, user } = useAuth();
     const location = useLocation();
+
+    if (isRestoringSession && !isAuthenticated) {
+        return null;
+    }
 
     if (isAuthenticated && user?.emailVerified !== false) {
         const params = new URLSearchParams(location.search);

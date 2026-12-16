@@ -40,7 +40,7 @@ import {
     NoteWorkspaceEditor,
 } from '../components/journal/NoteWorkspaceEditor';
 import { DayTradesTable } from '../components/journal/DayTradesTable';
-import { JournalSkeleton } from '../components/ui/Skeleton';
+import { Skeleton } from '../components/ui/Skeleton';
 import {
     cleanJournalImageUrl,
     computeClientDailyMetrics,
@@ -1137,9 +1137,8 @@ export const Journal: React.FC = () => {
         }
     }, [selectionScrollKey]);
 
-    if (loading) {
-        return <JournalSkeleton />;
-    }
+    const isInitialJournalLoading =
+        loading && dailyBlocks.length === 0 && generalNotes.length === 0;
 
     return (
         <div className="w-full pb-8 lg:pb-0 lg:h-full lg:min-h-0 lg:flex lg:flex-col">
@@ -1323,21 +1322,37 @@ export const Journal: React.FC = () => {
 
                     {/* Lista Rolável Independente da Coluna Esquerda */}
                     <div className="space-y-2.5 max-h-[420px] lg:max-h-none lg:flex-1 lg:min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain pr-1 pb-2">
-                        {activeTab === 'daily' &&
-                            (filteredDailyBlocks.length === 0 ? (
-                                <div className="bg-surface border border-line rounded-xl p-6 text-center text-xs text-fg-subtle">
-                                    {isEn ? 'No daily session logs match the active filters.' : 'Nenhum bloco diário encontrado para os filtros atuais.'}
+                        {isInitialJournalLoading ? (
+                            Array.from({ length: 6 }).map((_, idx) => (
+                                <div
+                                    key={idx}
+                                    className="bg-surface border border-line rounded-xl p-3 space-y-2"
+                                >
+                                    <div className="flex items-center justify-between gap-2">
+                                        <Skeleton className="h-3.5 w-24 rounded" />
+                                        <Skeleton className="h-3.5 w-14 rounded" />
+                                    </div>
+                                    <Skeleton className="h-2.5 w-full rounded" />
+                                    <Skeleton className="h-2.5 w-2/3 rounded" />
                                 </div>
-                            ) : (
-                                filteredDailyBlocks.map((block) => (
-                                    <DailyBlockCard
-                                        key={block.date}
-                                        block={block}
-                                        isSelected={selectedDate === block.date}
-                                        onSelect={(dateKey) => setSelectedDate(dateKey)}
-                                    />
-                                ))
-                            ))}
+                            ))
+                        ) : (
+                            <>
+                                {activeTab === 'daily' &&
+                                    (filteredDailyBlocks.length === 0 ? (
+                                        <div className="bg-surface border border-line rounded-xl p-6 text-center text-xs text-fg-subtle">
+                                            {isEn ? 'No daily session logs match the active filters.' : 'Nenhum bloco diário encontrado para os filtros atuais.'}
+                                        </div>
+                                    ) : (
+                                        filteredDailyBlocks.map((block) => (
+                                            <DailyBlockCard
+                                                key={block.date}
+                                                block={block}
+                                                isSelected={selectedDate === block.date}
+                                                onSelect={(dateKey) => setSelectedDate(dateKey)}
+                                            />
+                                        ))
+                                    ))}
 
                         {activeTab === 'trade' &&
                             (allFilteredTrades.length === 0 ? (
@@ -1630,6 +1645,8 @@ export const Journal: React.FC = () => {
                                     );
                                 })
                             ))}
+                            </>
+                        )}
                     </div>
                 </aside>
 
@@ -1640,7 +1657,40 @@ export const Journal: React.FC = () => {
                     ref={rightPaneRef}
                     className="flex-1 min-w-0 lg:h-full lg:min-h-0 lg:overflow-y-auto lg:overflow-x-hidden lg:overscroll-contain lg:pr-1 space-y-4 lg:pb-6"
                 >
-                    <NoteWorkspaceEditor
+                    {isInitialJournalLoading ? (
+                        <div className="space-y-4">
+                            <div className="bg-surface border border-line rounded-xl p-5 space-y-4">
+                                <div className="flex items-center justify-between gap-2 border-b border-line-subtle pb-3">
+                                    <span className="text-xs font-bold uppercase tracking-wider text-fg">
+                                        {activeTab === 'daily'
+                                            ? isEn
+                                                ? 'Daily Session Journal'
+                                                : 'Diário da Sessão'
+                                            : activeTab === 'trade'
+                                              ? isEn
+                                                  ? 'Execution Review'
+                                                  : 'Revisão da Operação'
+                                              : isEn
+                                                ? 'Playbook & Rules'
+                                                : 'Playbook & Regras'}
+                                    </span>
+                                    <Skeleton className="h-7 w-24 rounded-lg" />
+                                </div>
+                                <Skeleton className="h-8 w-1/2 rounded-lg" />
+                                <Skeleton className="h-56 w-full rounded-xl" />
+                            </div>
+                            <div className="bg-surface border border-line rounded-xl p-4 space-y-2.5">
+                                <span className="text-xs font-bold uppercase tracking-wider text-fg block">
+                                    {isEn ? 'Session Executions' : 'Execuções do Dia'}
+                                </span>
+                                {Array.from({ length: 4 }).map((_, i) => (
+                                    <Skeleton key={i} className="h-8 w-full rounded-lg" />
+                                ))}
+                            </div>
+                        </div>
+                    ) : (
+                        <>
+                            <NoteWorkspaceEditor
                         mode={activeTab}
                         activeKey={editorConfig.activeKey}
                         selectedDate={selectedDate}
@@ -1679,6 +1729,8 @@ export const Journal: React.FC = () => {
                         onOpenTradeDetails={(tradeId) => void handleOpenTradeDetails(tradeId)}
                         onExportTrades={handleExportJournalTrades}
                     />
+                        </>
+                    )}
                 </section>
             </div>
         </div>

@@ -2,6 +2,8 @@
  * Institutional Email Utilities — Sanitization, URL Resolution & Formatting
  */
 
+import { EmailLocale } from './types';
+
 const HTML_ESCAPE_MAP: Record<string, string> = {
     '&': '&amp;',
     '<': '&lt;',
@@ -9,6 +11,13 @@ const HTML_ESCAPE_MAP: Record<string, string> = {
     '"': '&quot;',
     "'": '&#39;',
 };
+
+export function normalizeEmailLocale(input?: unknown): EmailLocale {
+    if (typeof input === 'string' && /^en\b/i.test(input.trim())) {
+        return 'en';
+    }
+    return 'pt';
+}
 
 /**
  * Escapes untrusted strings before interpolation into HTML email templates.
@@ -36,12 +45,29 @@ export function resolveFrontendUrl(overrideUrl?: string): string {
  * Builds an absolute URL to a verified frontend route.
  * If `pathOrUrl` is already an absolute http(s) URL, normalizes duplicate `/dashboard/dashboard`.
  */
-export function buildAppUrl(pathOrUrl: string, baseOverride?: string): string {
+export function buildAppUrl(
+    pathOrUrl: string,
+    baseOverride?: string,
+    locale?: EmailLocale,
+): string {
     if (/^https?:\/\//i.test(pathOrUrl)) {
         return pathOrUrl.replace(/\/dashboard\/dashboard(\b|\/|$)/i, '/dashboard$1');
     }
     const base = resolveFrontendUrl(baseOverride);
     const normalizedPath = pathOrUrl.startsWith('/') ? pathOrUrl : `/${pathOrUrl}`;
+    const resolvedLocale = normalizeEmailLocale(locale);
+    const isExemptPrefix =
+        normalizedPath === '/en' ||
+        normalizedPath.startsWith('/en/') ||
+        normalizedPath === '/pt' ||
+        normalizedPath.startsWith('/pt/') ||
+        normalizedPath.startsWith('/admin') ||
+        normalizedPath.startsWith('/api') ||
+        normalizedPath.startsWith('/pay');
+
+    if (resolvedLocale === 'en' && !isExemptPrefix) {
+        return normalizedPath === '/' ? `${base}/en` : `${base}/en${normalizedPath}`;
+    }
     return `${base}${normalizedPath}`;
 }
 
@@ -51,7 +77,7 @@ export function buildAppUrl(pathOrUrl: string, baseOverride?: string): string {
 export function formatCurrency(
     amount: number | string,
     currency: string = 'USD',
-    options: { showPlusSign?: boolean } = {},
+    options: { showPlusSign?: boolean; locale?: EmailLocale } = {},
 ): string {
     const numeric = typeof amount === 'number' ? amount : Number(String(amount).replace(/,/g, ''));
     const cleanCurrency = escapeHtml((currency || 'USD').toUpperCase().trim());
@@ -61,7 +87,8 @@ export function formatCurrency(
     }
 
     const sign = numeric > 0 && options.showPlusSign ? '+' : numeric < 0 ? '-' : '';
-    const absFormatted = Math.abs(numeric).toLocaleString('pt-PT', {
+    const numberLocale = normalizeEmailLocale(options.locale) === 'en' ? 'en-US' : 'pt-PT';
+    const absFormatted = Math.abs(numeric).toLocaleString(numberLocale, {
         minimumFractionDigits: 2,
         maximumFractionDigits: 2,
     });
@@ -78,14 +105,15 @@ export function formatCurrency(
 /**
  * Condenses verbose raw HTTP User-Agent strings into a clean, readable device summary.
  */
-export function sanitizeUserAgent(rawUa?: string): string {
-    if (!rawUa || !rawUa.trim()) return 'Navegador Web';
+export function sanitizeUserAgent(rawUa?: string, locale: EmailLocale = 'pt'): string {
+    const isEn = normalizeEmailLocale(locale) === 'en';
+    if (!rawUa || !rawUa.trim()) return isEn ? 'Web Browser' : 'Navegador Web';
     const ua = rawUa.trim();
     if (ua.length <= 64 && !ua.includes('Mozilla/')) {
         return ua;
     }
 
-    let browser = 'Navegador';
+    let browser = isEn ? 'Browser' : 'Navegador';
     if (/Edg\//i.test(ua)) browser = 'Microsoft Edge';
     else if (/OPR\/|Opera/i.test(ua)) browser = 'Opera';
     else if (/Chrome\//i.test(ua) && !/Chromium/i.test(ua)) browser = 'Google Chrome';
@@ -103,9 +131,9 @@ export function sanitizeUserAgent(rawUa?: string): string {
 }
 
 /**
- * Formats a date/ISO string cleanly in pt-PT institutional format.
+ * Formats a date/ISO string cleanly in pt-PT or en-US institutional format.
  */
-export function formatInstitutionalDate(input?: string | Date): string {
+export function formatInstitutionalDate(input?: string | Date, locale: EmailLocale = 'pt'): string {
     if (!input) return '-';
     if (typeof input === 'string' && /^\d{1,2}\/\d{1,2}\/\d{4}/.test(input.trim())) {
         return input.trim();
@@ -113,6 +141,13 @@ export function formatInstitutionalDate(input?: string | Date): string {
     const parsed = input instanceof Date ? input : new Date(input);
     if (Number.isNaN(parsed.getTime())) {
         return String(input);
+    }
+    if (normalizeEmailLocale(locale) === 'en') {
+        return parsed.toLocaleDateString('en-US', {
+            month: 'short',
+            day: '2-digit',
+            year: 'numeric',
+        });
     }
     return parsed.toLocaleDateString('pt-PT', {
         day: '2-digit',
@@ -173,5 +208,24 @@ export function htmlToPlainText(html: string): string {
         .replace(/&#39;/gi, "'")
         .replace(/[ \t]+\n/g, '\n')
         .replace(/\n{3,}/g, '\n\n')
+        .trim();
+}
+
+/**
+ * Safely interpolates `{{varName}}` placeholders with provided variables.
+ * Missing variables resolve to empty string cleanly without leaving raw braces.
+ */
+export function interpolateTemplateVars(
+    input: string,
+    vars: Record<string, string | number | null | undefined>,
+): string {
+    if (!input) return '';
+    return String(input)
+        .replace(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g, (_, key) => {
+            const val = vars[key];
+            if (val === undefined || val === null) return '';
+            return String(val);
+        })
+        .replace(/[ \t]{2,}/g, ' ')
         .trim();
 }

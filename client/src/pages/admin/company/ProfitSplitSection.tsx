@@ -161,8 +161,8 @@ export const ProfitSplitSection = ({
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 {/* Company Allocation Buckets */}
                 <AdminSectionCard
-                    title="Divisão Estratégica da Empresa (%)"
-                    subtitle={`Soma configurada: ${totalAllocationPct}% ${totalAllocationPct === 100 ? '(Equilibrado)' : '(Ajuste para 100%)'}`}
+                    title="Divisão Estratégica (%)"
+                    subtitle={`Soma: ${totalAllocationPct}% ${totalAllocationPct === 100 ? '· Equilibrado' : '· Ajustar para 100%'}`}
                     actions={
                         <Button
                             size="sm"
@@ -246,8 +246,8 @@ export const ProfitSplitSection = ({
 
                 {/* Live USD Revenue Split Simulator */}
                 <AdminSectionCard
-                    title="Simulador de Divisão & Repasses (USD)"
-                    subtitle="Simule qualquer faturamento mensal em USD para visualizar a distribuição exata por sócio e colaborador."
+                    title="Simulador de Divisão (USD)"
+                    subtitle="Distribuição estimada por faturamento"
                     icon={<Calculator className="h-4 w-4" />}
                 >
                     <div className="space-y-4 text-xs">

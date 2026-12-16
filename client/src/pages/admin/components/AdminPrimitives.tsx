@@ -21,28 +21,28 @@ export const AdminPageHeader = ({
 }: AdminPageHeaderProps) => (
     <div
         className={cn(
-            'flex flex-col gap-3.5 border-b border-line/80 pb-5 lg:flex-row lg:items-center lg:justify-between',
+            'flex flex-col gap-3 border-b border-line/80 pb-4 lg:flex-row lg:items-center lg:justify-between',
             className,
         )}
     >
-        <div className="space-y-1.5 min-w-0">
+        <div className="space-y-1 min-w-0">
             {badge && (
-                <div className="inline-flex items-center gap-1.5 rounded-full border border-accent/25 bg-accent/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-accent-fg">
+                <div className="text-[10px] font-bold uppercase tracking-widest text-accent-fg">
                     {badge}
                 </div>
             )}
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-3 min-w-0">
                 {icon && (
-                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-line bg-surface text-accent-fg shadow-xs">
+                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-line bg-surface text-accent-fg shadow-xs">
                         {icon}
                     </div>
                 )}
                 <div className="min-w-0">
-                    <h1 className="text-xl sm:text-2xl font-semibold tracking-tight text-fg truncate">
+                    <h1 className="text-lg sm:text-xl font-bold tracking-tight text-fg truncate">
                         {title}
                     </h1>
                     {subtitle && (
-                        <p className="text-xs sm:text-sm text-fg-muted mt-0.5 max-w-2xl leading-relaxed">
+                        <p className="text-xs text-fg-muted mt-0.5 truncate max-w-xl">
                             {subtitle}
                         </p>
                     )}
@@ -92,7 +92,7 @@ export const AdminStatCard = ({
             type={onClick ? 'button' : undefined}
             onClick={onClick}
             className={cn(
-                'rounded-2xl border border-line/90 bg-surface p-4 sm:p-5 text-left transition-all',
+                'rounded-2xl border border-line/90 bg-surface p-4 text-left transition-all',
                 onClick && 'cursor-pointer hover:border-line-strong hover:bg-surface-2/50 active:scale-[0.99]',
                 className,
             )}
@@ -112,11 +112,11 @@ export const AdminStatCard = ({
                     </span>
                 )}
             </div>
-            <div className="mt-2.5 text-2xl sm:text-[26px] font-bold tracking-tight text-fg tabular-nums leading-tight">
+            <div className="mt-2 text-xl sm:text-2xl font-bold tracking-tight text-fg tabular-nums leading-tight">
                 {value}
             </div>
             {hint && (
-                <div className="mt-1.5 text-xs text-fg-subtle flex items-center gap-1.5 leading-snug">
+                <div className="mt-1 text-[11px] text-fg-subtle flex items-center gap-1.5 truncate">
                     {hint}
                 </div>
             )}
@@ -149,7 +149,7 @@ export const AdminSectionCard = ({
             className,
         )}
     >
-        <div className="flex flex-col gap-3 border-b border-line/70 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+        <div className="flex flex-col gap-2.5 border-b border-line/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-3.5">
             <div className="flex items-center gap-2.5 min-w-0">
                 {icon && (
                     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-accent-fg">
@@ -157,13 +157,13 @@ export const AdminSectionCard = ({
                     </span>
                 )}
                 <div className="min-w-0">
-                    <h2 className="text-sm sm:text-base font-semibold text-fg truncate">{title}</h2>
-                    {subtitle && <p className="text-xs text-fg-muted mt-0.5">{subtitle}</p>}
+                    <h2 className="text-sm font-semibold text-fg truncate">{title}</h2>
+                    {subtitle && <p className="text-[11px] text-fg-muted mt-0.5 truncate">{subtitle}</p>}
                 </div>
             </div>
             {actions && <div className="flex flex-wrap items-center gap-2 shrink-0">{actions}</div>}
         </div>
-        <div className={noPadding ? '' : 'p-5'}>{children}</div>
+        <div className={noPadding ? '' : 'p-4 sm:p-5'}>{children}</div>
     </section>
 );
 
@@ -188,7 +188,7 @@ export function AdminTabBar<T extends string>({
     return (
         <div
             className={cn(
-                'inline-flex flex-wrap items-center gap-1 rounded-xl border border-line bg-surface p-1',
+                'inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-xl border border-line bg-surface p-1',
                 className,
             )}
         >
