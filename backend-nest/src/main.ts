@@ -80,23 +80,7 @@ async function bootstrap() {
   const enforceHttps = isHttpsEnforced(configService);
   const fastifyInstance = app.getHttpAdapter().getInstance();
 
-  // RFC 8058 One-Click List-Unsubscribe POSTs arrive as application/x-www-form-urlencoded
-  fastifyInstance.addContentTypeParser(
-    'application/x-www-form-urlencoded',
-    { parseAs: 'string' },
-    (_req: any, body: string, done: (err: Error | null, parsed?: any) => void) => {
-      try {
-        const params = new URLSearchParams(body || '');
-        const parsed: Record<string, string> = {};
-        params.forEach((value, key) => {
-          parsed[key] = value;
-        });
-        done(null, parsed);
-      } catch (err: any) {
-        done(err);
-      }
-    },
-  );
+  // FastifyAdapter natively registers application/x-www-form-urlencoded (incl. RFC 8058 POSTs) in app.listen()
 
   // Fastify Correlation ID + HTTPS Enforcement + Structured HTTP Access Telemetry Hook
   fastifyInstance.addHook('onRequest', (req: any, reply: any, done: () => void) => {
