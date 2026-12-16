@@ -77,16 +77,38 @@ const FAILED_LEGACY_STATUSES = new Set([
     'recusada',
 ]);
 
+function parseCsvLowerList(raw) {
+    return String(raw || '')
+        .split(',')
+        .map((v) => v.trim().toLowerCase())
+        .filter(Boolean);
+}
+
+function parseCsvExactList(raw) {
+    return String(raw || '')
+        .split(',')
+        .map((v) => v.trim())
+        .filter(Boolean);
+}
+
 function parseCliArgs(argv = []) {
     const opts = {
         apply: false,
         dryRun: true,
         deleteFake: false,
+        onlyFake: false,
         downgradeUnverified: false,
         zeroCashBalance: false,
         setOpeningCash: null,
         rebuildLedger: false,
+        listSucceeded: false,
+        listPending: false,
+        listAll: false,
         purgeEmails: [],
+        purgeIds: [],
+        purgeRefs: [],
+        purgeLegacyIds: [],
+        purgeInvoiceIds: [],
         outPath: null,
         noReport: false,
         verbose: false,
@@ -106,12 +128,20 @@ function parseCliArgs(argv = []) {
             opts.dryRun = true;
         } else if (arg === '--delete-fake') {
             opts.deleteFake = true;
+        } else if (arg === '--only-fake') {
+            opts.onlyFake = true;
         } else if (arg === '--downgrade-unverified') {
             opts.downgradeUnverified = true;
         } else if (arg === '--zero-cash-balance' || arg === '--reset-cash-balance') {
             opts.zeroCashBalance = true;
         } else if (arg === '--rebuild-ledger') {
             opts.rebuildLedger = true;
+        } else if (arg === '--list-succeeded') {
+            opts.listSucceeded = true;
+        } else if (arg === '--list-pending') {
+            opts.listPending = true;
+        } else if (arg === '--list-all') {
+            opts.listAll = true;
         } else if (arg === '--no-report') {
             opts.noReport = true;
         } else if (arg === '--verbose' || arg === '-v') {
@@ -127,11 +157,15 @@ function parseCliArgs(argv = []) {
                 opts.setOpeningCash = round2(val);
             }
         } else if (arg.startsWith('--purge-emails=')) {
-            const raw = arg.slice('--purge-emails='.length);
-            for (const email of raw.split(',')) {
-                const clean = email.trim().toLowerCase();
-                if (clean) opts.purgeEmails.push(clean);
-            }
+            opts.purgeEmails.push(...parseCsvLowerList(arg.slice('--purge-emails='.length)));
+        } else if (arg.startsWith('--purge-ids=')) {
+            opts.purgeIds.push(...parseCsvLowerList(arg.slice('--purge-ids='.length)));
+        } else if (arg.startsWith('--purge-refs=')) {
+            opts.purgeRefs.push(...parseCsvLowerList(arg.slice('--purge-refs='.length)));
+        } else if (arg.startsWith('--purge-legacy-ids=')) {
+            opts.purgeLegacyIds.push(...parseCsvExactList(arg.slice('--purge-legacy-ids='.length)));
+        } else if (arg.startsWith('--purge-invoice-ids=')) {
+            opts.purgeInvoiceIds.push(...parseCsvLowerList(arg.slice('--purge-invoice-ids='.length)));
         } else if (arg.startsWith('--out=')) {
             opts.outPath = arg.slice('--out='.length).trim() || null;
         }
@@ -149,18 +183,33 @@ TOREX JOURNAL — AUDITORIA E LIMPEZA FINANCEIRA (PostgreSQL)
 Uso:
   node scripts/audit-and-clean-finance.js [opções]
 
+Fluxo seguro recomendado em produção (remover APENAS dados falsos):
+  1) Inspecionar todas as transações sucedidas e pendentes (sem alterar nada):
+     node scripts/audit-and-clean-finance.js --dry-run --list-succeeded --list-pending
+
+  2) Remover cirurgicamente APENAS os IDs/referências falsas (mantendo transações reais intactas):
+     node scripts/audit-and-clean-finance.js --apply --only-fake --delete-fake --purge-ids=<uuid1,uuid2> --purge-refs=<ref1> --rebuild-ledger
+
 Opções principais:
   --dry-run                Apenas leitura e diagnóstico (padrão; nada é alterado)
   --apply                  Aplica limpeza transacional (BEGIN ... COMMIT) no banco
+  --only-fake              (com --apply) Remove/limpa APENAS registos falsos/alvo sem alterar transações reais
   --delete-fake            (com --apply) Remove fisicamente registos falsos/teste em vez de apenas cancelar/zerar
   --downgrade-unverified   (com --apply) Converte ativas pagas sem prova de gateway para Free Tier ($0.00)
+  --purge-ids=a,b          UUIDs exatos de subscrições falsas/teste a remover
+  --purge-refs=r1,r2       Referências ou IDs externos (paymentReference / vendaId / externalTransactionId) a remover
+  --purge-legacy-ids=1,2   IDs numéricos da tabela legada "payments" a remover
+  --purge-invoice-ids=a,b  UUIDs de faturas CRM falsas a remover
   --purge-emails=a,b       E-mails adicionais a tratar como transações falsas/teste
+  --list-succeeded         Lista todas as transações contadas como sucedidas (ID, email, gateway, valor, prova)
+  --list-pending           Lista transações pendentes/falhadas e faturas CRM abertas
+  --list-all               Lista sucedidas, pendentes/falhadas e anomalias
   --zero-cash-balance      (com --apply) Zera opening_cash_balance_usd (GLOBAL = 0)
   --set-opening-cash=N     (com --apply) Define opening_cash_balance_usd = N (GLOBAL)
-  --rebuild-ledger         (com --apply) Reconstrói financial_ledger_entries com cadeia SHA-256 limpa
+  --rebuild-ledger         (com --apply) Cria (se ausente) e reconstrói financial_ledger_entries com SHA-256 limpo
   --out=caminho.json       Caminho customizado do relatório JSON
   --no-report              Não grava ficheiro JSON em disco
-  --verbose, -v            Lista detalhada de todas as linhas anómalas
+  --verbose, -v            Lista detalhada de todas as transações e linhas anómalas
   --help, -h               Mostra esta ajuda
 `);
 }
@@ -314,24 +363,77 @@ function isTestEmail(email, extraPurgeEmailsSet) {
     return false;
 }
 
-function detectFakeOrTestReasons(row, extraPurgeEmailsSet) {
+function hasExternalGatewayProof(sub) {
+    if (!sub) return false;
+    const extId = String(sub.externalTransactionId ?? sub.debitoTransactionId ?? '').trim();
+    if (extId) return true;
+
+    const meta = sub.gatewayMetadata ?? sub.gateway_metadata ?? null;
+    if (!meta || typeof meta !== 'object') return false;
+
+    const proofKeys = [
+        'epayTransactionId',
+        'stripeSessionId',
+        'stripePaymentIntentId',
+        'paymentIntentId',
+        'nowpaymentsPaymentId',
+        'providerTransactionId',
+        'transactionId',
+        'debitoTransactionId',
+        'receiptUrl',
+    ];
+    for (const k of proofKeys) {
+        if (meta[k] !== undefined && meta[k] !== null && String(meta[k]).trim() !== '') {
+            return true;
+        }
+    }
+    return Boolean(
+        meta.webhookVerified === true ||
+            meta.confirmedByWebhook === true ||
+            meta.debitoConfirmed === true,
+    );
+}
+
+function detectFakeOrTestReasons(row, extraPurgeEmailsSet, purgeTargets = {}) {
     const reasons = [];
+    const idLower = String(row.id || '').trim().toLowerCase();
     const email = String(row.customerEmail ?? row.email ?? '').trim().toLowerCase();
-    const ref = String(row.paymentReference ?? row.vendaId ?? '').trim().toLowerCase();
-    const extId = String(row.externalTransactionId ?? row.debitoTransactionId ?? '').trim().toLowerCase();
+    const refRaw = String(row.paymentReference ?? row.vendaId ?? '').trim();
+    const ref = refRaw.toLowerCase();
+    const extRaw = String(row.externalTransactionId ?? row.debitoTransactionId ?? '').trim();
+    const extId = extRaw.toLowerCase();
     const meta = row.gatewayMetadata ?? row.gateway_metadata ?? null;
     const rawAmount = row.amountUsd ?? row.amount_usd ?? row.preco;
     const numericAmount =
         rawAmount !== null && rawAmount !== undefined && rawAmount !== '' ? Number(rawAmount) : null;
 
+    if (idLower && purgeTargets.ids && purgeTargets.ids.has(idLower)) {
+        reasons.push(`alvo_id:${row.id}`);
+    }
+    if (
+        row.id !== undefined &&
+        row.id !== null &&
+        purgeTargets.legacyIds &&
+        purgeTargets.legacyIds.has(String(row.id))
+    ) {
+        reasons.push(`alvo_legacy_id:${row.id}`);
+    }
+    if (purgeTargets.refs) {
+        if (ref && purgeTargets.refs.has(ref)) {
+            reasons.push(`alvo_ref:${refRaw}`);
+        }
+        if (extId && purgeTargets.refs.has(extId)) {
+            reasons.push(`alvo_ext_id:${extRaw}`);
+        }
+    }
     if (isTestEmail(email, extraPurgeEmailsSet)) {
         reasons.push(`email_teste:${email}`);
     }
     if (ref && TEST_REF_PREFIXES.some((p) => ref.startsWith(p))) {
-        reasons.push(`ref_teste:${row.paymentReference ?? row.vendaId}`);
+        reasons.push(`ref_teste:${refRaw}`);
     }
     if (extId && TEST_REF_PREFIXES.some((p) => extId.startsWith(p))) {
-        reasons.push(`ext_id_teste:${row.externalTransactionId ?? row.debitoTransactionId}`);
+        reasons.push(`ext_id_teste:${extRaw}`);
     }
     if (meta && typeof meta === 'object' && (meta.isTest === true || meta.simulated === true || meta.fake === true)) {
         reasons.push('metadata_teste');
@@ -343,7 +445,7 @@ function detectFakeOrTestReasons(row, extraPurgeEmailsSet) {
     return reasons;
 }
 
-function classifyAuditSubscription(sub, extraPurgeEmailsSet) {
+function classifyAuditSubscription(sub, extraPurgeEmailsSet, purgeTargets = {}) {
     const flags = [];
     const isTrial = isTrialRow(sub);
     const isFreeTier = !isTrial && isManualOrFreeTierRow(sub);
@@ -356,7 +458,7 @@ function classifyAuditSubscription(sub, extraPurgeEmailsSet) {
     const rawGateway = String(sub.paymentGateway ?? sub.payment_gateway ?? '').trim().toLowerCase();
     const resolvedGateway = resolveLegacyGateway(sub);
 
-    const fakeReasons = detectFakeOrTestReasons(sub, extraPurgeEmailsSet);
+    const fakeReasons = detectFakeOrTestReasons(sub, extraPurgeEmailsSet, purgeTargets);
     if (fakeReasons.length > 0) {
         flags.push('FAKE_TEST_SUBSCRIPTION');
     }
@@ -387,6 +489,7 @@ function classifyAuditSubscription(sub, extraPurgeEmailsSet) {
             String(sub.externalTransactionId ?? sub.debitoTransactionId ?? '').trim() ||
             hasMetaProof,
     );
+    const extProof = hasExternalGatewayProof(sub);
 
     if (
         billingCategory === 'PAID' &&
@@ -394,6 +497,14 @@ function classifyAuditSubscription(sub, extraPurgeEmailsSet) {
         !hasGatewayProof
     ) {
         flags.push('UNVERIFIED_ACTIVE_NO_GATEWAY_PROOF');
+    }
+
+    if (
+        billingCategory === 'PAID' &&
+        ['ACTIVE', 'APPROVED', 'SCHEDULED', 'EXPIRED'].includes(status) &&
+        !extProof
+    ) {
+        flags.push('SUCCEEDED_NO_EXTERNAL_PROOF');
     }
 
     return {
@@ -406,6 +517,7 @@ function classifyAuditSubscription(sub, extraPurgeEmailsSet) {
         storedGateway: rawGateway || null,
         storedAmountUsd: numericUsd,
         effectivePaidUsd: resolvePaidAmountUsd(sub),
+        hasExternalProof: extProof,
     };
 }
 
@@ -416,9 +528,9 @@ function isTrialOrFreeLegacyPayment(p) {
     return /\b(trial|free|gratuito|teste)\b|trial_/i.test(text);
 }
 
-function classifyLegacyPayment(payment, knownSubRefsSet, extraPurgeEmailsSet) {
+function classifyLegacyPayment(payment, knownSubRefsSet, extraPurgeEmailsSet, purgeTargets = {}) {
     const flags = [];
-    const reasons = detectFakeOrTestReasons(payment, extraPurgeEmailsSet);
+    const reasons = detectFakeOrTestReasons(payment, extraPurgeEmailsSet, purgeTargets);
     if (reasons.length > 0) {
         flags.push('LEGACY_PAYMENT_FAKE_TEST');
     }
@@ -475,6 +587,10 @@ function computeFinanceAuditSnapshot({
     globalSetting = null,
     monthSetting = null,
     extraPurgeEmails = [],
+    purgeIds = [],
+    purgeRefs = [],
+    purgeLegacyIds = [],
+    purgeInvoiceIds = [],
     now = new Date(),
 }) {
     const nowMs = now.getTime();
@@ -482,6 +598,14 @@ function computeFinanceAuditSnapshot({
     const extraSet = new Set(
         (extraPurgeEmails || []).map((e) => String(e || '').trim().toLowerCase()).filter(Boolean),
     );
+    const purgeTargets = {
+        ids: new Set((purgeIds || []).map((id) => String(id || '').trim().toLowerCase()).filter(Boolean)),
+        refs: new Set((purgeRefs || []).map((r) => String(r || '').trim().toLowerCase()).filter(Boolean)),
+        legacyIds: new Set((purgeLegacyIds || []).map((id) => String(id || '').trim()).filter(Boolean)),
+        invoiceIds: new Set(
+            (purgeInvoiceIds || []).map((id) => String(id || '').trim().toLowerCase()).filter(Boolean),
+        ),
+    };
 
     const knownRefs = new Set();
     for (const s of subscriptions) {
@@ -495,12 +619,16 @@ function computeFinanceAuditSnapshot({
         manualFreeTierNonZero: [],
         fakeTestSubscriptions: [],
         unverifiedActiveNoProof: [],
+        unverifiedSucceededNoExtProof: [],
         legacyGatewayMissing: [],
         negativeOrCorruptAmount: [],
         legacyPaymentsTrialOrZero: [],
         legacyPaymentsDuplicate: [],
         legacyPaymentsFakeTest: [],
+        fakeInvoices: [],
     };
+    const succeededTransactions = [];
+    const pendingOrFailedTransactions = [];
 
     let mrrUsd = 0;
     let activePaidSubscribers = 0;
@@ -529,7 +657,7 @@ function computeFinanceAuditSnapshot({
     };
 
     for (const sub of subscriptions) {
-        const cls = classifyAuditSubscription(sub, extraSet);
+        const cls = classifyAuditSubscription(sub, extraSet, purgeTargets);
         const tierKey = String(sub.tier || sub.planTier || sub.planConfig?.tier || 'BASIC').toUpperCase();
         const tEntry = bumpTier(tierKey);
 
@@ -544,6 +672,7 @@ function computeFinanceAuditSnapshot({
             resolvedGateway: cls.resolvedGateway,
             storedAmountUsd: cls.storedAmountUsd,
             effectivePaidUsd: cls.effectivePaidUsd,
+            hasExtProof: cls.hasExternalProof,
             paymentReference: sub.paymentReference || null,
             externalTransactionId: sub.externalTransactionId || sub.debitoTransactionId || null,
             createdAt: sub.createdAt ? new Date(sub.createdAt).toISOString() : null,
@@ -554,6 +683,7 @@ function computeFinanceAuditSnapshot({
         if (cls.flags.includes('MANUAL_FREE_TIER_NON_ZERO')) findings.manualFreeTierNonZero.push(compactRow);
         if (cls.flags.includes('FAKE_TEST_SUBSCRIPTION')) findings.fakeTestSubscriptions.push(compactRow);
         if (cls.flags.includes('UNVERIFIED_ACTIVE_NO_GATEWAY_PROOF')) findings.unverifiedActiveNoProof.push(compactRow);
+        if (cls.flags.includes('SUCCEEDED_NO_EXTERNAL_PROOF')) findings.unverifiedSucceededNoExtProof.push(compactRow);
         if (cls.flags.includes('LEGACY_GATEWAY_MISSING')) findings.legacyGatewayMissing.push(compactRow);
         if (cls.flags.includes('NEGATIVE_OR_CORRUPT_AMOUNT')) findings.negativeOrCorruptAmount.push(compactRow);
 
@@ -611,18 +741,58 @@ function computeFinanceAuditSnapshot({
             mEntry.count += 1;
             mEntry.revenueUsd = round2(mEntry.revenueUsd + paidUsd);
             methodMap.set(meth, mEntry);
+
+            succeededTransactions.push({
+                source: 'sub',
+                id: sub.id,
+                email: sub.customerEmail || sub.email || '-',
+                tier: tierKey,
+                cycle: String(sub.cycle || 'MONTHLY').toUpperCase(),
+                status,
+                gateway: gw,
+                method: meth,
+                amountUsd: paidUsd,
+                ref: sub.paymentReference || null,
+                extId: sub.externalTransactionId || sub.debitoTransactionId || null,
+                hasExtProof: cls.hasExternalProof,
+                createdAt: sub.createdAt ? new Date(sub.createdAt).toISOString() : null,
+            });
         } else if (status === 'APPROVAL_PENDING') {
             pendingCount += 1;
             pendingUsd = round2(pendingUsd + paidUsd);
+            pendingOrFailedTransactions.push({
+                source: 'sub',
+                id: sub.id,
+                email: sub.customerEmail || sub.email || '-',
+                tier: tierKey,
+                status,
+                gateway: cls.resolvedGateway || 'legacy',
+                amountUsd: paidUsd,
+                ref: sub.paymentReference || null,
+                extId: sub.externalTransactionId || sub.debitoTransactionId || null,
+                createdAt: sub.createdAt ? new Date(sub.createdAt).toISOString() : null,
+            });
         } else if (status === 'CANCELLED') {
             failedCount += 1;
             failedUsd = round2(failedUsd + paidUsd);
+            pendingOrFailedTransactions.push({
+                source: 'sub',
+                id: sub.id,
+                email: sub.customerEmail || sub.email || '-',
+                tier: tierKey,
+                status,
+                gateway: cls.resolvedGateway || 'legacy',
+                amountUsd: paidUsd,
+                ref: sub.paymentReference || null,
+                extId: sub.externalTransactionId || sub.debitoTransactionId || null,
+                createdAt: sub.createdAt ? new Date(sub.createdAt).toISOString() : null,
+            });
         }
     }
 
     // Legacy `payments` table rows (deduplicated, non-trial, non-fake)
     for (const p of legacyPayments) {
-        const lCls = classifyLegacyPayment(p, knownRefs, extraSet);
+        const lCls = classifyLegacyPayment(p, knownRefs, extraSet, purgeTargets);
         const lRow = {
             id: p.id,
             email: p.email || '-',
@@ -659,22 +829,94 @@ function computeFinanceAuditSnapshot({
             mEntry.count += 1;
             mEntry.revenueUsd = round2(mEntry.revenueUsd + amt);
             methodMap.set('card', mEntry);
+
+            succeededTransactions.push({
+                source: 'legacy',
+                id: String(p.id),
+                email: p.email || '-',
+                tier: String(p.produto || 'LEGACY').slice(0, 24),
+                cycle: 'LEGACY',
+                status: String(p.status || '').toUpperCase(),
+                gateway: 'legacy',
+                method: 'card',
+                amountUsd: amt,
+                ref: p.vendaId || null,
+                extId: null,
+                hasExtProof: Boolean(p.vendaId),
+                createdAt: p.dataHora ? new Date(p.dataHora).toISOString() : null,
+            });
         } else if (FAILED_LEGACY_STATUSES.has(stLower)) {
             failedCount += 1;
             failedUsd = round2(failedUsd + amt);
+            pendingOrFailedTransactions.push({
+                source: 'legacy',
+                id: String(p.id),
+                email: p.email || '-',
+                tier: String(p.produto || 'LEGACY').slice(0, 24),
+                status: String(p.status || '').toUpperCase(),
+                gateway: 'legacy',
+                amountUsd: amt,
+                ref: p.vendaId || null,
+                extId: null,
+                createdAt: p.dataHora ? new Date(p.dataHora).toISOString() : null,
+            });
         } else {
             pendingCount += 1;
             pendingUsd = round2(pendingUsd + amt);
+            pendingOrFailedTransactions.push({
+                source: 'legacy',
+                id: String(p.id),
+                email: p.email || '-',
+                tier: String(p.produto || 'LEGACY').slice(0, 24),
+                status: String(p.status || '').toUpperCase(),
+                gateway: 'legacy',
+                amountUsd: amt,
+                ref: p.vendaId || null,
+                extId: null,
+                createdAt: p.dataHora ? new Date(p.dataHora).toISOString() : null,
+            });
         }
     }
 
     let overdueInvoicesCount = 0;
     let overdueInvoicesUsd = 0;
     for (const inv of invoices) {
+        const invIdLower = String(inv.id || '').trim().toLowerCase();
+        const invEmail = String(inv.customerEmail || inv.email || '').trim().toLowerCase();
+        const isFakeInv =
+            (invIdLower && purgeTargets.invoiceIds.has(invIdLower)) ||
+            (inv.subscription_id && purgeTargets.ids.has(String(inv.subscription_id).toLowerCase())) ||
+            isTestEmail(invEmail, extraSet);
+
+        if (isFakeInv) {
+            findings.fakeInvoices.push({
+                id: inv.id,
+                userId: inv.user_id,
+                email: invEmail || '-',
+                tier: inv.tier,
+                status: inv.status,
+                amountUsd: Number(inv.amountUsd ?? inv.amount_usd ?? 0),
+            });
+            continue;
+        }
+
         const st = String(inv.status || '').toUpperCase();
         if (st === 'PENDING' || st === 'EXPIRED') {
             overdueInvoicesCount += 1;
-            overdueInvoicesUsd = round2(overdueInvoicesUsd + Number(inv.amountUsd ?? inv.amount_usd ?? 0));
+            const invAmt = Number(inv.amountUsd ?? inv.amount_usd ?? 0);
+            overdueInvoicesUsd = round2(overdueInvoicesUsd + invAmt);
+            pendingOrFailedTransactions.push({
+                source: 'invoice',
+                id: inv.id,
+                email: invEmail || '-',
+                tier: inv.tier || 'CRM',
+                status: st,
+                gateway: 'crm_invoice',
+                amountUsd: round2(invAmt),
+                ref: inv.subscription_id || null,
+                extId: null,
+                createdAt: inv.due_date ? new Date(inv.due_date).toISOString() : null,
+            });
         }
     }
 
