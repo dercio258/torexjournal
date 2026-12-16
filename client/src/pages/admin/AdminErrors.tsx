@@ -239,11 +239,11 @@ export const AdminErrors = () => {
     };
 
     if (loading) {
-        return <AdminLoadingState label="A carregar consola técnica de erros e referências..." />;
+        return <AdminLoadingState label="A carregar erros e referências TRX..." />;
     }
 
     return (
-        <div className="space-y-6 animate-in fade-in duration-300">
+        <div className="space-y-5">
             <AdminPageHeader
                 badge="Técnico"
                 title="Erros & Incidentes"

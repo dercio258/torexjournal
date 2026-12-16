@@ -218,7 +218,7 @@ export const AdminCrm = () => {
     };
 
     return (
-        <div className="space-y-6 pb-12 animate-in fade-in duration-300">
+        <div className="space-y-5 pb-10">
             <AdminPageHeader
                 badge="CRM"
                 title="CRM & Cobranças"
@@ -366,7 +366,7 @@ export const AdminCrm = () => {
 
                     <AdminSectionCard
                         title={`Pipeline CRM — ${STAGE_LABEL[stage] || 'Todos os Clientes Acionáveis'}`}
-                        subtitle="Clique em 360° para ver notas, definir follow-up ou liquidar cobranças."
+                        subtitle="Selecione 360° para notas, follow-up ou cobrança"
                         noPadding
                     >
                         {isLoading ? (

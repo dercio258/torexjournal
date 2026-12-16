@@ -244,12 +244,12 @@ export const AdminPlans = () => {
         setIsModalOpen(true);
     };
 
-    if (isLoading) return <AdminLoadingState label="Carregando catálogo de planos e campanha de trial..." />;
+    if (isLoading) return <AdminLoadingState label="A carregar planos e câmbio..." />;
 
     const activePlansCount = plans.filter((p) => p.isActive !== false).length;
 
     return (
-        <div className="space-y-6 animate-in fade-in duration-300">
+        <div className="space-y-5">
             <AdminPageHeader
                 badge="Financeiro"
                 title="Planos & Câmbio"
@@ -312,65 +312,44 @@ export const AdminPlans = () => {
             {/* CENTRAL DE COTAÇÕES & MATRIZ MULTI-MOEDA */}
             <ExchangeRatesPanel onRatesUpdated={fetchPlans} />
 
-            {/* CARD INSTITUCIONAL: ESTRUTURA DE TRIAL POR TIER */}
-            <div className="bg-surface border border-line rounded-2xl p-6 sm:p-7 relative overflow-hidden">
-                <div className="absolute top-0 right-0 w-80 h-80 bg-accent/5 rounded-full blur-3xl pointer-events-none" />
-
-                <div className="flex flex-col lg:flex-row items-start lg:items-center justify-between gap-6 relative z-10">
-                    <div className="space-y-3 max-w-2xl">
-                        <div className="flex flex-wrap items-center gap-2.5">
-                            <div className="p-2 rounded-xl bg-amber-500/10 border border-amber-500/20 text-amber-500">
-                                <Gift size={18} />
-                            </div>
-                            <span className="text-xs font-bold uppercase tracking-widest text-fg-muted">
-                                Política Escalonada de Trials
-                            </span>
-                            <AdminBadge tone={trialCampaign?.active ? 'success' : 'neutral'} dot>
-                                {trialCampaign?.active ? 'Auto-Onboarding Ativo' : 'Seleção no Modal de Planos'}
-                            </AdminBadge>
-                        </div>
-
-                        <h2 className="text-xl sm:text-2xl font-bold text-fg tracking-tight">
-                            Período de Teste Gratuito por Plano (Básico 30d · Pro 14d · Premium 7d)
+            {/* Política de Trials (Compact Apex Card) */}
+            <div className="rounded-xl border border-line/80 bg-surface p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                <div className="space-y-2 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Gift className="h-4 w-4 text-amber-500 shrink-0" />
+                        <h2 className="text-sm font-semibold text-fg">
+                            Política de Trials (1ª ativação por conta)
                         </h2>
-
-                        <p className="text-xs sm:text-sm text-fg-muted leading-relaxed">
-                            Cada nova conta elegível pode ativar <strong className="text-fg font-semibold">1 único período gratuito</strong> escolhendo no seletor do plano: <strong className="text-fg">Básico (30 dias)</strong>, <strong className="text-fg">Pro (14 dias)</strong> ou <strong className="text-fg">Premium (7 dias)</strong>. A elegibilidade é validada no backend com trava transacional para impedir reutilização.
-                        </p>
-
-                        <div className="flex flex-wrap items-center gap-3 pt-1 text-xs text-fg-muted">
-                            <div className="flex items-center gap-1.5 bg-surface-2 px-3 py-1.5 rounded-xl border border-line">
-                                <ShieldCheck size={14} className="text-accent-fg" />
-                                <span>Básico: <strong className="text-fg">30 dias</strong> · Pro: <strong className="text-fg">14 dias</strong> · Premium: <strong className="text-fg">7 dias</strong></span>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 bg-surface-2 px-3 py-1.5 rounded-xl border border-line">
-                                <Clock size={14} className="text-amber-500" />
-                                <span>Alertas de Renovação: <strong className="text-fg">Últimos 5 dias</strong></span>
-                            </div>
-
-                            <div className="flex items-center gap-1.5 bg-surface-2 px-3 py-1.5 rounded-xl border border-line">
-                                <Users size={14} className="text-sky-500" />
-                                <span>Contas com Trial Usado: <strong className="text-accent-fg font-bold">{conversionInsights?.funnel?.trialUsedUsers ?? trialCampaign?.totalTrialsGranted ?? 0}</strong></span>
-                            </div>
-                        </div>
+                        <AdminBadge tone={trialCampaign?.active ? 'success' : 'neutral'} dot>
+                            {trialCampaign?.active ? 'Auto-Onboarding Ativo' : 'Manual no Checkout'}
+                        </AdminBadge>
                     </div>
-
-                    <div className="flex flex-col sm:flex-row lg:flex-col items-stretch sm:items-center lg:items-end gap-3 w-full lg:w-auto shrink-0">
-                        <Button
-                            variant={trialCampaign?.active ? 'danger' : 'brand'}
-                            size="lg"
-                            onClick={handleToggleTrial}
-                            isLoading={isTogglingTrial}
-                            icon={trialCampaign?.active ? <Power size={16} /> : <Sparkles size={16} />}
-                        >
-                            {trialCampaign?.active ? 'Pausar Auto-Trial Global' : 'Ativar Auto-Trial Global'}
-                        </Button>
-                        <span className="text-[11px] text-fg-subtle text-center lg:text-right">
-                            O seletor de trial no modal permanece exclusivo para 1ª ativação por conta.
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-line/80 bg-surface-2/60 px-2.5 py-1">
+                            <ShieldCheck className="h-3.5 w-3.5 text-accent-fg" />
+                            <span>Básico 30d · Pro 14d · Premium 7d</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-line/80 bg-surface-2/60 px-2.5 py-1">
+                            <Clock className="h-3.5 w-3.5 text-amber-500" />
+                            <span>Alertas últimos 5 dias</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-line/80 bg-surface-2/60 px-2.5 py-1">
+                            <Users className="h-3.5 w-3.5 text-sky-500" />
+                            <span>Usados: <strong className="text-fg font-mono">{conversionInsights?.funnel?.trialUsedUsers ?? trialCampaign?.totalTrialsGranted ?? 0}</strong></span>
                         </span>
                     </div>
                 </div>
+
+                <Button
+                    variant={trialCampaign?.active ? 'danger' : 'brand'}
+                    size="sm"
+                    onClick={handleToggleTrial}
+                    isLoading={isTogglingTrial}
+                    icon={trialCampaign?.active ? <Power size={14} /> : <Sparkles size={14} />}
+                    className="shrink-0"
+                >
+                    {trialCampaign?.active ? 'Pausar Auto-Trial' : 'Ativar Auto-Trial'}
+                </Button>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">

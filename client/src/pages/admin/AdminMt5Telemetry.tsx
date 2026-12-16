@@ -1103,7 +1103,7 @@ export const AdminMt5Telemetry = () => {
             {/* Feedback & Diagnósticos Recentes */}
             <AdminSectionCard
                 title="Feedback de Telemetria & Incidentes"
-                subtitle="Mensagens técnicas sanitizadas emitidas pelo sync e ciclo de vida das contas"
+                subtitle="Alertas de sync e ciclo de vida"
                 icon={<AlertTriangle className="h-4 w-4" />}
             >
                 {feedbackLogs.length === 0 ? (

@@ -273,4 +273,123 @@ describe('audit-and-clean-finance.js standalone script helpers', () => {
             computeFinancialLedgerEntryHash(sample),
         );
     });
+
+    it('parses surgical purge & listing flags and removes only targeted fake transactions', () => {
+        const opts = auditScript.parseCliArgs([
+            '--apply',
+            '--only-fake',
+            '--delete-fake',
+            '--list-succeeded',
+            '--list-pending',
+            '--purge-ids=sub-fake-1,SUB-FAKE-2',
+            '--purge-refs=TOREX_FAKE_99',
+            '--purge-legacy-ids=77,88',
+            '--purge-invoice-ids=inv-fake-1',
+            '--rebuild-ledger',
+        ]);
+
+        expect(opts.onlyFake).toBe(true);
+        expect(opts.listSucceeded).toBe(true);
+        expect(opts.listPending).toBe(true);
+        expect(opts.purgeIds).toEqual(['sub-fake-1', 'sub-fake-2']);
+        expect(opts.purgeRefs).toEqual(['torex_fake_99']);
+        expect(opts.purgeLegacyIds).toEqual(['77', '88']);
+        expect(opts.purgeInvoiceIds).toEqual(['inv-fake-1']);
+
+        // External gateway proof helper distinguishes real provider IDs from local checkout ref only
+        expect(
+            auditScript.hasExternalGatewayProof({
+                paymentReference: 'TOREX20261216ABC',
+                externalTransactionId: null,
+                gatewayMetadata: { billingCategory: 'PAID' },
+            }),
+        ).toBe(false);
+        expect(
+            auditScript.hasExternalGatewayProof({
+                paymentReference: 'TOREX20261216ABC',
+                gatewayMetadata: { epayTransactionId: 'epay-9988' },
+            }),
+        ).toBe(true);
+        expect(
+            auditScript.hasExternalGatewayProof({
+                externalTransactionId: 'cs_live_123',
+            }),
+        ).toBe(true);
+
+        // Two subscriptions under the SAME real customer email: one fake (targeted by ref/id) and one genuine
+        const now = new Date('2026-12-16T18:00:00.000Z');
+        const snap = auditScript.computeFinanceAuditSnapshot({
+            now,
+            purgeIds: ['sub-fake-1'],
+            purgeRefs: ['TOREX_FAKE_99'],
+            purgeLegacyIds: ['77'],
+            purgeInvoiceIds: ['inv-fake-1'],
+            subscriptions: [
+                {
+                    id: 'sub-real-1',
+                    userId: 'u-admin',
+                    customerEmail: 'real.customer@gmail.com',
+                    planTier: 'BASIC',
+                    cycle: 'MONTHLY',
+                    status: 'ACTIVE',
+                    paymentMethod: 'mpesa',
+                    paymentGateway: 'epay',
+                    paymentReference: 'TOREX_REAL_01',
+                    externalTransactionId: 'epay-real-101',
+                    amountUsd: 19.99,
+                    createdAt: new Date('2026-12-15T10:00:00.000Z'),
+                    currentPeriodEnd: new Date('2027-01-15T10:00:00.000Z'),
+                },
+                {
+                    id: 'sub-fake-1',
+                    userId: 'u-admin',
+                    customerEmail: 'real.customer@gmail.com',
+                    planTier: 'PREMIUM',
+                    cycle: 'YEARLY',
+                    status: 'ACTIVE',
+                    paymentMethod: 'emola',
+                    paymentGateway: 'epay',
+                    paymentReference: 'TOREX_TEST_BYPASS',
+                    amountUsd: 489.36,
+                    createdAt: new Date('2026-12-16T10:00:00.000Z'),
+                    currentPeriodEnd: new Date('2027-12-16T10:00:00.000Z'),
+                },
+                {
+                    id: 'sub-real-no-ext',
+                    userId: 'u-2',
+                    customerEmail: 'other@gmail.com',
+                    planTier: 'PRO',
+                    cycle: 'MONTHLY',
+                    status: 'EXPIRED',
+                    paymentMethod: 'mpesa',
+                    paymentGateway: 'debitopay',
+                    paymentReference: 'TOREX_LOCAL_ONLY',
+                    amountUsd: 29.99,
+                    createdAt: new Date('2026-11-10T10:00:00.000Z'),
+                    currentPeriodEnd: new Date('2026-12-10T10:00:00.000Z'),
+                },
+            ],
+            legacyPayments: [
+                { id: 77, email: 'real.customer@gmail.com', produto: 'PRO', preco: 50, status: 'paid', vendaId: 'V77' },
+                { id: 78, email: 'real.customer@gmail.com', produto: 'PRO', preco: 20, status: 'paid', vendaId: 'V78' },
+            ],
+            invoices: [
+                { id: 'inv-fake-1', user_id: 'u-admin', customerEmail: 'real.customer@gmail.com', tier: 'PRO', status: 'PENDING', amount_usd: 39.99 },
+            ],
+        });
+
+        // Only sub-real-1 (19.99), sub-real-no-ext (29.99), and legacy 78 (20.00) remain succeeded
+        expect(snap.cfo.allTimeSucceededCount).toBe(3);
+        expect(snap.cfo.allTimeSucceededUsd).toBe(69.98);
+        expect(snap.cfo.overdueInvoicesCount).toBe(0);
+        expect(snap.findingCounts.fakeTestSubscriptions).toBe(1);
+        expect(snap.findingCounts.legacyPaymentsFakeTest).toBe(1);
+        expect(snap.findingCounts.fakeInvoices).toBe(1);
+        expect(snap.findingCounts.unverifiedSucceededNoExtProof).toBe(1);
+        expect(snap.succeededTransactions.map((t: any) => t.id)).toEqual(
+            expect.arrayContaining(['sub-real-1', 'sub-real-no-ext', '78']),
+        );
+        expect(snap.succeededTransactions.map((t: any) => t.id)).not.toContain('sub-fake-1');
+        expect(snap.succeededTransactions.map((t: any) => t.id)).not.toContain('77');
+    });
 });

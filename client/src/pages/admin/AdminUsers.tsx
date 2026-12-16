@@ -695,11 +695,11 @@ export const AdminUsers = () => {
     }, [intelData, timelineCategory]);
 
     if (isLoading) {
-        return <AdminLoadingState label="Calculando inteligência de contas, origens e jornadas..." />;
+        return <AdminLoadingState label="A carregar contas e origens..." />;
     }
 
     return (
-        <div className="space-y-6 animate-in fade-in duration-300">
+        <div className="space-y-5">
             <AdminPageHeader
                 badge="Usuários"
                 title="Usuários & Planos"
@@ -857,7 +857,7 @@ export const AdminUsers = () => {
             {/* Filter Toolbar + Table */}
             <AdminSectionCard
                 title={`Diretório de Contas (${total})`}
-                subtitle="Clique em qualquer linha para abrir o Raio-X 360° (verificação, cliques, páginas, importações e linha temporal)."
+                subtitle="Selecione uma conta para abrir o detalhe 360°"
                 noPadding
             >
                 <div className="border-b border-line p-4 flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between bg-surface-2/30">
@@ -1300,7 +1300,7 @@ export const AdminUsers = () => {
                 subtitle={intelData?.user ? `${intelData.user.email} · ID: ${intelData.user.id}` : undefined}
             >
                 {loadingIntel || !intelData ? (
-                    <AdminLoadingState label="Calculando jornada completa, cliques, páginas, importações e histórico financeiro..." />
+                    <AdminLoadingState label="A carregar jornada 360°..." />
                 ) : (
                     <div className="space-y-5">
                         {/* Top Summary Header */}

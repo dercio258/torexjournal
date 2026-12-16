@@ -1,6 +1,16 @@
 import React from 'react';
-import { AlertCircle, CheckCircle2, Info, AlertTriangle, Loader2, X } from 'lucide-react';
+import {
+    AlertCircle,
+    CheckCircle2,
+    Info,
+    AlertTriangle,
+    Loader2,
+    X,
+    ArrowUpRight,
+    ArrowDownRight,
+} from 'lucide-react';
 import { cn } from '../../../lib/cn';
+import { Skeleton } from '../../../components/ui/Skeleton';
 
 interface AdminPageHeaderProps {
     badge?: string;
@@ -21,28 +31,28 @@ export const AdminPageHeader = ({
 }: AdminPageHeaderProps) => (
     <div
         className={cn(
-            'flex flex-col gap-3 border-b border-line/80 pb-4 lg:flex-row lg:items-center lg:justify-between',
+            'flex flex-col gap-3 border-b border-line/70 pb-3.5 lg:flex-row lg:items-center lg:justify-between',
             className,
         )}
     >
-        <div className="space-y-1 min-w-0">
+        <div className="min-w-0 space-y-0.5">
             {badge && (
-                <div className="text-[10px] font-bold uppercase tracking-widest text-accent-fg">
+                <div className="text-[10px] font-semibold uppercase tracking-widest text-fg-subtle">
                     {badge}
                 </div>
             )}
-            <div className="flex items-center gap-3 min-w-0">
+            <div className="flex items-center gap-2.5 min-w-0">
                 {icon && (
-                    <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-line bg-surface text-accent-fg shadow-xs">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg border border-line/80 bg-surface text-accent-fg">
                         {icon}
                     </div>
                 )}
                 <div className="min-w-0">
-                    <h1 className="text-lg sm:text-xl font-bold tracking-tight text-fg truncate">
+                    <h1 className="text-lg sm:text-xl font-semibold tracking-tight text-fg truncate">
                         {title}
                     </h1>
                     {subtitle && (
-                        <p className="text-xs text-fg-muted mt-0.5 truncate max-w-xl">
+                        <p className="text-xs text-fg-muted mt-0.5 truncate max-w-2xl">
                             {subtitle}
                         </p>
                     )}
@@ -60,11 +70,19 @@ export const AdminPageHeader = ({
 type StatTone = 'default' | 'accent' | 'warning' | 'danger' | 'info';
 
 const statToneClasses: Record<StatTone, string> = {
-    default: 'bg-surface-2 text-fg-muted border-line',
+    default: 'bg-surface-2 text-fg-muted border-line/80',
     accent: 'bg-emerald-500/10 text-accent-fg border-emerald-500/20',
     warning: 'bg-amber-500/10 text-amber-500 border-amber-500/20',
     danger: 'bg-rose-500/10 text-danger-fg border-rose-500/20',
     info: 'bg-sky-500/10 text-sky-500 border-sky-500/20',
+};
+
+const progressFillClasses: Record<StatTone, string> = {
+    default: 'bg-fg-subtle',
+    accent: 'bg-emerald-500',
+    warning: 'bg-amber-500',
+    danger: 'bg-rose-500',
+    info: 'bg-sky-500',
 };
 
 interface AdminStatCardProps {
@@ -73,6 +91,12 @@ interface AdminStatCardProps {
     hint?: React.ReactNode;
     icon?: React.ReactNode;
     tone?: StatTone;
+    delta?: {
+        value: string;
+        positive?: boolean;
+        neutral?: boolean;
+    };
+    progress?: number;
     onClick?: () => void;
     className?: string;
 }
@@ -83,28 +107,35 @@ export const AdminStatCard = ({
     hint,
     icon,
     tone = 'default',
+    delta,
+    progress,
     onClick,
     className,
 }: AdminStatCardProps) => {
     const Wrapper: React.ElementType = onClick ? 'button' : 'div';
+    const clampedProgress =
+        progress !== undefined && Number.isFinite(progress)
+            ? Math.max(0, Math.min(100, progress))
+            : undefined;
+
     return (
         <Wrapper
             type={onClick ? 'button' : undefined}
             onClick={onClick}
             className={cn(
-                'rounded-2xl border border-line/90 bg-surface p-4 text-left transition-all',
-                onClick && 'cursor-pointer hover:border-line-strong hover:bg-surface-2/50 active:scale-[0.99]',
+                'rounded-xl border border-line/80 bg-surface p-4 text-left shadow-[0_1px_2px_rgba(0,0,0,0.03)] transition-all',
+                onClick && 'cursor-pointer hover:border-line-strong hover:bg-surface-2/40 active:scale-[0.99]',
                 className,
             )}
         >
-            <div className="flex items-center justify-between gap-2.5">
-                <span className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted truncate">
+            <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-medium text-fg-muted truncate">
                     {label}
                 </span>
                 {icon && (
                     <span
                         className={cn(
-                            'flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border',
+                            'flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border',
                             statToneClasses[tone],
                         )}
                     >
@@ -112,11 +143,44 @@ export const AdminStatCard = ({
                     </span>
                 )}
             </div>
-            <div className="mt-2 text-xl sm:text-2xl font-bold tracking-tight text-fg tabular-nums leading-tight">
-                {value}
+
+            <div className="mt-2 flex items-baseline justify-between gap-2">
+                <div className="text-2xl font-bold tracking-tight text-fg tabular-nums leading-tight truncate">
+                    {value}
+                </div>
+                {delta && (
+                    <span
+                        className={cn(
+                            'inline-flex shrink-0 items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-semibold tabular-nums',
+                            delta.neutral
+                                ? 'border-line bg-surface-2 text-fg-muted'
+                                : delta.positive
+                                  ? 'border-emerald-500/25 bg-emerald-500/10 text-accent-fg'
+                                  : 'border-rose-500/25 bg-rose-500/10 text-danger-fg',
+                        )}
+                    >
+                        {!delta.neutral &&
+                            (delta.positive ? (
+                                <ArrowUpRight className="h-3 w-3" />
+                            ) : (
+                                <ArrowDownRight className="h-3 w-3" />
+                            ))}
+                        {delta.value}
+                    </span>
+                )}
             </div>
+
+            {clampedProgress !== undefined && (
+                <div className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
+                    <div
+                        className={cn('h-full rounded-full transition-all', progressFillClasses[tone])}
+                        style={{ width: `${clampedProgress}%` }}
+                    />
+                </div>
+            )}
+
             {hint && (
-                <div className="mt-1 text-[11px] text-fg-subtle flex items-center gap-1.5 truncate">
+                <div className="mt-1.5 text-[11px] text-fg-subtle flex items-center gap-1.5 truncate">
                     {hint}
                 </div>
             )}
@@ -145,14 +209,14 @@ export const AdminSectionCard = ({
 }: AdminSectionCardProps) => (
     <section
         className={cn(
-            'rounded-2xl border border-line/90 bg-surface overflow-hidden',
+            'rounded-xl border border-line/80 bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.03)] overflow-hidden',
             className,
         )}
     >
-        <div className="flex flex-col gap-2.5 border-b border-line/70 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-3.5">
+        <div className="flex flex-col gap-2 border-b border-line/60 px-4 py-3 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:py-3.5">
             <div className="flex items-center gap-2.5 min-w-0">
                 {icon && (
-                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-accent-fg">
+                    <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-surface-2 text-accent-fg">
                         {icon}
                     </span>
                 )}
@@ -166,6 +230,42 @@ export const AdminSectionCard = ({
         <div className={noPadding ? '' : 'p-4 sm:p-5'}>{children}</div>
     </section>
 );
+
+export const AdminProgressRow = ({
+    label,
+    value,
+    sublabel,
+    percent,
+    tone = 'accent',
+}: {
+    label: React.ReactNode;
+    value: React.ReactNode;
+    sublabel?: React.ReactNode;
+    percent: number;
+    tone?: StatTone;
+}) => {
+    const safePct = Math.max(0, Math.min(100, Number.isFinite(percent) ? percent : 0));
+    return (
+        <div className="space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-xs">
+                <div className="min-w-0 flex items-center gap-1.5">
+                    <span className="font-medium text-fg truncate">{label}</span>
+                    {sublabel && <span className="text-[11px] text-fg-subtle shrink-0">{sublabel}</span>}
+                </div>
+                <div className="flex items-center gap-2 shrink-0 font-mono tabular-nums">
+                    <span className="font-semibold text-fg">{value}</span>
+                    <span className="text-[11px] text-fg-subtle w-10 text-right">{safePct.toFixed(0)}%</span>
+                </div>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-surface-2">
+                <div
+                    className={cn('h-full rounded-full transition-all', progressFillClasses[tone])}
+                    style={{ width: `${safePct}%` }}
+                />
+            </div>
+        </div>
+    );
+};
 
 export interface AdminTabOption<T extends string> {
     id: T;
@@ -188,7 +288,7 @@ export function AdminTabBar<T extends string>({
     return (
         <div
             className={cn(
-                'inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-xl border border-line bg-surface p-1',
+                'inline-flex max-w-full overflow-x-auto items-center gap-1 rounded-lg border border-line/80 bg-surface-2/70 p-1',
                 className,
             )}
         >
@@ -200,10 +300,10 @@ export function AdminTabBar<T extends string>({
                         type="button"
                         onClick={() => onChange(tab.id)}
                         className={cn(
-                            'inline-flex items-center gap-2 rounded-lg px-3.5 py-2 text-xs font-semibold transition-all cursor-pointer',
+                            'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all cursor-pointer whitespace-nowrap',
                             active
-                                ? 'bg-accent text-accent-on shadow-xs'
-                                : 'text-fg-muted hover:text-fg hover:bg-surface-2',
+                                ? 'bg-surface text-fg font-semibold shadow-xs border border-line/60'
+                                : 'text-fg-muted hover:text-fg hover:bg-surface/40 border border-transparent',
                         )}
                     >
                         {tab.icon}
@@ -212,7 +312,7 @@ export function AdminTabBar<T extends string>({
                             <span
                                 className={cn(
                                     'rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums',
-                                    active ? 'bg-black/20 text-accent-on' : 'bg-surface-2 text-fg-muted',
+                                    active ? 'bg-accent/15 text-accent-fg' : 'bg-surface text-fg-muted',
                                 )}
                             >
                                 {tab.badge}
@@ -258,7 +358,7 @@ export const AdminBadge = ({
 }) => (
     <span
         className={cn(
-            'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold',
+            'inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-semibold',
             badgeToneClasses[tone],
             className,
         )}
@@ -302,7 +402,7 @@ export const AdminBanner = ({
     <div
         role="status"
         className={cn(
-            'flex items-start justify-between gap-3 rounded-xl border px-4 py-3 text-sm',
+            'flex items-start justify-between gap-3 rounded-xl border px-4 py-2.5 text-sm',
             bannerClasses[tone],
             className,
         )}
@@ -330,10 +430,40 @@ export const AdminBanner = ({
     </div>
 );
 
-export const AdminLoadingState = ({ label = 'Carregando dados administrativos...' }: { label?: string }) => (
-    <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-line bg-surface p-12 text-center">
-        <Loader2 className="h-6 w-6 animate-spin text-accent-fg" />
-        <p className="text-sm text-fg-muted">{label}</p>
+export const AdminSkeletonGrid = ({ cards = 4 }: { cards?: number }) => (
+    <div className="space-y-5">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            {Array.from({ length: cards }).map((_, idx) => (
+                <div key={idx} className="rounded-xl border border-line/80 bg-surface p-4 space-y-3">
+                    <div className="flex items-center justify-between">
+                        <Skeleton className="h-3.5 w-24 rounded" />
+                        <Skeleton className="h-7 w-7 rounded-lg" />
+                    </div>
+                    <Skeleton className="h-7 w-28 rounded" />
+                    <Skeleton className="h-3 w-36 rounded" />
+                </div>
+            ))}
+        </div>
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            <div className="lg:col-span-8 rounded-xl border border-line/80 bg-surface p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                    <Skeleton className="h-4 w-44 rounded" />
+                    <Skeleton className="h-7 w-28 rounded-lg" />
+                </div>
+                <Skeleton className="h-60 w-full rounded-lg" />
+            </div>
+            <div className="lg:col-span-4 rounded-xl border border-line/80 bg-surface p-5 space-y-4">
+                <Skeleton className="h-4 w-32 rounded" />
+                <Skeleton className="h-60 w-full rounded-lg" />
+            </div>
+        </div>
+    </div>
+);
+
+export const AdminLoadingState = ({ label = 'A carregar...' }: { label?: string }) => (
+    <div className="flex flex-col items-center justify-center gap-3 rounded-xl border border-line/80 bg-surface p-10 text-center">
+        <Loader2 className="h-5 w-5 animate-spin text-accent-fg" />
+        <p className="text-xs font-medium text-fg-muted">{label}</p>
     </div>
 );
 
@@ -348,9 +478,9 @@ export const AdminEmptyState = ({
     description?: string;
     action?: React.ReactNode;
 }) => (
-    <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-line-strong bg-surface/60 px-6 py-12 text-center">
+    <div className="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-line-strong bg-surface/60 px-6 py-10 text-center">
         {icon && (
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-surface-2 text-fg-muted">
+            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-surface-2 text-fg-muted">
                 {icon}
             </div>
         )}

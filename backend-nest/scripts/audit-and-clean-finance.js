@@ -500,6 +500,7 @@ function classifyAuditSubscription(sub, extraPurgeEmailsSet, purgeTargets = {}) 
     }
 
     if (
+        fakeReasons.length === 0 &&
         billingCategory === 'PAID' &&
         ['ACTIVE', 'APPROVED', 'SCHEDULED', 'EXPIRED'].includes(status) &&
         !extProof
@@ -975,6 +976,9 @@ function computeFinanceAuditSnapshot({
     const revenueByMethod = Array.from(methodMap.values()).sort((a, b) => b.revenueUsd - a.revenueUsd);
     const revenueByTier = Array.from(tierMap.values()).sort((a, b) => b.mrrUsd - a.mrrUsd);
 
+    succeededTransactions.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+    pendingOrFailedTransactions.sort((a, b) => String(b.createdAt || '').localeCompare(String(a.createdAt || '')));
+
     return {
         generatedAt: now.toISOString(),
         cfo: {
@@ -1011,17 +1015,21 @@ function computeFinanceAuditSnapshot({
         revenueByGateway,
         revenueByMethod,
         revenueByTier,
+        succeededTransactions,
+        pendingOrFailedTransactions,
         findings,
         findingCounts: {
             trialNonZero: findings.trialNonZero.length,
             manualFreeTierNonZero: findings.manualFreeTierNonZero.length,
             fakeTestSubscriptions: findings.fakeTestSubscriptions.length,
             unverifiedActiveNoProof: findings.unverifiedActiveNoProof.length,
+            unverifiedSucceededNoExtProof: findings.unverifiedSucceededNoExtProof.length,
             legacyGatewayMissing: findings.legacyGatewayMissing.length,
             negativeOrCorruptAmount: findings.negativeOrCorruptAmount.length,
             legacyPaymentsTrialOrZero: findings.legacyPaymentsTrialOrZero.length,
             legacyPaymentsDuplicate: findings.legacyPaymentsDuplicate.length,
             legacyPaymentsFakeTest: findings.legacyPaymentsFakeTest.length,
+            fakeInvoices: findings.fakeInvoices.length,
         },
     };
 }
@@ -1098,7 +1106,12 @@ async function loadDatabaseDataset(client) {
             ? client.query(`SELECT id, email, "nomeCliente", produto, preco, status, "vendaId", "dataHora", "createdAt" FROM "payments" ORDER BY "dataHora" DESC`)
             : Promise.resolve({ rows: [] }),
         hasInvoices
-            ? client.query(`SELECT id, user_id, subscription_id, tier, cycle, amount_usd, status, due_date, expires_at, paid_at FROM "subscription_renewal_invoices"`)
+            ? client.query(`
+                SELECT sri.id, sri.user_id, sri.subscription_id, sri.tier, sri.cycle, sri.amount_usd, sri.status, sri.due_date, sri.expires_at, sri.paid_at
+                ${hasUsers ? `, u.email AS "customerEmail"` : `, '-' AS "customerEmail"`}
+                FROM "subscription_renewal_invoices" sri
+                ${hasUsers ? 'LEFT JOIN "users" u ON u.id = sri.user_id' : ''}
+            `)
             : Promise.resolve({ rows: [] }),
         hasExpenses
             ? client.query(`SELECT id, title, amount_usd, status, recurrence, month_key, is_active FROM "company_expenses"`)
@@ -1134,7 +1147,8 @@ function formatUsd(n) {
     return `$${Number(n || 0).toFixed(2)} USD`;
 }
 
-function printSnapshot(title, snap, ledgerSummary, verbose) {
+function printSnapshot(title, snap, ledgerSummary, optsOrVerbose = false) {
+    const opts = typeof optsOrVerbose === 'boolean' ? { verbose: optsOrVerbose } : (optsOrVerbose || {});
     const { cfo, treasury, findingCounts, findings } = snap;
     console.log(`\n==================== ${title} ====================`);
     console.log('--- Métricas CFO ---');
@@ -1171,28 +1185,76 @@ function printSnapshot(title, snap, ledgerSummary, verbose) {
     console.log('\n--- Anomalias & Dados Falsos Detetados ---');
     console.log(`  Trials com valor/gateway inconsistente : ${findingCounts.trialNonZero}`);
     console.log(`  Free Tier / Manual com valor != $0     : ${findingCounts.manualFreeTierNonZero}`);
-    console.log(`  Subscrições Falsas / Teste             : ${findingCounts.fakeTestSubscriptions}`);
+    console.log(`  Subscrições Falsas / Teste / Alvo      : ${findingCounts.fakeTestSubscriptions}`);
     console.log(`  Ativas Pagas sem prova de gateway      : ${findingCounts.unverifiedActiveNoProof}`);
+    console.log(`  Sucedidas sem ID externo do gateway    : ${findingCounts.unverifiedSucceededNoExtProof}`);
     console.log(`  Subscrições legadas sem payment_gateway: ${findingCounts.legacyGatewayMissing}`);
     console.log(`  Valores negativos/corrompidos          : ${findingCounts.negativeOrCorruptAmount}`);
     console.log(`  Legado payments Trial / $0             : ${findingCounts.legacyPaymentsTrialOrZero}`);
     console.log(`  Legado payments Duplicados             : ${findingCounts.legacyPaymentsDuplicate}`);
     console.log(`  Legado payments Falsos / Teste         : ${findingCounts.legacyPaymentsFakeTest}`);
-
-    if (ledgerSummary) {
-        console.log('\n--- Ledger Imutável (financial_ledger_entries) ---');
-        console.log(`  Registos: ${ledgerSummary.total} | Receita Reconhecida: ${formatUsd(ledgerSummary.paid_usd)} | Free Tier: ${ledgerSummary.free_tier_events} | Trial: ${ledgerSummary.trial_events}`);
+    if (findingCounts.fakeInvoices > 0) {
+        console.log(`  Faturas CRM Falsas / Alvo              : ${findingCounts.fakeInvoices}`);
     }
 
-    if (verbose) {
+    console.log('\n--- Ledger Imutável (financial_ledger_entries) ---');
+    if (ledgerSummary) {
+        console.log(`  Registos: ${ledgerSummary.total} | Receita Reconhecida: ${formatUsd(ledgerSummary.paid_usd)} | Free Tier: ${ledgerSummary.free_tier_events} | Trial: ${ledgerSummary.trial_events}`);
+    } else {
+        console.log('  [!] Tabela "financial_ledger_entries" ainda não existe na BD (será criada automaticamente ao correr com --apply --rebuild-ledger).');
+    }
+
+    if (opts.listSucceeded || opts.listAll || opts.verbose) {
+        const list = snap.succeededTransactions || [];
+        console.log(`\n--- Transações Contadas como Sucedidas (${list.length}) ---`);
+        if (list.length > 0) {
+            console.table(
+                list.map((t) => ({
+                    source: t.source,
+                    id: t.id,
+                    email: t.email,
+                    tier: t.tier,
+                    gateway: t.gateway,
+                    usd: t.amountUsd,
+                    ref: t.ref || '-',
+                    extId: t.extId || '-',
+                    extProof: t.hasExtProof ? 'SIM' : 'NÃO',
+                    date: t.createdAt ? t.createdAt.slice(0, 16).replace('T', ' ') : '-',
+                })),
+            );
+        }
+    }
+
+    if (opts.listPending || opts.listAll) {
+        const pend = snap.pendingOrFailedTransactions || [];
+        console.log(`\n--- Transações Pendentes / Falhadas / Faturas Abertas (${pend.length}) ---`);
+        if (pend.length > 0) {
+            console.table(
+                pend.slice(0, 60).map((t) => ({
+                    source: t.source,
+                    id: t.id,
+                    email: t.email,
+                    tier: t.tier,
+                    status: t.status,
+                    gateway: t.gateway,
+                    usd: t.amountUsd,
+                    ref: t.ref || '-',
+                    date: t.createdAt ? t.createdAt.slice(0, 16).replace('T', ' ') : '-',
+                })),
+            );
+        }
+    }
+
+    if (opts.verbose) {
         const showList = (label, arr) => {
             if (!arr || arr.length === 0) return;
             console.log(`\n  [Detalhes: ${label} (${arr.length})]`);
             console.table(arr.slice(0, 25));
         };
+        showList('Sucedidas sem ID externo do gateway', findings.unverifiedSucceededNoExtProof);
         showList('Trials inconsistentes', findings.trialNonZero);
         showList('Manuais / Free Tier > $0', findings.manualFreeTierNonZero);
-        showList('Subscrições Falsas/Teste', findings.fakeTestSubscriptions);
+        showList('Subscrições Falsas/Teste/Alvo', findings.fakeTestSubscriptions);
         showList('Ativas sem prova gateway', findings.unverifiedActiveNoProof);
         showList('Legadas sem gateway', findings.legacyGatewayMissing);
         showList('Payments legado falsos/duplicados', [
@@ -1200,7 +1262,70 @@ function printSnapshot(title, snap, ledgerSummary, verbose) {
             ...findings.legacyPaymentsDuplicate,
             ...findings.legacyPaymentsTrialOrZero,
         ]);
+        showList('Faturas CRM Falsas', findings.fakeInvoices);
     }
+}
+
+async function ensureFinancialLedgerTable(client) {
+    await client.query(`CREATE EXTENSION IF NOT EXISTS "uuid-ossp"`);
+    await client.query(`
+        CREATE TABLE IF NOT EXISTS "financial_ledger_entries" (
+            "id" uuid NOT NULL DEFAULT uuid_generate_v4(),
+            "sequence_no" BIGSERIAL NOT NULL,
+            "entry_key" character varying(160),
+            "event_type" character varying(32) NOT NULL,
+            "billing_category" character varying(24) NOT NULL,
+            "counts_as_revenue" boolean NOT NULL DEFAULT false,
+            "source_type" character varying(24) NOT NULL DEFAULT 'SUBSCRIPTION',
+            "subscription_id" uuid,
+            "invoice_id" uuid,
+            "user_id" uuid,
+            "customer_name" character varying(160) NOT NULL DEFAULT 'Cliente',
+            "customer_email" character varying(180) NOT NULL DEFAULT '-',
+            "tier" character varying(40) NOT NULL DEFAULT 'BASIC',
+            "cycle" character varying(24) NOT NULL DEFAULT 'MONTHLY',
+            "payment_method" character varying(40) NOT NULL,
+            "payment_gateway" character varying(32) NOT NULL,
+            "payment_reference" character varying(120),
+            "external_transaction_id" character varying(160),
+            "nominal_amount_usd" numeric(10,2) NOT NULL DEFAULT 0,
+            "recognized_revenue_usd" numeric(10,2) NOT NULL DEFAULT 0,
+            "local_amount" numeric(14,4),
+            "local_currency" character varying(16),
+            "fx_rate_used" numeric(12,4),
+            "actor_type" character varying(32) NOT NULL DEFAULT 'SYSTEM',
+            "actor_email" character varying(160),
+            "notes" text,
+            "snapshot_metadata" jsonb,
+            "prev_hash" character varying(64) NOT NULL,
+            "entry_hash" character varying(64) NOT NULL,
+            "occurred_at" TIMESTAMPTZ NOT NULL,
+            "created_at" TIMESTAMPTZ NOT NULL DEFAULT now(),
+            CONSTRAINT "PK_financial_ledger_entries" PRIMARY KEY ("id")
+        )
+    `);
+    await client.query(`CREATE UNIQUE INDEX IF NOT EXISTS "IDX_fin_ledger_entry_key" ON "financial_ledger_entries" ("entry_key") WHERE "entry_key" IS NOT NULL`);
+    await client.query(`CREATE INDEX IF NOT EXISTS "IDX_fin_ledger_subscription_id" ON "financial_ledger_entries" ("subscription_id")`);
+    await client.query(`CREATE INDEX IF NOT EXISTS "IDX_fin_ledger_user_id" ON "financial_ledger_entries" ("user_id")`);
+    await client.query(`CREATE INDEX IF NOT EXISTS "IDX_fin_ledger_payment_ref" ON "financial_ledger_entries" ("payment_reference")`);
+    await client.query(`CREATE INDEX IF NOT EXISTS "IDX_fin_ledger_gateway" ON "financial_ledger_entries" ("payment_gateway")`);
+    await client.query(`CREATE INDEX IF NOT EXISTS "IDX_fin_ledger_billing_cat" ON "financial_ledger_entries" ("billing_category")`);
+    await client.query(`CREATE INDEX IF NOT EXISTS "IDX_fin_ledger_occurred_at" ON "financial_ledger_entries" ("occurred_at")`);
+    await client.query(`
+        CREATE OR REPLACE FUNCTION prevent_financial_ledger_mutation()
+        RETURNS TRIGGER AS $$
+        BEGIN
+            RAISE EXCEPTION 'financial_ledger_entries is append-only and immutable';
+        END;
+        $$ LANGUAGE plpgsql;
+    `);
+    await client.query(`DROP TRIGGER IF EXISTS "trg_financial_ledger_immutable" ON "financial_ledger_entries"`);
+    await client.query(`
+        CREATE TRIGGER "trg_financial_ledger_immutable"
+        BEFORE UPDATE OR DELETE ON "financial_ledger_entries"
+        FOR EACH ROW
+        EXECUTE FUNCTION prevent_financial_ledger_mutation();
+    `);
 }
 
 async function applyTransactionalCleanup(client, dataset, snap, opts) {
@@ -1212,105 +1337,110 @@ async function applyTransactionalCleanup(client, dataset, snap, opts) {
         deletedFakeSubscriptions: 0,
         downgradedUnverified: 0,
         deletedLegacyPayments: 0,
+        deletedFakeInvoices: 0,
         updatedOpeningCashUsd: null,
+        ledgerCreated: false,
         ledgerBackfilled: 0,
         ledgerRebuilt: false,
     };
 
-    const { tables, subscriptions } = dataset;
+    const { tables } = dataset;
     const { findings } = snap;
+    let hasLedgerNow = Boolean(tables.hasLedger);
 
     await client.query('BEGIN');
     try {
-        // 1. Stamp NULL payment_gateway safely (never overwriting existing gateways)
-        const stampRes = await client.query(`
-            UPDATE "subscriptions"
-            SET "payment_gateway" = CASE
-                WHEN LOWER(COALESCE("paymentMethod", '')) IN ('trial', 'free_trial', 'admin_manual', 'manual', 'manual_approval', 'free_tier', 'free', 'complimentary', 'cortesia', 'comp', 'referral_credits', 'bonus')
-                  OR LOWER(COALESCE("paymentMethod", '')) LIKE '%trial%'
-                  OR LOWER(COALESCE("paymentReference", '')) LIKE 'trial%'
-                  OR LOWER(COALESCE("paymentReference", '')) LIKE 'admin_%'
-                  OR LOWER(COALESCE("paymentReference", '')) LIKE 'crm_paid_%'
-                  OR LOWER(COALESCE("paymentReference", '')) LIKE 'free_%'
-                  OR LOWER(COALESCE("paymentReference", '')) LIKE 'comp_%'
-                  OR LOWER(COALESCE("paymentReference", '')) LIKE 'manual_%'
-                  OR LOWER(COALESCE("paymentReference", '')) LIKE 'bonus_%'
-                  OR LOWER(COALESCE("paymentReference", '')) LIKE 'ref_%'
-                    THEN 'internal'
-                WHEN COALESCE("debitoTransactionId", '') LIKE 'cs\\_%' ESCAPE '\\'
-                  OR COALESCE("debitoTransactionId", '') LIKE 'pi\\_%' ESCAPE '\\'
-                  OR COALESCE("debitoTransactionId", '') LIKE 'seti\\_%' ESCAPE '\\'
-                  OR COALESCE("debitoTransactionId", '') LIKE 'in\\_%' ESCAPE '\\'
-                  OR COALESCE("debitoTransactionId", '') LIKE 'ch\\_%' ESCAPE '\\'
-                    THEN 'stripe'
-                WHEN ("gateway_metadata"->>'epayTransactionId') IS NOT NULL
-                  OR ("gateway_metadata"->>'epayChannel') IS NOT NULL
-                    THEN 'epay'
-                WHEN LOWER(COALESCE("paymentMethod", '')) = 'crypto'
-                    THEN 'nowpayments'
-                WHEN LOWER(COALESCE("paymentMethod", '')) IN ('mb_way', 'satispay', 'bancontact', 'eps', 'amazon_pay')
-                    THEN 'stripe'
-                WHEN LOWER(COALESCE("paymentMethod", '')) = 'pix'
-                    THEN 'hubbly'
-                WHEN LOWER(COALESCE("paymentMethod", '')) IN ('mpesa', 'emola', 'payfast', 'card')
-                    THEN 'debitopay'
-                ELSE 'legacy'
-            END
-            WHERE "payment_gateway" IS NULL
-        `);
-        summary.stampedLegacyGateways = stampRes.rowCount || 0;
+        if (!opts.onlyFake) {
+            // 1. Stamp NULL payment_gateway safely (never overwriting existing gateways)
+            const stampRes = await client.query(`
+                UPDATE "subscriptions"
+                SET "payment_gateway" = CASE
+                    WHEN LOWER(COALESCE("paymentMethod", '')) IN ('trial', 'free_trial', 'admin_manual', 'manual', 'manual_approval', 'free_tier', 'free', 'complimentary', 'cortesia', 'comp', 'referral_credits', 'bonus')
+                      OR LOWER(COALESCE("paymentMethod", '')) LIKE '%trial%'
+                      OR LOWER(COALESCE("paymentReference", '')) LIKE 'trial%'
+                      OR LOWER(COALESCE("paymentReference", '')) LIKE 'admin_%'
+                      OR LOWER(COALESCE("paymentReference", '')) LIKE 'crm_paid_%'
+                      OR LOWER(COALESCE("paymentReference", '')) LIKE 'free_%'
+                      OR LOWER(COALESCE("paymentReference", '')) LIKE 'comp_%'
+                      OR LOWER(COALESCE("paymentReference", '')) LIKE 'manual_%'
+                      OR LOWER(COALESCE("paymentReference", '')) LIKE 'bonus_%'
+                      OR LOWER(COALESCE("paymentReference", '')) LIKE 'ref_%'
+                        THEN 'internal'
+                    WHEN COALESCE("debitoTransactionId", '') LIKE 'cs\\_%' ESCAPE '\\'
+                      OR COALESCE("debitoTransactionId", '') LIKE 'pi\\_%' ESCAPE '\\'
+                      OR COALESCE("debitoTransactionId", '') LIKE 'seti\\_%' ESCAPE '\\'
+                      OR COALESCE("debitoTransactionId", '') LIKE 'in\\_%' ESCAPE '\\'
+                      OR COALESCE("debitoTransactionId", '') LIKE 'ch\\_%' ESCAPE '\\'
+                        THEN 'stripe'
+                    WHEN ("gateway_metadata"->>'epayTransactionId') IS NOT NULL
+                      OR ("gateway_metadata"->>'epayChannel') IS NOT NULL
+                        THEN 'epay'
+                    WHEN LOWER(COALESCE("paymentMethod", '')) = 'crypto'
+                        THEN 'nowpayments'
+                    WHEN LOWER(COALESCE("paymentMethod", '')) IN ('mb_way', 'satispay', 'bancontact', 'eps', 'amazon_pay')
+                        THEN 'stripe'
+                    WHEN LOWER(COALESCE("paymentMethod", '')) = 'pix'
+                        THEN 'hubbly'
+                    WHEN LOWER(COALESCE("paymentMethod", '')) IN ('mpesa', 'emola', 'payfast', 'card')
+                        THEN 'debitopay'
+                    ELSE 'legacy'
+                END
+                WHERE "payment_gateway" IS NULL
+            `);
+            summary.stampedLegacyGateways = stampRes.rowCount || 0;
 
-        // 2. Zero all Trial subscriptions
-        const trialRes = await client.query(`
-            UPDATE "subscriptions"
-            SET "amount_usd" = 0,
-                "charged_amount" = 0,
-                "charged_currency" = 'USD',
-                "payment_gateway" = COALESCE("payment_gateway", 'internal')
-            WHERE (
-                LOWER(COALESCE("paymentMethod", '')) IN ('trial', 'free_trial')
-                OR LOWER(COALESCE("paymentMethod", '')) LIKE '%trial%'
-                OR LOWER(COALESCE("paymentReference", '')) LIKE 'trial%'
-            )
-            AND (
-                COALESCE("amount_usd", -1) <> 0
-                OR COALESCE("charged_amount", -1) <> 0
-                OR "payment_gateway" IS NULL
-            )
-        `);
-        summary.normalizedTrials = trialRes.rowCount || 0;
+            // 2. Zero all Trial subscriptions
+            const trialRes = await client.query(`
+                UPDATE "subscriptions"
+                SET "amount_usd" = 0,
+                    "charged_amount" = 0,
+                    "charged_currency" = 'USD',
+                    "payment_gateway" = COALESCE("payment_gateway", 'internal')
+                WHERE (
+                    LOWER(COALESCE("paymentMethod", '')) IN ('trial', 'free_trial')
+                    OR LOWER(COALESCE("paymentMethod", '')) LIKE '%trial%'
+                    OR LOWER(COALESCE("paymentReference", '')) LIKE 'trial%'
+                )
+                AND (
+                    COALESCE("amount_usd", -1) <> 0
+                    OR COALESCE("charged_amount", -1) <> 0
+                    OR "payment_gateway" IS NULL
+                )
+            `);
+            summary.normalizedTrials = trialRes.rowCount || 0;
 
-        // 3. Zero all Free Tier / Manual Grants & Manual Approvals (never mutating existing payment_gateway)
-        const freeRes = await client.query(`
-            UPDATE "subscriptions"
-            SET "amount_usd" = 0,
-                "charged_amount" = 0,
-                "charged_currency" = 'USD',
-                "payment_gateway" = COALESCE("payment_gateway", 'internal'),
-                "gateway_metadata" = COALESCE("gateway_metadata", '{}'::jsonb) || '{"billingCategory":"FREE_TIER","manualGrant":true}'::jsonb
-            WHERE (
-                LOWER(COALESCE("paymentMethod", '')) IN ('admin_manual', 'manual', 'manual_approval', 'free_tier', 'free', 'complimentary', 'cortesia', 'comp', 'referral_credits', 'bonus')
-                OR LOWER(COALESCE("paymentReference", '')) LIKE 'admin_%'
-                OR LOWER(COALESCE("paymentReference", '')) LIKE 'crm_paid_%'
-                OR LOWER(COALESCE("paymentReference", '')) LIKE 'free_%'
-                OR LOWER(COALESCE("paymentReference", '')) LIKE 'comp_%'
-                OR LOWER(COALESCE("paymentReference", '')) LIKE 'manual_%'
-                OR LOWER(COALESCE("paymentReference", '')) LIKE 'bonus_%'
-                OR LOWER(COALESCE("paymentReference", '')) LIKE 'ref_%'
-                OR ("gateway_metadata"->>'manualApproval') = 'true'
-                OR ("gateway_metadata"->>'manualGrant') = 'true'
-                OR ("gateway_metadata"->>'reconciledManually') = 'true'
-                OR UPPER(COALESCE("gateway_metadata"->>'billingCategory', '')) = 'FREE_TIER'
-            )
-            AND (
-                COALESCE("amount_usd", -1) <> 0
-                OR COALESCE("charged_amount", -1) <> 0
-                OR UPPER(COALESCE("gateway_metadata"->>'billingCategory', '')) <> 'FREE_TIER'
-            )
-        `);
-        summary.normalizedFreeTiers = freeRes.rowCount || 0;
+            // 3. Zero all Free Tier / Manual Grants & Manual Approvals (never mutating existing payment_gateway)
+            const freeRes = await client.query(`
+                UPDATE "subscriptions"
+                SET "amount_usd" = 0,
+                    "charged_amount" = 0,
+                    "charged_currency" = 'USD',
+                    "payment_gateway" = COALESCE("payment_gateway", 'internal'),
+                    "gateway_metadata" = COALESCE("gateway_metadata", '{}'::jsonb) || '{"billingCategory":"FREE_TIER","manualGrant":true}'::jsonb
+                WHERE (
+                    LOWER(COALESCE("paymentMethod", '')) IN ('admin_manual', 'manual', 'manual_approval', 'free_tier', 'free', 'complimentary', 'cortesia', 'comp', 'referral_credits', 'bonus')
+                    OR LOWER(COALESCE("paymentReference", '')) LIKE 'admin_%'
+                    OR LOWER(COALESCE("paymentReference", '')) LIKE 'crm_paid_%'
+                    OR LOWER(COALESCE("paymentReference", '')) LIKE 'free_%'
+                    OR LOWER(COALESCE("paymentReference", '')) LIKE 'comp_%'
+                    OR LOWER(COALESCE("paymentReference", '')) LIKE 'manual_%'
+                    OR LOWER(COALESCE("paymentReference", '')) LIKE 'bonus_%'
+                    OR LOWER(COALESCE("paymentReference", '')) LIKE 'ref_%'
+                    OR ("gateway_metadata"->>'manualApproval') = 'true'
+                    OR ("gateway_metadata"->>'manualGrant') = 'true'
+                    OR ("gateway_metadata"->>'reconciledManually') = 'true'
+                    OR UPPER(COALESCE("gateway_metadata"->>'billingCategory', '')) = 'FREE_TIER'
+                )
+                AND (
+                    COALESCE("amount_usd", -1) <> 0
+                    OR COALESCE("charged_amount", -1) <> 0
+                    OR UPPER(COALESCE("gateway_metadata"->>'billingCategory', '')) <> 'FREE_TIER'
+                )
+            `);
+            summary.normalizedFreeTiers = freeRes.rowCount || 0;
+        }
 
-        // 4. Clean fake / test / negative-amount subscriptions
+        // 4. Clean fake / test / negative-amount / explicitly targeted subscriptions
         const fakeIds = Array.from(
             new Set([
                 ...findings.fakeTestSubscriptions.map((r) => r.id),
@@ -1363,8 +1493,8 @@ async function applyTransactionalCleanup(client, dataset, snap, opts) {
             }
         }
 
-        // 5. Optional: downgrade active paid subscriptions without any gateway proof
-        if (opts.downgradeUnverified && findings.unverifiedActiveNoProof.length > 0) {
+        // 5. Optional: downgrade active paid subscriptions without any gateway proof (skipped under --only-fake)
+        if (!opts.onlyFake && opts.downgradeUnverified && findings.unverifiedActiveNoProof.length > 0) {
             const unverifiedIds = findings.unverifiedActiveNoProof.map((r) => r.id).filter(Boolean);
             const dgRes = await client.query(
                 `UPDATE "subscriptions"
@@ -1380,14 +1510,18 @@ async function applyTransactionalCleanup(client, dataset, snap, opts) {
             summary.downgradedUnverified = dgRes.rowCount || 0;
         }
 
-        // 6. Remove fake / trial / $0 / duplicate rows from legacy `payments`
+        // 6. Remove fake rows from legacy `payments` (only targeted fake/test rows when --only-fake is set)
         if (tables.hasPayments) {
             const legacyDeleteIds = Array.from(
-                new Set([
-                    ...findings.legacyPaymentsTrialOrZero.map((r) => r.id),
-                    ...findings.legacyPaymentsDuplicate.map((r) => r.id),
-                    ...findings.legacyPaymentsFakeTest.map((r) => r.id),
-                ]),
+                new Set(
+                    opts.onlyFake
+                        ? findings.legacyPaymentsFakeTest.map((r) => r.id)
+                        : [
+                              ...findings.legacyPaymentsTrialOrZero.map((r) => r.id),
+                              ...findings.legacyPaymentsDuplicate.map((r) => r.id),
+                              ...findings.legacyPaymentsFakeTest.map((r) => r.id),
+                          ],
+                ),
             ).filter((id) => Number.isInteger(Number(id)));
 
             if (legacyDeleteIds.length > 0) {
@@ -1396,6 +1530,18 @@ async function applyTransactionalCleanup(client, dataset, snap, opts) {
                     [legacyDeleteIds],
                 );
                 summary.deletedLegacyPayments = delPay.rowCount || 0;
+            }
+        }
+
+        // 6b. Remove explicitly targeted / fake CRM renewal invoices
+        if (tables.hasInvoices && findings.fakeInvoices.length > 0) {
+            const fakeInvoiceIds = findings.fakeInvoices.map((r) => r.id).filter(Boolean);
+            if (fakeInvoiceIds.length > 0) {
+                const delInv = await client.query(
+                    `DELETE FROM "subscription_renewal_invoices" WHERE id = ANY($1::uuid[])`,
+                    [fakeInvoiceIds],
+                );
+                summary.deletedFakeInvoices = delInv.rowCount || 0;
             }
         }
 
@@ -1411,14 +1557,31 @@ async function applyTransactionalCleanup(client, dataset, snap, opts) {
             summary.updatedOpeningCashUsd = targetOpening;
         }
 
-        // 8. Append missing or rebuild immutable ledger entries
-        if (tables.hasLedger) {
+        // 8. Provision (if missing) & rebuild/append immutable ledger entries
+        if (opts.rebuildLedger && !hasLedgerNow) {
+            await ensureFinancialLedgerTable(client);
+            hasLedgerNow = true;
+            summary.ledgerCreated = true;
+        }
+
+        if (hasLedgerNow) {
             if (opts.rebuildLedger) {
                 await client.query(
                     `ALTER TABLE "financial_ledger_entries" DISABLE TRIGGER "trg_financial_ledger_immutable"`,
                 );
                 await client.query(`DELETE FROM "financial_ledger_entries"`);
                 summary.ledgerRebuilt = true;
+            } else if (opts.deleteFake && fakeIds.length > 0) {
+                await client.query(
+                    `ALTER TABLE "financial_ledger_entries" DISABLE TRIGGER "trg_financial_ledger_immutable"`,
+                );
+                await client.query(
+                    `DELETE FROM "financial_ledger_entries" WHERE "subscription_id" = ANY($1::uuid[])`,
+                    [fakeIds],
+                );
+                await client.query(
+                    `ALTER TABLE "financial_ledger_entries" ENABLE TRIGGER "trg_financial_ledger_immutable"`,
+                );
             }
 
             // Re-read sanitized subscriptions inside TX
@@ -1625,12 +1788,24 @@ async function runAuditAndClean(argv = process.argv.slice(2)) {
         console.log(`🔌 Ligado ao PostgreSQL (${host}:${port}/${database}) — Modo: ${opts.apply ? 'APPLY (Limpeza)' : 'DRY-RUN (Leitura)'}`);
 
         const datasetBefore = await loadDatabaseDataset(client);
+        const targetFilters = {
+            extraPurgeEmails: opts.purgeEmails,
+            purgeIds: opts.purgeIds,
+            purgeRefs: opts.purgeRefs,
+            purgeLegacyIds: opts.purgeLegacyIds,
+            purgeInvoiceIds: opts.purgeInvoiceIds,
+        };
         const beforeSnap = computeFinanceAuditSnapshot({
             ...datasetBefore,
-            extraPurgeEmails: opts.purgeEmails,
+            ...targetFilters,
         });
 
-        printSnapshot(opts.apply ? 'DIAGNÓSTICO ANTES DA LIMPEZA' : 'AUDITORIA FINANCEIRA (DRY-RUN)', beforeSnap, datasetBefore.ledgerSummary, opts.verbose);
+        printSnapshot(
+            opts.apply ? 'DIAGNÓSTICO ANTES DA LIMPEZA' : 'AUDITORIA FINANCEIRA (DRY-RUN)',
+            beforeSnap,
+            datasetBefore.ledgerSummary,
+            opts,
+        );
 
         let applySummary = null;
         let afterSnap = null;
@@ -1643,9 +1818,12 @@ async function runAuditAndClean(argv = process.argv.slice(2)) {
             const datasetAfter = await loadDatabaseDataset(client);
             afterSnap = computeFinanceAuditSnapshot({
                 ...datasetAfter,
-                extraPurgeEmails: opts.purgeEmails,
+                ...targetFilters,
             });
-            printSnapshot('RESULTADO APÓS LIMPEZA', afterSnap, datasetAfter.ledgerSummary, false);
+            printSnapshot('RESULTADO APÓS LIMPEZA', afterSnap, datasetAfter.ledgerSummary, {
+                ...opts,
+                verbose: false,
+            });
 
             console.log('\n--- Resumo das Alterações Aplicadas ---');
             console.table([{
@@ -1704,6 +1882,7 @@ module.exports = {
     isManualOrFreeTierRow,
     getBillingCategory,
     isNonPaidRevenueRow,
+    hasExternalGatewayProof,
     resolveLegacyGateway,
     resolvePaidAmountUsd,
     detectFakeOrTestReasons,

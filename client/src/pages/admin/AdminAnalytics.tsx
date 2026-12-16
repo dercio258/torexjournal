@@ -601,15 +601,19 @@ export const AdminAnalytics = () => {
                     borderWidth: 1,
                     titleColor: chartTheme.tooltipTitle,
                     bodyColor: chartTheme.tooltipBody,
+                    cornerRadius: 10,
+                    padding: 10,
                 },
             },
             scales: {
                 x: {
+                    border: { display: false },
                     ticks: { color: chartTheme.tick, font: { size: 11 } },
-                    grid: { color: chartTheme.grid },
+                    grid: { display: false },
                 },
                 y: {
                     beginAtZero: true,
+                    border: { display: false },
                     ticks: { color: chartTheme.tick, font: { size: 11 } },
                     grid: { color: chartTheme.grid },
                 },
@@ -792,7 +796,7 @@ export const AdminAnalytics = () => {
     const s = overview?.summary;
 
     return (
-        <div className="space-y-6 animate-in fade-in duration-300">
+        <div className="space-y-5">
             <AdminPageHeader
                 badge="Marketing"
                 title="Marketing & Analytics"

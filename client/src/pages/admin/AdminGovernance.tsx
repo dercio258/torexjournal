@@ -1,30 +1,26 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
 import {
-    ArrowRight,
-    Building2,
-    CheckCircle2,
-    CreditCard,
+    Eye,
     Lock,
     RefreshCw,
     Search,
     Shield,
     ShieldAlert,
-    Sparkles,
-    UserPlus,
+    ShieldCheck,
     Trash2,
-    Eye,
+    UserPlus,
+    Users,
 } from 'lucide-react';
 import api from '../../api';
 import { Button } from '../../components/ui/Button';
-import { formatDateTime, formatUsd } from '../../lib/adminFinanceFormat';
+import { formatDateTime } from '../../lib/adminFinanceFormat';
 import { AdminRoleType, getAdminSession } from '../../lib/adminAuth';
 import {
     AdminBadge,
     AdminBanner,
-    AdminLoadingState,
     AdminPageHeader,
     AdminSectionCard,
+    AdminSkeletonGrid,
     AdminStatCard,
 } from './components/AdminPrimitives';
 
@@ -54,15 +50,12 @@ interface AdminAccountItem {
 export const AdminGovernance = () => {
     const adminSession = getAdminSession();
     const isSuperAdmin = Boolean(adminSession?.isSuperAdmin);
-    const isAuditor = Boolean(adminSession?.isAuditor);
     const [auditItems, setAuditItems] = useState<AuditLogEntry[]>([]);
     const [adminAccounts, setAdminAccounts] = useState<AdminAccountItem[]>([]);
     const [chainValid, setChainValid] = useState(true);
     const [chainChecked, setChainChecked] = useState(0);
-    const [financeKpis, setFinanceKpis] = useState<any>(null);
     const [search, setSearch] = useState('');
     const [loading, setLoading] = useState(true);
-    const [sanitizing, setSanitizing] = useState(false);
     const [savingAccount, setSavingAccount] = useState(false);
     const [newName, setNewName] = useState('');
     const [newEmail, setNewEmail] = useState('');
@@ -76,27 +69,25 @@ export const AdminGovernance = () => {
     const fetchData = useCallback(async () => {
         setLoading(true);
         try {
-            const [logsRes, finRes, accRes] = await Promise.all([
+            const [logsRes, accRes] = await Promise.all([
                 api.get('/admin/audit-logs', {
                     params: {
                         search: search.trim() || undefined,
                         limit: 60,
                     },
                 }),
-                api.get('/admin/finance/overview', { params: { range: 'this_month' } }),
                 api.get('/admin/accounts').catch(() => ({ data: { accounts: [] } })),
             ]);
             setAuditItems(logsRes.data?.items || []);
             setChainValid(Boolean(logsRes.data?.chainIntegrity?.valid ?? true));
             setChainChecked(Number(logsRes.data?.chainIntegrity?.checked ?? 0));
-            setFinanceKpis(finRes.data?.kpis || null);
             setAdminAccounts(accRes.data?.accounts || []);
         } catch (err: any) {
             setBanner({
                 tone: 'danger',
                 message:
                     err?.response?.data?.message ||
-                    'Erro ao carregar dados de gestão e auditoria administrativa.',
+                    'Erro ao carregar dados de auditoria e acessos.',
             });
         } finally {
             setLoading(false);
@@ -106,27 +97,6 @@ export const AdminGovernance = () => {
     useEffect(() => {
         void fetchData();
     }, [fetchData]);
-
-    const handleSanitizeTrials = async () => {
-        setSanitizing(true);
-        try {
-            const { data } = await api.post('/admin/finance/sanitize-trials');
-            setBanner({
-                tone: 'success',
-                message: `Saneamento financeiro concluído: ${data.normalizedTrialCount ?? 0} registo(s) de trial normalizados para $0.00. MRR pago limpo: ${formatUsd(data.cleanMrrUsd || 0)}.`,
-            });
-            await fetchData();
-        } catch (err: any) {
-            setBanner({
-                tone: 'danger',
-                message:
-                    err?.response?.data?.message ||
-                    'Erro ao executar saneamento financeiro de trials.',
-            });
-        } finally {
-            setSanitizing(false);
-        }
-    };
 
     const handleCreateAccount = async (e: React.FormEvent) => {
         e.preventDefault();
@@ -141,7 +111,7 @@ export const AdminGovernance = () => {
             });
             setBanner({
                 tone: 'success',
-                message: `Conta ${newRole === 'AUDITOR' ? 'Auditor (Somente Leitura)' : 'Super Admin'} criada com sucesso para ${newEmail}.`,
+                message: `Conta ${newRole === 'AUDITOR' ? 'Auditor' : 'Super Admin'} criada para ${newEmail}.`,
             });
             setNewName('');
             setNewEmail('');
@@ -152,8 +122,7 @@ export const AdminGovernance = () => {
             setBanner({
                 tone: 'danger',
                 message:
-                    err?.response?.data?.message ||
-                    'Erro ao criar conta administrativa.',
+                    err?.response?.data?.message || 'Erro ao criar conta administrativa.',
             });
         } finally {
             setSavingAccount(false);
@@ -192,22 +161,26 @@ export const AdminGovernance = () => {
         } catch (err: any) {
             setBanner({
                 tone: 'danger',
-                message: err?.response?.data?.message || 'Erro ao remover conta administrativa.',
+                message: err?.response?.data?.message || 'Erro ao remover conta.',
             });
         }
     };
 
-    if (loading && !financeKpis) {
-        return <AdminLoadingState label="A verificar integridade administrativa e auditoria..." />;
+    if (loading && adminAccounts.length === 0 && auditItems.length === 0) {
+        return <AdminSkeletonGrid cards={4} />;
     }
 
+    const totalAccounts = adminAccounts.length;
+    const superAdminsCount = adminAccounts.filter((a) => a.adminType === 'SUPER_ADMIN').length;
+    const auditorsCount = adminAccounts.filter((a) => a.adminType === 'AUDITOR').length;
+
     return (
-        <div className="space-y-6">
+        <div className="space-y-5">
             <AdminPageHeader
-                badge="Gestão Admin"
-                title="Auditoria & Gestão"
-                subtitle="Contas admin, logs SHA-256 e higiene."
-                icon={<Shield className="h-5 w-5" />}
+                badge="Sistema"
+                title="Auditoria & Contas Admin"
+                subtitle="Controlo de acessos (Super Admin / Auditor) e trilha SHA-256."
+                icon={<Shield className="h-4 w-4" />}
                 actions={
                     <Button
                         variant="outline"
@@ -230,101 +203,46 @@ export const AdminGovernance = () => {
 
             <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
                 <AdminStatCard
-                    label="MRR Pago Limpo (USD)"
-                    value={formatUsd(financeKpis?.mrrUsd ?? 0)}
-                    hint={`${financeKpis?.activePaidSubscribers ?? 0} assinantes pagantes`}
-                    icon={<CheckCircle2 className="h-4 w-4" />}
-                    tone="accent"
-                />
-                <AdminStatCard
-                    label="Trials Ativos ($0.00)"
-                    value={String(financeKpis?.activeTrialSubscribers ?? 0)}
-                    hint="Excluídos 100% da receita"
-                    icon={<Sparkles className="h-4 w-4" />}
+                    label="Contas Admin"
+                    value={String(totalAccounts)}
+                    hint={`${adminAccounts.filter((a) => a.isActive).length} ativas`}
+                    icon={<Users className="h-4 w-4" />}
                     tone="info"
                 />
                 <AdminStatCard
-                    label="Cadeia de Auditoria"
+                    label="Super Admins"
+                    value={String(superAdminsCount)}
+                    hint="Acesso total de leitura e escrita"
+                    icon={<ShieldCheck className="h-4 w-4" />}
+                    tone="accent"
+                />
+                <AdminStatCard
+                    label="Auditores"
+                    value={String(auditorsCount)}
+                    hint="Somente leitura"
+                    icon={<Eye className="h-4 w-4" />}
+                    tone="warning"
+                />
+                <AdminStatCard
+                    label="Cadeia SHA-256"
                     value={chainValid ? 'Íntegra' : 'Alerta'}
-                    hint={`${chainChecked} eventos encadeados SHA-256`}
+                    delta={{ value: `${auditItems.length} logs`, neutral: true }}
+                    hint={`${chainChecked} eventos verificados`}
                     icon={chainValid ? <Lock className="h-4 w-4" /> : <ShieldAlert className="h-4 w-4" />}
                     tone={chainValid ? 'accent' : 'danger'}
                 />
-                <AdminStatCard
-                    label="Registos Carregados"
-                    value={String(auditItems.length)}
-                    hint="Trilha imutável de ações Admin"
-                    icon={<Shield className="h-4 w-4" />}
-                    tone="default"
-                />
-            </div>
-
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-3">
-                <AdminSectionCard
-                    title="Saneamento Financeiro de Trials"
-                    subtitle="Mantém receita exclusiva de pagantes"
-                    icon={<Sparkles className="h-4 w-4" />}
-                    className="lg:col-span-2"
-                >
-                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-                        <p className="text-xs text-fg-muted max-w-lg">
-                            Normaliza registos Trial para <strong className="text-fg">$0.00 USD</strong> e limpa o cache financeiro.
-                        </p>
-                        {isAuditor ? (
-                            <AdminBadge tone="warning">Somente Leitura (Auditor)</AdminBadge>
-                        ) : (
-                            <Button
-                                onClick={() => void handleSanitizeTrials()}
-                                isLoading={sanitizing}
-                                icon={<CheckCircle2 className="h-4 w-4" />}
-                                className="shrink-0"
-                            >
-                                Limpar &amp; Normalizar Trials
-                            </Button>
-                        )}
-                    </div>
-                </AdminSectionCard>
-
-                <AdminSectionCard
-                    title="Atalhos de Gestão"
-                    subtitle="Empresa e preços"
-                    icon={<Building2 className="h-4 w-4" />}
-                >
-                    <div className="space-y-2 text-xs">
-                        <Link
-                            to="/admin/company"
-                            className="flex items-center justify-between rounded-xl border border-line/70 bg-surface-2/40 px-3.5 py-2.5 font-semibold text-fg hover:border-line-strong"
-                        >
-                            <span className="flex items-center gap-2">
-                                <Building2 className="h-3.5 w-3.5 text-accent-fg" />
-                                Empresa, Sócios &amp; Folha
-                            </span>
-                            <ArrowRight className="h-3.5 w-3.5 text-fg-subtle" />
-                        </Link>
-                        <Link
-                            to="/admin/plans"
-                            className="flex items-center justify-between rounded-xl border border-line/70 bg-surface-2/40 px-3.5 py-2.5 font-semibold text-fg hover:border-line-strong"
-                        >
-                            <span className="flex items-center gap-2">
-                                <CreditCard className="h-3.5 w-3.5 text-accent-fg" />
-                                Planos, Preços USD &amp; Câmbio
-                            </span>
-                            <ArrowRight className="h-3.5 w-3.5 text-fg-subtle" />
-                        </Link>
-                    </div>
-                </AdminSectionCard>
             </div>
 
             <AdminSectionCard
                 title="Contas & Perfis Admin"
-                subtitle="Super Admin (total) · Auditor (leitura)"
+                subtitle="Gestão de acessos ao painel administrativo"
                 icon={<UserPlus className="h-4 w-4" />}
                 noPadding
             >
                 {isSuperAdmin && (
                     <form
                         onSubmit={(e) => void handleCreateAccount(e)}
-                        className="grid grid-cols-1 gap-3 border-b border-line bg-surface-2/25 p-4 sm:grid-cols-2 lg:grid-cols-5"
+                        className="grid grid-cols-1 gap-3 border-b border-line/70 bg-surface-2/25 p-4 sm:grid-cols-2 lg:grid-cols-5"
                     >
                         <input
                             type="text"
@@ -333,7 +251,7 @@ export const AdminGovernance = () => {
                             placeholder="Nome completo"
                             required
                             minLength={2}
-                            className="rounded-xl border border-line bg-canvas px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
+                            className="rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
                         />
                         <input
                             type="email"
@@ -341,7 +259,7 @@ export const AdminGovernance = () => {
                             onChange={(e) => setNewEmail(e.target.value)}
                             placeholder="auditor@torexjournal.com"
                             required
-                            className="rounded-xl border border-line bg-canvas px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
+                            className="rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
                         />
                         <input
                             type="password"
@@ -350,15 +268,15 @@ export const AdminGovernance = () => {
                             placeholder="Senha inicial (mín. 10 chars)"
                             required
                             minLength={10}
-                            className="rounded-xl border border-line bg-canvas px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
+                            className="rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
                         />
                         <select
                             value={newRole}
                             onChange={(e) => setNewRole(e.target.value as AdminRoleType)}
-                            className="rounded-xl border border-line bg-canvas px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
+                            className="rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
                         >
-                            <option value="AUDITOR">Auditor (Somente Leitura)</option>
-                            <option value="SUPER_ADMIN">Super Admin (Acesso Total)</option>
+                            <option value="AUDITOR">Auditor (Leitura)</option>
+                            <option value="SUPER_ADMIN">Super Admin (Total)</option>
                         </select>
                         <Button
                             type="submit"
@@ -379,25 +297,21 @@ export const AdminGovernance = () => {
                     <div className="overflow-x-auto">
                         <table className="w-full text-left border-collapse">
                             <thead>
-                                <tr className="border-b border-line text-[11px] font-bold uppercase tracking-wider text-fg-subtle bg-surface-2/30">
-                                    <th className="px-4 py-3">Nome</th>
-                                    <th className="px-4 py-3">Email</th>
-                                    <th className="px-4 py-3">Perfil</th>
-                                    <th className="px-4 py-3">Origem</th>
-                                    <th className="px-4 py-3">Estado</th>
-                                    <th className="px-4 py-3">Último Acesso</th>
-                                    <th className="px-4 py-3 text-right">Ações</th>
+                                <tr className="border-b border-line/70 text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle bg-surface-2/40">
+                                    <th className="px-4 py-2.5">Nome</th>
+                                    <th className="px-4 py-2.5">Email</th>
+                                    <th className="px-4 py-2.5">Perfil</th>
+                                    <th className="px-4 py-2.5">Origem</th>
+                                    <th className="px-4 py-2.5">Estado</th>
+                                    <th className="px-4 py-2.5">Último Acesso</th>
+                                    <th className="px-4 py-2.5 text-right">Ações</th>
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-line/60 text-xs">
+                            <tbody className="divide-y divide-line/50 text-xs">
                                 {adminAccounts.map((acc) => (
-                                    <tr key={acc.id} className="hover:bg-surface-2/30">
-                                        <td className="px-4 py-2.5 font-medium text-fg">
-                                            {acc.name}
-                                        </td>
-                                        <td className="px-4 py-2.5 font-mono text-fg-muted">
-                                            {acc.email}
-                                        </td>
+                                    <tr key={acc.id} className="hover:bg-surface-2/30 transition-colors">
+                                        <td className="px-4 py-2.5 font-medium text-fg">{acc.name}</td>
+                                        <td className="px-4 py-2.5 font-mono text-fg-muted">{acc.email}</td>
                                         <td className="px-4 py-2.5">
                                             {acc.adminType === 'SUPER_ADMIN' ? (
                                                 <AdminBadge tone="accent">Super Admin</AdminBadge>
@@ -405,14 +319,14 @@ export const AdminGovernance = () => {
                                                 <AdminBadge tone="warning">
                                                     <span className="inline-flex items-center gap-1">
                                                         <Eye className="h-3 w-3" />
-                                                        Auditor · Leitura
+                                                        Auditor
                                                     </span>
                                                 </AdminBadge>
                                             )}
                                         </td>
                                         <td className="px-4 py-2.5">
                                             <AdminBadge tone="neutral">
-                                                {acc.source === 'env' ? 'Variável .env' : 'Base de Dados'}
+                                                {acc.source === 'env' ? '.env' : 'Base de Dados'}
                                             </AdminBadge>
                                         </td>
                                         <td className="px-4 py-2.5">
@@ -425,11 +339,9 @@ export const AdminGovernance = () => {
                                         </td>
                                         <td className="px-4 py-2.5 text-right whitespace-nowrap">
                                             {acc.source === 'env' ? (
-                                                <span className="text-[11px] text-fg-subtle">
-                                                    Gerido via .env
-                                                </span>
+                                                <span className="text-[11px] text-fg-subtle">.env</span>
                                             ) : isSuperAdmin ? (
-                                                <div className="inline-flex items-center gap-2">
+                                                <div className="inline-flex items-center gap-1.5">
                                                     <Button
                                                         variant="outline"
                                                         size="sm"
@@ -446,9 +358,7 @@ export const AdminGovernance = () => {
                                                     />
                                                 </div>
                                             ) : (
-                                                <span className="text-[11px] text-fg-subtle">
-                                                    Somente leitura
-                                                </span>
+                                                <span className="text-[11px] text-fg-subtle">Leitura</span>
                                             )}
                                         </td>
                                     </tr>
@@ -461,7 +371,7 @@ export const AdminGovernance = () => {
 
             <AdminSectionCard
                 title="Trilha de Auditoria"
-                subtitle="Cadeia SHA-256"
+                subtitle="Registos imutáveis de operações admin"
                 icon={<Lock className="h-4 w-4" />}
                 noPadding
                 actions={
@@ -472,7 +382,7 @@ export const AdminGovernance = () => {
                             value={search}
                             onChange={(e) => setSearch(e.target.value)}
                             placeholder="Filtrar ação, alvo ou admin..."
-                            className="w-full rounded-xl border border-line bg-canvas pl-8 pr-3 py-1.5 text-xs text-fg focus:outline-none focus:border-accent"
+                            className="w-full rounded-lg border border-line bg-canvas pl-8 pr-3 py-1.5 text-xs text-fg focus:outline-none focus:border-accent"
                         />
                     </div>
                 }
@@ -485,26 +395,24 @@ export const AdminGovernance = () => {
                     <div className="overflow-x-auto">
                         <table className="w-full text-left border-collapse">
                             <thead>
-                                <tr className="border-b border-line text-[11px] font-bold uppercase tracking-wider text-fg-subtle bg-surface-2/30">
-                                    <th className="px-4 py-3">Data</th>
-                                    <th className="px-4 py-3">Ação</th>
-                                    <th className="px-4 py-3">Admin</th>
-                                    <th className="px-4 py-3">Alvo</th>
-                                    <th className="px-4 py-3">IP</th>
+                                <tr className="border-b border-line/70 text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle bg-surface-2/40">
+                                    <th className="px-4 py-2.5">Data</th>
+                                    <th className="px-4 py-2.5">Ação</th>
+                                    <th className="px-4 py-2.5">Admin</th>
+                                    <th className="px-4 py-2.5">Alvo</th>
+                                    <th className="px-4 py-2.5">IP</th>
                                 </tr>
                             </thead>
-                            <tbody className="divide-y divide-line/60 text-xs">
+                            <tbody className="divide-y divide-line/50 text-xs">
                                 {auditItems.map((item) => (
-                                    <tr key={item.id} className="hover:bg-surface-2/30">
+                                    <tr key={item.id} className="hover:bg-surface-2/30 transition-colors">
                                         <td className="px-4 py-2.5 whitespace-nowrap text-fg-muted">
                                             {formatDateTime(item.timestamp)}
                                         </td>
                                         <td className="px-4 py-2.5">
                                             <AdminBadge tone="info">{item.action}</AdminBadge>
                                         </td>
-                                        <td className="px-4 py-2.5 font-mono text-fg">
-                                            {item.adminEmail}
-                                        </td>
+                                        <td className="px-4 py-2.5 font-mono text-fg">{item.adminEmail}</td>
                                         <td className="px-4 py-2.5 font-mono text-[11px] text-fg-muted">
                                             {[item.targetType, item.targetId]
                                                 .filter(Boolean)

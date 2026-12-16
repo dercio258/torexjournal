@@ -3,32 +3,53 @@ import { Link } from 'react-router-dom';
 import {
     Activity,
     ArrowRight,
+    BarChart3,
     Bug,
     CalendarClock,
     Cpu,
     Database,
+    PieChart,
     RefreshCw,
     RotateCcw,
     Server,
     Wifi,
     WifiOff,
 } from 'lucide-react';
+import {
+    ArcElement,
+    BarElement,
+    CategoryScale,
+    Chart as ChartJS,
+    Legend,
+    LinearScale,
+    Tooltip,
+} from 'chart.js';
+import { Bar, Doughnut } from 'react-chartjs-2';
 import api from '../../api';
 import { Button } from '../../components/ui/Button';
+import { useChartTheme } from '../../hooks/useChartTheme';
 import {
     AdminBadge,
     AdminBanner,
-    AdminLoadingState,
     AdminPageHeader,
     AdminSectionCard,
+    AdminSkeletonGrid,
     AdminStatCard,
 } from './components/AdminPrimitives';
+import {
+    APEX_CHART_COLORS,
+    createApexChartOptions,
+    createApexDoughnutOptions,
+} from './components/adminChartConfig';
+
+ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Legend);
 
 const QUEUE_LABELS: Record<string, string> = {
-    'email-queue': 'Envio de Emails (SMTP)',
+    'email-queue': 'Emails (SMTP)',
     'subscription-queue': 'Assinaturas & Cobrança',
     'behavioral-analysis': 'Análise Comportamental IA',
     'trade-import': 'Importação de Trades',
+    'push-queue': 'Web Push',
 };
 
 function formatUptime(sec?: number): string {
@@ -49,6 +70,7 @@ function formatDateTime(iso?: string | null): string {
 }
 
 export const AdminTech = () => {
+    const ct = useChartTheme();
     const [overview, setOverview] = useState<any>(null);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
@@ -70,7 +92,7 @@ export const AdminTech = () => {
                     tone: 'danger',
                     message:
                         err?.response?.data?.message ||
-                        'Erro ao carregar telemetria técnica do servidor.',
+                        'Erro ao carregar telemetria técnica.',
                 });
             }
         } finally {
@@ -91,7 +113,7 @@ export const AdminTech = () => {
                 tone: data?.skipped ? 'warning' : 'success',
                 message:
                     data?.message ||
-                    'Sincronização automática do Calendário MT5 disparada com sucesso.',
+                    'Sincronização do Calendário MT5 disparada.',
             });
             await fetchTech(true);
         } catch (err: any) {
@@ -118,7 +140,7 @@ export const AdminTech = () => {
             setBanner({
                 tone: 'danger',
                 message:
-                    err?.response?.data?.message || `Falha ao reprocessar fila ${queueName}.`,
+                    err?.response?.data?.message || `Falha ao reprocessar ${queueName}.`,
             });
         } finally {
             setRetryingQueue(null);
@@ -126,7 +148,7 @@ export const AdminTech = () => {
     };
 
     if (loading) {
-        return <AdminLoadingState label="A carregar telemetria técnica e filas..." />;
+        return <AdminSkeletonGrid cards={4} />;
     }
 
     const telemetry = overview?.telemetry || {};
@@ -146,13 +168,53 @@ export const AdminTech = () => {
     const demoFeed = overview?.mt5?.demoFeed;
     const calSync = overview?.mt5?.calendarSync;
 
+    const latencyBarData = {
+        labels: ['p50', 'p95', 'p99'],
+        datasets: [
+            {
+                label: 'Latência (ms)',
+                data: [Number(p50.toFixed(1)), Number(p95.toFixed(1)), Number(p99.toFixed(1))],
+                backgroundColor: [
+                    APEX_CHART_COLORS.emerald,
+                    p95 > 800 ? APEX_CHART_COLORS.amber : APEX_CHART_COLORS.blue,
+                    p99 > 1500 ? APEX_CHART_COLORS.rose : APEX_CHART_COLORS.violet,
+                ],
+                borderRadius: 6,
+                barThickness: 36,
+            },
+        ],
+    };
+
+    const s2 = Number(byStatus['2xx'] ?? 0);
+    const s3 = Number(byStatus['3xx'] ?? 0);
+    const s4 = Number(byStatus['4xx'] ?? 0);
+    const s5 = Number(byStatus['5xx'] ?? 0);
+    const hasHttpStatusData = s2 + s3 + s4 + s5 > 0;
+
+    const statusDoughnutData = {
+        labels: ['2xx OK', '3xx Redir.', '4xx Cliente', '5xx Servidor'],
+        datasets: [
+            {
+                data: hasHttpStatusData ? [s2, s3, s4, s5] : [1, 0, 0, 0],
+                backgroundColor: [
+                    APEX_CHART_COLORS.emerald,
+                    APEX_CHART_COLORS.cyan,
+                    APEX_CHART_COLORS.amber,
+                    APEX_CHART_COLORS.rose,
+                ],
+                borderWidth: 2,
+                borderColor: ct.background,
+            },
+        ],
+    };
+
     return (
-        <div className="space-y-6">
+        <div className="space-y-5">
             <AdminPageHeader
-                badge="Técnico"
-                title="Painel Técnico"
-                subtitle="API, filas BullMQ e cluster MT5."
-                icon={<Cpu className="h-5 w-5" />}
+                badge="Sistema"
+                title="Infra & Filas"
+                subtitle="Latência HTTP, distribuição de status, BullMQ e cluster MT5."
+                icon={<Cpu className="h-4 w-4" />}
                 actions={
                     <>
                         <Link to="/admin/mt5-telemetry">
@@ -197,47 +259,105 @@ export const AdminTech = () => {
                 <AdminStatCard
                     label="Latência HTTP (p95)"
                     value={`${p95.toFixed(0)} ms`}
-                    hint={`p50 ${p50.toFixed(0)}ms · p99 ${p99.toFixed(0)}ms`}
+                    delta={{ value: `p50 ${p50.toFixed(0)}ms`, positive: p95 <= 500 }}
+                    hint={`p99 ${p99.toFixed(0)} ms`}
                     icon={<Cpu className="h-4 w-4" />}
                     tone={p95 > 800 ? 'warning' : 'accent'}
                 />
                 <AdminStatCard
                     label="Workers MT5"
                     value={`${onlineWorkers} / ${workers.length}`}
-                    hint={`Feed Demo: ${demoFeed?.connected ? 'Conectado' : 'Offline'}`}
+                    delta={{
+                        value: demoFeed?.connected ? 'Demo Online' : 'Demo Off',
+                        positive: Boolean(demoFeed?.connected),
+                    }}
+                    hint={`${workers.length} nó(s) registados`}
                     icon={onlineWorkers > 0 ? <Wifi className="h-4 w-4" /> : <WifiOff className="h-4 w-4" />}
                     tone={onlineWorkers > 0 ? 'accent' : 'warning'}
                 />
                 <AdminStatCard
                     label="Requisições & Incidentes"
                     value={(httpStats.totalRequests ?? 0).toLocaleString('pt-PT')}
-                    hint={`2xx: ${byStatus['2xx'] ?? 0} · 5xx: ${byStatus['5xx'] ?? 0} · ${recentErrors.length} recentes`}
+                    delta={{ value: `${s5} erros 5xx`, positive: s5 === 0 }}
+                    hint={`${recentErrors.length} incidentes recentes`}
                     icon={<Bug className="h-4 w-4" />}
                     tone={recentErrors.length > 0 ? 'warning' : 'info'}
                 />
             </div>
 
-            <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-                {/* BullMQ Queues */}
+            {/* Visual Telemetry Charts Row (7 / 5) */}
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                <AdminSectionCard
+                    className="lg:col-span-7"
+                    title="Percentis de Latência HTTP"
+                    subtitle="Tempo de resposta da API em milissegundos"
+                    icon={<BarChart3 className="h-4 w-4" />}
+                >
+                    <div className="h-56">
+                        <Bar
+                            options={createApexChartOptions<'bar'>(ct, { valueSuffix: 'ms' })}
+                            data={latencyBarData}
+                        />
+                    </div>
+                </AdminSectionCard>
+
+                <AdminSectionCard
+                    className="lg:col-span-5"
+                    title="Respostas HTTP por Classe"
+                    subtitle="Saúde das requisições processadas"
+                    icon={<PieChart className="h-4 w-4" />}
+                >
+                    <div className="h-40">
+                        <Doughnut
+                            options={createApexDoughnutOptions(ct, {
+                                showLegend: false,
+                                cutout: '70%',
+                            })}
+                            data={statusDoughnutData}
+                        />
+                    </div>
+                    <div className="mt-4 grid grid-cols-4 gap-2 border-t border-line/60 pt-3 text-center text-xs">
+                        <div>
+                            <div className="text-[10px] text-fg-subtle">2xx</div>
+                            <div className="font-mono font-bold text-accent-fg">{s2}</div>
+                        </div>
+                        <div>
+                            <div className="text-[10px] text-fg-subtle">3xx</div>
+                            <div className="font-mono font-bold text-sky-500">{s3}</div>
+                        </div>
+                        <div>
+                            <div className="text-[10px] text-fg-subtle">4xx</div>
+                            <div className="font-mono font-bold text-amber-500">{s4}</div>
+                        </div>
+                        <div>
+                            <div className="text-[10px] text-fg-subtle">5xx</div>
+                            <div className="font-mono font-bold text-danger-fg">{s5}</div>
+                        </div>
+                    </div>
+                </AdminSectionCard>
+            </div>
+
+            {/* Queues & MT5 Calendar Row */}
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
                 <AdminSectionCard
                     title="Filas BullMQ / Redis"
-                    subtitle="Estado em tempo real"
+                    subtitle="Processamento assíncrono em tempo real"
                     icon={<Database className="h-4 w-4" />}
                 >
-                    <div className="space-y-3">
+                    <div className="space-y-2.5">
                         {queues.map((q) => {
                             const c = q.counts || {};
                             const failed = Number(c.failed || 0);
                             return (
                                 <div
                                     key={q.name}
-                                    className="rounded-xl border border-line/70 bg-surface-2/30 p-3.5 flex items-center justify-between gap-3"
+                                    className="rounded-lg border border-line/70 bg-surface-2/30 p-3 flex items-center justify-between gap-3"
                                 >
                                     <div className="min-w-0">
                                         <div className="font-semibold text-xs text-fg">
                                             {QUEUE_LABELS[q.name] || q.name}
                                         </div>
-                                        <div className="mt-1 flex flex-wrap gap-3 text-[11px] text-fg-muted font-mono">
+                                        <div className="mt-1 flex flex-wrap gap-3 text-[11px] text-fg-muted font-mono tabular-nums">
                                             <span>Ativos: {c.active ?? 0}</span>
                                             <span>Espera: {c.waiting ?? 0}</span>
                                             <span>Concl.: {c.completed ?? 0}</span>
@@ -265,10 +385,9 @@ export const AdminTech = () => {
                     </div>
                 </AdminSectionCard>
 
-                {/* MT5 Calendar Auto-Sync */}
                 <AdminSectionCard
                     title="Calendário & Feed MT5"
-                    subtitle="Sincronização automática"
+                    subtitle="Sincronização automática de eventos macro"
                     icon={<CalendarClock className="h-4 w-4" />}
                     actions={
                         <Button
@@ -282,21 +401,21 @@ export const AdminTech = () => {
                         </Button>
                     }
                 >
-                    <div className="space-y-3 text-xs">
+                    <div className="space-y-2.5 text-xs">
                         <div className="flex justify-between py-2 border-b border-line/60">
-                            <span className="text-fg-muted">Última Sincronização:</span>
+                            <span className="text-fg-muted">Última Sincronização</span>
                             <span className="font-semibold text-fg">
                                 {formatDateTime(calSync?.lastSyncAt)}
                             </span>
                         </div>
                         <div className="flex justify-between py-2 border-b border-line/60">
-                            <span className="text-fg-muted">Eventos Armazenados:</span>
-                            <span className="font-mono font-bold text-fg">
+                            <span className="text-fg-muted">Eventos Armazenados</span>
+                            <span className="font-mono font-bold text-fg tabular-nums">
                                 {calSync?.totalStored ?? 0} ({calSync?.upcomingCount ?? 0} futuros)
                             </span>
                         </div>
                         <div className="flex justify-between py-2 border-b border-line/60">
-                            <span className="text-fg-muted">Demo Feed MT5:</span>
+                            <span className="text-fg-muted">Demo Feed MT5</span>
                             <AdminBadge tone={demoFeed?.connected ? 'success' : 'warning'}>
                                 {demoFeed?.connected
                                     ? `Online (${demoFeed?.server || 'MT5'})`
@@ -304,16 +423,16 @@ export const AdminTech = () => {
                             </AdminBadge>
                         </div>
                         {calSync?.lastError && (
-                            <div className="rounded-xl border border-rose-500/30 bg-rose-500/10 p-3 text-danger-fg text-[11px]">
+                            <div className="rounded-lg border border-rose-500/30 bg-rose-500/10 p-2.5 text-danger-fg text-[11px]">
                                 Último erro: {calSync.lastError}
                             </div>
                         )}
-                        <div className="pt-2 flex items-center justify-between">
+                        <div className="pt-1 flex items-center justify-between">
                             <Link
                                 to="/admin/mt5-telemetry"
                                 className="inline-flex items-center gap-1.5 font-semibold text-accent-fg hover:underline"
                             >
-                                Abrir Cluster & Telemetria MT5
+                                Cluster &amp; Telemetria MT5
                                 <ArrowRight className="h-3.5 w-3.5" />
                             </Link>
                             <Link

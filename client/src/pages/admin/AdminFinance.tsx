@@ -8,14 +8,12 @@ import {
     CheckCircle2,
     CreditCard,
     DollarSign,
-    Flame,
     Globe,
     ListFilter,
     Lock,
     PieChart,
     RefreshCw,
     Settings,
-    TrendingDown,
     TrendingUp,
     Wallet,
 } from 'lucide-react';
@@ -32,20 +30,25 @@ import {
     Title,
     Tooltip,
 } from 'chart.js';
-import { Bar, Doughnut, Line, Pie } from 'react-chartjs-2';
+import { Bar, Doughnut, Line } from 'react-chartjs-2';
 import api from '../../api';
 import { Button } from '../../components/ui/Button';
-import { Card } from '../../components/ui/Card';
 import { Modal } from '../../components/ui/Modal';
 import { useChartTheme } from '../../hooks/useChartTheme';
 import {
-    AdminBadge,
     AdminBanner,
-    AdminLoadingState,
     AdminPageHeader,
+    AdminProgressRow,
     AdminSectionCard,
+    AdminSkeletonGrid,
+    AdminStatCard,
     AdminTabBar,
 } from './components/AdminPrimitives';
+import {
+    APEX_CHART_COLORS,
+    createApexChartOptions,
+    createApexDoughnutOptions,
+} from './components/adminChartConfig';
 import { getAdminSession } from '../../lib/adminAuth';
 import { TransactionsLedger } from './finance/TransactionsLedger';
 import { EarningsCalendar } from './finance/EarningsCalendar';
@@ -73,6 +76,7 @@ export const AdminFinance = () => {
     const ct = useChartTheme();
     const [activeTab, setActiveTab] = useState<FinanceTab>('overview');
     const [range, setRange] = useState<DateRange>('this_month');
+    const [chartView, setChartView] = useState<'revenue' | 'volume'>('revenue');
     const [overview, setOverview] = useState<any>(null);
     const [isLoading, setIsLoading] = useState(true);
     const [banner, setBanner] = useState<{
@@ -80,7 +84,6 @@ export const AdminFinance = () => {
         message: string;
     } | null>(null);
 
-    // Cash / Treasury Settings Modal
     const [isSettingsOpen, setIsSettingsOpen] = useState(false);
     const [openingCashInput, setOpeningCashInput] = useState('0');
     const [monthlyGoalInput, setMonthlyGoalInput] = useState('0');
@@ -103,7 +106,7 @@ export const AdminFinance = () => {
                 tone: 'danger',
                 message:
                     err?.response?.data?.message ||
-                    'Falha ao carregar métricas financeiras em USD.',
+                    'Falha ao carregar métricas financeiras.',
             });
         } finally {
             setIsLoading(false);
@@ -127,7 +130,7 @@ export const AdminFinance = () => {
             setIsSettingsOpen(false);
             setBanner({
                 tone: 'success',
-                message: 'Configurações de Caixa, Taxa de Gateway e Meta USD atualizadas.',
+                message: 'Configurações financeiras atualizadas.',
             });
             await fetchOverview();
         } catch (err: any) {
@@ -146,7 +149,7 @@ export const AdminFinance = () => {
             const { data } = await api.post('/admin/finance/sanitize-trials');
             setBanner({
                 tone: 'success',
-                message: `Normalização concluída: ${data.normalizedTrialCount ?? 0} trial(s) e ${data.normalizedFreeTierCount ?? 0} free tier(s) em $0.00 · ${data.stampedLegacyGateways ?? 0} gateway(s) legados preservados · ${data.backfilledLedgerCount ?? 0} selados no ledger. MRR pago real: ${formatUsd(data.cleanMrrUsd ?? 0)}.`,
+                message: `Normalização concluída: ${data.normalizedTrialCount ?? 0} trial(s), ${data.normalizedFreeTierCount ?? 0} free tier(s) · ${data.backfilledLedgerCount ?? 0} selados no ledger · MRR real: ${formatUsd(data.cleanMrrUsd ?? 0)}.`,
             });
             await fetchOverview();
         } catch (err: any) {
@@ -154,7 +157,7 @@ export const AdminFinance = () => {
                 tone: 'danger',
                 message:
                     err?.response?.data?.message ||
-                    'Erro ao executar limpeza financeira de trials.',
+                    'Erro ao executar normalização financeira.',
             });
         } finally {
             setSanitizingTrials(false);
@@ -179,43 +182,17 @@ export const AdminFinance = () => {
               })
             : ['Sem dados'];
 
-    const baseChartOptions = {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-            legend: { display: false },
-            tooltip: {
-                backgroundColor: ct.tooltipBg,
-                titleColor: ct.tooltipTitle,
-                bodyColor: ct.tooltipBody,
-                borderColor: ct.tooltipBorder,
-                borderWidth: 1,
-                padding: 10,
-            },
-        },
-        scales: {
-            x: {
-                grid: { display: false },
-                ticks: { color: ct.tick, font: { size: 10 } },
-            },
-            y: {
-                grid: { color: ct.grid },
-                ticks: { color: ct.tick, font: { size: 10 } },
-            },
-        },
-    };
-
     const revenueChartData = {
         labels: chartLabels,
         datasets: [
             {
                 label: 'Receita USD',
                 data: dailySeries.length > 0 ? dailySeries.map((d) => d.revenueUsd) : [0],
-                borderColor: '#10b981',
+                borderColor: APEX_CHART_COLORS.emerald,
                 backgroundColor: 'rgba(16, 185, 129, 0.12)',
-                borderWidth: 2.5,
-                pointRadius: 3,
-                tension: 0.3,
+                borderWidth: 2,
+                pointRadius: 2.5,
+                tension: 0.35,
                 fill: true,
             },
         ],
@@ -227,41 +204,20 @@ export const AdminFinance = () => {
             {
                 label: 'Novas',
                 data: dailySeries.length > 0 ? dailySeries.map((d) => d.newSubscriptions) : [0],
-                backgroundColor: '#10b981',
+                backgroundColor: APEX_CHART_COLORS.emerald,
                 borderRadius: 4,
             },
             {
                 label: 'Renovações',
                 data: dailySeries.length > 0 ? dailySeries.map((d) => d.renewals) : [0],
-                backgroundColor: '#f59e0b',
+                backgroundColor: APEX_CHART_COLORS.amber,
                 borderRadius: 4,
             },
             {
                 label: 'Upgrades',
                 data: dailySeries.length > 0 ? dailySeries.map((d) => d.upgrades) : [0],
-                backgroundColor: '#6366f1',
+                backgroundColor: APEX_CHART_COLORS.blue,
                 borderRadius: 4,
-            },
-        ],
-    };
-
-    const methodRows: Array<any> = overview?.revenueByMethod || [];
-    const methodsPieData = {
-        labels: methodRows.length > 0 ? methodRows.map((m) => m.label) : ['Sem dados'],
-        datasets: [
-            {
-                data: methodRows.length > 0 ? methodRows.map((m) => m.revenueUsd) : [1],
-                backgroundColor: [
-                    '#10b981',
-                    '#0284c7',
-                    '#8b5cf6',
-                    '#f59e0b',
-                    '#e11d48',
-                    '#14b8a6',
-                    '#64748b',
-                ],
-                borderWidth: 1,
-                borderColor: ct.background,
             },
         ],
     };
@@ -273,7 +229,7 @@ export const AdminFinance = () => {
         overdueInvoices: 0,
     };
     const statusDoughnutData = {
-        labels: ['Sucedidos', 'Pendentes', 'Falhados / Cancel.', 'Faturas Vencidas/Pend.'],
+        labels: ['Sucedidos', 'Pendentes', 'Falhados', 'Faturas CRM'],
         datasets: [
             {
                 data: [
@@ -282,38 +238,30 @@ export const AdminFinance = () => {
                     statuses.failed || 0,
                     statuses.overdueInvoices || 0,
                 ],
-                backgroundColor: ['#10b981', '#f59e0b', '#ef4444', '#6366f1'],
-                borderWidth: 1,
+                backgroundColor: [
+                    APEX_CHART_COLORS.emerald,
+                    APEX_CHART_COLORS.amber,
+                    APEX_CHART_COLORS.rose,
+                    APEX_CHART_COLORS.violet,
+                ],
+                borderWidth: 2,
                 borderColor: ct.background,
             },
         ],
     };
 
-    const pieOptions = {
-        responsive: true,
-        maintainAspectRatio: false,
-        plugins: {
-            legend: {
-                position: 'right' as const,
-                labels: { color: ct.label, font: { size: 11 }, boxWidth: 12 },
-            },
-            tooltip: {
-                backgroundColor: ct.tooltipBg,
-                titleColor: ct.tooltipTitle,
-                bodyColor: ct.tooltipBody,
-                borderColor: ct.tooltipBorder,
-                borderWidth: 1,
-            },
-        },
-    };
+    const methodRows: Array<any> = overview?.revenueByMethod || [];
+    const gatewayRows: Array<any> = overview?.revenueByGateway || [];
+    const tierRows: Array<any> = overview?.revenueByTier || [];
+    const totalTierRev = tierRows.reduce((s, t) => s + Number(t.revenueUsd || 0), 0);
 
     return (
-        <div className="space-y-6 pb-12 animate-in fade-in duration-300">
+        <div className="space-y-5 pb-10">
             <AdminPageHeader
                 badge="Financeiro"
-                title="Financeiro (USD)"
-                subtitle="MRR, caixa, burn rate, churn e transações."
-                icon={<DollarSign className="h-5 w-5" />}
+                title="Financeiro (CFO)"
+                subtitle="MRR, tesouraria, burn rate, churn, gateways e ledger imutável."
+                icon={<DollarSign className="h-4 w-4" />}
                 actions={
                     <div className="flex flex-wrap items-center gap-2">
                         {!getAdminSession()?.isAuditor && (
@@ -324,7 +272,7 @@ export const AdminFinance = () => {
                                 onClick={() => void handleSanitizeTrials()}
                                 icon={<CheckCircle2 className="h-3.5 w-3.5" />}
                             >
-                                Normalizar &amp; Auditar ($0)
+                                Normalizar ($0)
                             </Button>
                         )}
                         <Button
@@ -355,8 +303,8 @@ export const AdminFinance = () => {
                 />
             )}
 
-            {/* FX Strip + Tab Switcher */}
-            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+            {/* Navigation Tabs + FX Pill */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
                 <AdminTabBar
                     activeTab={activeTab}
                     onChange={setActiveTab}
@@ -369,32 +317,14 @@ export const AdminFinance = () => {
                 />
 
                 <div className="flex flex-wrap items-center gap-2 text-[11px]">
-                    <div className="rounded-lg border border-line bg-surface px-3 py-1.5 font-mono text-fg-muted">
-                        1 USD = <strong className="text-fg">{rates.MZN} MZN</strong> ·{' '}
-                        <strong className="text-fg">{rates.BRL} BRL</strong> ·{' '}
-                        <strong className="text-fg">{rates.ZAR} ZAR</strong> ·{' '}
-                        <strong className="text-fg">{rates.EUR} EUR</strong>
-                    </div>
-                    <Link
-                        to="/admin/plans"
-                        className="inline-flex items-center gap-1 rounded-lg border border-accent/30 bg-accent/10 px-2.5 py-1.5 font-semibold text-accent-fg hover:bg-accent/20"
-                    >
-                        Câmbio <ArrowRight className="h-3 w-3" />
-                    </Link>
-                </div>
-            </div>
-
-            {activeTab === 'overview' && (
-                <>
-                    {/* Period Selector */}
-                    <div className="flex flex-wrap items-center justify-end gap-3">
-                        <div className="flex bg-surface border border-line rounded-xl p-1 items-center flex-wrap">
+                    {activeTab === 'overview' && (
+                        <div className="inline-flex rounded-lg border border-line/80 bg-surface-2/70 p-0.5">
                             {(
                                 [
-                                    ['this_month', 'Este Mês'],
-                                    ['last_30d', '30 Dias'],
-                                    ['last_90d', '90 Dias'],
-                                    ['this_year', 'Este Ano'],
+                                    ['this_month', 'Mês'],
+                                    ['last_30d', '30d'],
+                                    ['last_90d', '90d'],
+                                    ['this_year', 'Ano'],
                                     ['all_time', 'Tudo'],
                                 ] as Array<[DateRange, string]>
                             ).map(([key, label]) => (
@@ -403,417 +333,301 @@ export const AdminFinance = () => {
                                     type="button"
                                     onClick={() => setRange(key)}
                                     className={cn(
-                                        'px-3 py-1.5 rounded-lg text-xs font-semibold transition-all',
+                                        'px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer',
                                         range === key
-                                            ? 'bg-accent text-accent-on shadow-sm'
-                                            : 'text-fg-muted hover:text-fg hover:bg-surface-2',
+                                            ? 'bg-surface text-fg font-semibold shadow-xs'
+                                            : 'text-fg-muted hover:text-fg',
                                     )}
                                 >
                                     {label}
                                 </button>
                             ))}
                         </div>
-                    </div>
+                    )}
 
+                    <Link
+                        to="/admin/plans"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-line/80 bg-surface px-2.5 py-1.5 font-mono text-fg-muted hover:border-line-strong hover:text-fg transition-colors"
+                    >
+                        <span>
+                            1 USD = <strong className="text-fg">{rates.MZN} MZN</strong> · {rates.BRL} BRL · {rates.EUR} EUR
+                        </span>
+                        <ArrowRight className="h-3 w-3 text-accent-fg" />
+                    </Link>
+                </div>
+            </div>
+
+            {activeTab === 'overview' && (
+                <>
                     {isLoading || !kpis ? (
-                        <AdminLoadingState label="Calculando MRR, Saldo de Caixa, Burn Rate, Churn e Inadimplência..." />
+                        <AdminSkeletonGrid cards={4} />
                     ) : (
                         <>
-                            {/* 6 Core Executive CFO KPI Cards */}
-                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-5">
-                                {/* 1. MRR & ARR */}
-                                <Card className="p-5 border-line bg-surface space-y-3">
-                                    <div className="flex items-start justify-between">
-                                        <div>
-                                            <span className="text-[11px] font-bold uppercase tracking-wider text-fg-muted">
-                                                MRR (Receita Recorrente Mensal)
-                                            </span>
-                                            <div className="text-2xl font-black font-mono text-fg mt-1">
-                                                {formatUsd(kpis.mrrUsd)}
-                                            </div>
-                                        </div>
-                                        <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                                            <TrendingUp className="h-5 w-5" />
-                                        </div>
-                                    </div>
-                                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-line text-[11px]">
-                                        <div>
-                                            <div className="text-fg-subtle">ARR Anual</div>
-                                            <div className="font-mono font-bold text-fg">
-                                                {formatUsd(kpis.arrUsd)}
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <div className="text-fg-subtle">ARPU</div>
-                                            <div className="font-mono font-bold text-fg">
-                                                {formatUsd(kpis.arpuUsd)}
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <div className="text-fg-subtle">Pagos / Free / Trial</div>
-                                            <div className="font-mono font-bold text-accent-fg">
-                                                {kpis.activePaidSubscribers} / {kpis.activeFreeTierSubscribers ?? 0} / {kpis.activeTrialSubscribers}
-                                            </div>
-                                        </div>
-                                    </div>
-                                </Card>
-
-                                {/* 2. Saldo de Caixa */}
-                                <Card className="p-5 border-line bg-surface space-y-3">
-                                    <div className="flex items-start justify-between">
-                                        <div>
-                                            <span className="text-[11px] font-bold uppercase tracking-wider text-fg-muted">
-                                                Saldo de Caixa (USD)
-                                            </span>
-                                            <div
-                                                className={cn(
-                                                    'text-2xl font-black font-mono mt-1',
-                                                    kpis.cashBalanceUsd >= 0
-                                                        ? 'text-emerald-400'
-                                                        : 'text-rose-400',
-                                                )}
-                                            >
-                                                {formatUsd(kpis.cashBalanceUsd)}
-                                            </div>
-                                        </div>
-                                        <div className="p-2.5 rounded-xl bg-sky-500/10 text-sky-400 border border-sky-500/20">
-                                            <Wallet className="h-5 w-5" />
-                                        </div>
-                                    </div>
-                                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-line text-[11px]">
-                                        <div>
-                                            <div className="text-fg-subtle">Caixa Inicial</div>
-                                            <div className="font-mono font-bold text-fg">
-                                                {formatUsd(kpis.openingCashBalanceUsd)}
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <div className="text-fg-subtle">Entradas Totais</div>
-                                            <div className="font-mono font-bold text-emerald-400">
-                                                +{formatUsd(kpis.cumulativeInflowUsd)}
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <div className="text-fg-subtle">Saídas + Taxas</div>
-                                            <div className="font-mono font-bold text-rose-400">
-                                                -{formatUsd(kpis.cumulativeOutflowUsd)}
-                                            </div>
-                                        </div>
-                                    </div>
-                                </Card>
-
-                                {/* 3. Burn Rate & Runway */}
-                                <Card className="p-5 border-line bg-surface space-y-3">
-                                    <div className="flex items-start justify-between">
-                                        <div>
-                                            <span className="text-[11px] font-bold uppercase tracking-wider text-fg-muted">
-                                                Burn Rate &amp; Runway
-                                            </span>
-                                            <div className="text-2xl font-black font-mono text-fg mt-1">
-                                                {kpis.isCashFlowPositive
-                                                    ? '∞ Autossustentável'
-                                                    : `${kpis.runwayMonths ?? 0} meses`}
-                                            </div>
-                                        </div>
-                                        <div className="p-2.5 rounded-xl bg-amber-500/10 text-amber-400 border border-amber-500/20">
-                                            <Flame className="h-5 w-5" />
-                                        </div>
-                                    </div>
-                                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-line text-[11px]">
-                                        <div>
-                                            <div className="text-fg-subtle">Gross Burn/mês</div>
-                                            <div className="font-mono font-bold text-fg">
-                                                {formatUsd(kpis.grossBurnRateUsd)}
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <div className="text-fg-subtle">
-                                                {kpis.isCashFlowPositive ? 'Superávit/mês' : 'Net Burn/mês'}
-                                            </div>
-                                            <div
-                                                className={cn(
-                                                    'font-mono font-bold',
-                                                    kpis.isCashFlowPositive
-                                                        ? 'text-emerald-400'
-                                                        : 'text-rose-400',
-                                                )}
-                                            >
-                                                {kpis.isCashFlowPositive
-                                                    ? `+${formatUsd(kpis.monthlySurplusUsd)}`
-                                                    : formatUsd(kpis.netBurnRateUsd)}
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <div className="text-fg-subtle">Runway Zero-Rev</div>
-                                            <div className="font-mono font-bold text-fg">
-                                                {kpis.zeroRevenueRunwayMonths !== null
-                                                    ? `${kpis.zeroRevenueRunwayMonths}m`
-                                                    : '∞'}
-                                            </div>
-                                        </div>
-                                    </div>
-                                </Card>
-
-                                {/* 4. Pagamentos Sucedidos */}
-                                <Card className="p-5 border-line bg-surface space-y-3">
-                                    <div className="flex items-start justify-between">
-                                        <div>
-                                            <span className="text-[11px] font-bold uppercase tracking-wider text-fg-muted">
-                                                Pagamentos Sucedidos (Período)
-                                            </span>
-                                            <div className="text-2xl font-black font-mono text-emerald-400 mt-1">
-                                                {formatUsd(kpis.succeededPaymentsUsd)}
-                                            </div>
-                                        </div>
-                                        <div className="p-2.5 rounded-xl bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                                            <CheckCircle2 className="h-5 w-5" />
-                                        </div>
-                                    </div>
-                                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-line text-[11px]">
-                                        <div>
-                                            <div className="text-fg-subtle">Qtd. Aprovados</div>
-                                            <div className="font-mono font-bold text-fg">
-                                                {kpis.succeededPaymentsCount}
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <div className="text-fg-subtle">Taxa Aprovação</div>
-                                            <div className="font-mono font-bold text-emerald-400">
-                                                {kpis.paymentSuccessRatePct}%
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <div className="text-fg-subtle">Ticket Médio</div>
-                                            <div className="font-mono font-bold text-fg">
-                                                {formatUsd(kpis.avgTicketUsd)}
-                                            </div>
-                                        </div>
-                                    </div>
-                                </Card>
-
-                                {/* 5. Churn Financeiro */}
-                                <Card className="p-5 border-line bg-surface space-y-3">
-                                    <div className="flex items-start justify-between">
-                                        <div>
-                                            <span className="text-[11px] font-bold uppercase tracking-wider text-fg-muted">
-                                                Churn Financeiro (Período)
-                                            </span>
-                                            <div className="text-2xl font-black font-mono text-fg mt-1">
-                                                {kpis.financialChurnRatePct}%
-                                            </div>
-                                        </div>
-                                        <div className="p-2.5 rounded-xl bg-rose-500/10 text-rose-400 border border-rose-500/20">
-                                            <TrendingDown className="h-5 w-5" />
-                                        </div>
-                                    </div>
-                                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-line text-[11px]">
-                                        <div>
-                                            <div className="text-fg-subtle">MRR Perdido</div>
-                                            <div className="font-mono font-bold text-rose-400">
-                                                {formatUsd(kpis.churnedMrrUsd)}
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <div className="text-fg-subtle">Logo Churn</div>
-                                            <div className="font-mono font-bold text-fg">
-                                                {kpis.logoChurnRatePct}%
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <div className="text-fg-subtle">Cancel./Exp.</div>
-                                            <div className="font-mono font-bold text-fg">
-                                                {kpis.churnedSubscribersCount}
-                                            </div>
-                                        </div>
-                                    </div>
-                                </Card>
-
-                                {/* 6. Inadimplência (Falhados, Pendentes & Faturas) */}
-                                <Card className="p-5 border-rose-500/30 bg-rose-500/5 space-y-3">
-                                    <div className="flex items-start justify-between">
-                                        <div>
-                                            <span className="text-[11px] font-bold uppercase tracking-wider text-rose-400">
-                                                Inadimplência (Falhados &amp; Pendentes)
-                                            </span>
-                                            <div className="text-2xl font-black font-mono text-fg mt-1">
-                                                {formatUsd(kpis.delinquencyUsd)}
-                                            </div>
-                                        </div>
-                                        <div className="p-2.5 rounded-xl bg-rose-500/15 text-rose-400 border border-rose-500/30">
-                                            <AlertTriangle className="h-5 w-5" />
-                                        </div>
-                                    </div>
-                                    <div className="grid grid-cols-3 gap-2 pt-2 border-t border-rose-500/20 text-[11px]">
-                                        <div>
-                                            <div className="text-fg-subtle">Pendentes</div>
-                                            <div className="font-mono font-bold text-amber-400">
-                                                {kpis.pendingPaymentsCount} ({formatUsd(kpis.pendingPaymentsUsd)})
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <div className="text-fg-subtle">Falhados</div>
-                                            <div className="font-mono font-bold text-rose-400">
-                                                {kpis.failedPaymentsCount} ({formatUsd(kpis.failedPaymentsUsd)})
-                                            </div>
-                                        </div>
-                                        <div>
-                                            <div className="text-fg-subtle">Faturas CRM</div>
-                                            <div className="font-mono font-bold text-fg">
-                                                {kpis.overdueInvoicesCount} ({formatUsd(kpis.overdueInvoicesUsd)})
-                                            </div>
-                                        </div>
-                                    </div>
-                                    <div className="pt-1 flex items-center justify-between text-[11px]">
-                                        <span className="text-fg-muted">
-                                            Taxa Inadimplência: <strong className="text-fg">{kpis.delinquencyRatePct}%</strong>
-                                        </span>
-                                        <Link
-                                            to="/admin/crm"
-                                            className="font-bold text-accent-fg hover:underline flex items-center gap-1"
-                                        >
-                                            Cobrar no CRM <ArrowRight className="h-3 w-3" />
-                                        </Link>
-                                    </div>
-                                </Card>
-                            </div>
-
-                            {/* Charts Row */}
-                            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-                                <AdminSectionCard
-                                    title="Receita Realizada Diária (USD)"
-                                    subtitle={`Equivalente MZN no período: ${formatLocalFromUsd(kpis.succeededPaymentsUsd, 'MZN', rates)}`}
-                                    icon={<DollarSign className="h-4 w-4" />}
-                                >
-                                    <div className="h-64">
-                                        <Line options={baseChartOptions} data={revenueChartData} />
-                                    </div>
-                                </AdminSectionCard>
-
-                                <AdminSectionCard
-                                    title="Volume de Transações Sucedidas por Tipo"
-                                    subtitle="Novas subscrições, renovações e upgrades confirmados"
+                            {/* 4 Concentrated Executive CFO KPI Cards */}
+                            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4">
+                                <AdminStatCard
+                                    label="MRR Pago (USD)"
+                                    value={formatUsd(kpis.mrrUsd)}
+                                    delta={{ value: `ARR ${formatUsd(kpis.arrUsd)}`, neutral: true }}
+                                    hint={`${kpis.activePaidSubscribers} pagos · ${kpis.activeFreeTierSubscribers ?? 0} free · ${kpis.activeTrialSubscribers} trial`}
                                     icon={<TrendingUp className="h-4 w-4" />}
-                                >
-                                    <div className="h-64">
-                                        <Bar
-                                            options={{
-                                                ...baseChartOptions,
-                                                plugins: {
-                                                    ...baseChartOptions.plugins,
-                                                    legend: {
-                                                        display: true,
-                                                        labels: { color: ct.label, font: { size: 11 } },
-                                                    },
-                                                },
-                                            }}
-                                            data={txVolumeChartData}
-                                        />
-                                    </div>
-                                </AdminSectionCard>
+                                    tone="accent"
+                                />
+                                <AdminStatCard
+                                    label="Saldo de Caixa"
+                                    value={formatUsd(kpis.cashBalanceUsd)}
+                                    delta={{
+                                        value: kpis.isCashFlowPositive
+                                            ? 'Fluxo +'
+                                            : `Runway ${kpis.runwayMonths ?? 0}m`,
+                                        positive: Boolean(kpis.isCashFlowPositive),
+                                    }}
+                                    hint={`+${formatUsd(kpis.cumulativeInflowUsd)} ent. · -${formatUsd(kpis.cumulativeOutflowUsd)} saídas`}
+                                    icon={<Wallet className="h-4 w-4" />}
+                                    tone={kpis.cashBalanceUsd >= 0 ? 'info' : 'danger'}
+                                />
+                                <AdminStatCard
+                                    label="Pagamentos Sucedidos"
+                                    value={formatUsd(kpis.succeededPaymentsUsd)}
+                                    delta={{
+                                        value: `${kpis.paymentSuccessRatePct}% aprov.`,
+                                        positive: Number(kpis.paymentSuccessRatePct) >= 70,
+                                    }}
+                                    hint={`${kpis.succeededPaymentsCount} aprovados · Ticket ${formatUsd(kpis.avgTicketUsd)}`}
+                                    icon={<CheckCircle2 className="h-4 w-4" />}
+                                    tone="accent"
+                                />
+                                <AdminStatCard
+                                    label="Inadimplência & Churn"
+                                    value={formatUsd(kpis.delinquencyUsd)}
+                                    delta={{
+                                        value: `Churn ${kpis.financialChurnRatePct}%`,
+                                        positive: Number(kpis.financialChurnRatePct) <= 5,
+                                    }}
+                                    hint={`${kpis.pendingPaymentsCount} pend · ${kpis.failedPaymentsCount} falh · ${kpis.overdueInvoicesCount} fat.`}
+                                    icon={<AlertTriangle className="h-4 w-4" />}
+                                    tone={kpis.delinquencyUsd > 0 ? 'danger' : 'default'}
+                                />
                             </div>
 
-                            {/* Breakdowns Row */}
-                            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-                                <AdminSectionCard
-                                    title="Receita por Método de Pagamento (USD)"
-                                    icon={<CreditCard className="h-4 w-4" />}
-                                >
-                                    <div className="h-56">
-                                        <Pie options={pieOptions} data={methodsPieData} />
+                            {/* Compact Treasury & Runway Metrics Strip */}
+                            <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 rounded-xl border border-line/80 bg-surface px-4 py-3 text-xs">
+                                <div>
+                                    <div className="text-[11px] text-fg-muted">Gross Burn / mês</div>
+                                    <div className="mt-0.5 font-mono font-bold text-fg tabular-nums">
+                                        {formatUsd(kpis.grossBurnRateUsd)}
                                     </div>
-                                    <div className="mt-4 space-y-1.5 border-t border-line pt-3 text-xs">
-                                        {methodRows.map((m) => (
-                                            <div key={m.method} className="flex justify-between">
-                                                <span className="text-fg-muted">
-                                                    {m.label} ({m.count}x)
-                                                </span>
-                                                <span className="font-mono font-bold text-fg">
-                                                    {formatUsd(m.revenueUsd)} ({m.sharePct}%)
-                                                </span>
-                                            </div>
-                                        ))}
+                                </div>
+                                <div>
+                                    <div className="text-[11px] text-fg-muted">
+                                        {kpis.isCashFlowPositive ? 'Superávit / mês' : 'Net Burn / mês'}
+                                    </div>
+                                    <div
+                                        className={cn(
+                                            'mt-0.5 font-mono font-bold tabular-nums',
+                                            kpis.isCashFlowPositive ? 'text-accent-fg' : 'text-danger-fg',
+                                        )}
+                                    >
+                                        {kpis.isCashFlowPositive
+                                            ? `+${formatUsd(kpis.monthlySurplusUsd)}`
+                                            : formatUsd(kpis.netBurnRateUsd)}
+                                    </div>
+                                </div>
+                                <div>
+                                    <div className="text-[11px] text-fg-muted">MRR Perdido (Churn)</div>
+                                    <div className="mt-0.5 font-mono font-bold text-danger-fg tabular-nums">
+                                        {formatUsd(kpis.churnedMrrUsd)} ({kpis.churnedSubscribersCount})
+                                    </div>
+                                </div>
+                                <div className="flex items-center justify-between gap-2">
+                                    <div>
+                                        <div className="text-[11px] text-fg-muted">Faturas CRM Abertas</div>
+                                        <div className="mt-0.5 font-mono font-bold text-fg tabular-nums">
+                                            {formatUsd(kpis.overdueInvoicesUsd)} ({kpis.overdueInvoicesCount})
+                                        </div>
+                                    </div>
+                                    <Link
+                                        to="/admin/crm"
+                                        className="text-[11px] font-semibold text-accent-fg hover:underline shrink-0"
+                                    >
+                                        Cobrar →
+                                    </Link>
+                                </div>
+                            </div>
+
+                            {/* Apex 8/4 Main Chart Split */}
+                            <div className="grid grid-cols-1 lg:grid-cols-12 gap-5">
+                                <AdminSectionCard
+                                    className="lg:col-span-8"
+                                    title="Fluxo Financeiro Diário (USD)"
+                                    subtitle={`Equivalente MZN: ${formatLocalFromUsd(kpis.succeededPaymentsUsd, 'MZN', rates)}`}
+                                    icon={<DollarSign className="h-4 w-4" />}
+                                    actions={
+                                        <div className="inline-flex rounded-lg border border-line/80 bg-surface-2/70 p-0.5 text-[11px]">
+                                            <button
+                                                type="button"
+                                                onClick={() => setChartView('revenue')}
+                                                className={cn(
+                                                    'rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer',
+                                                    chartView === 'revenue'
+                                                        ? 'bg-surface text-fg font-semibold shadow-xs'
+                                                        : 'text-fg-muted hover:text-fg',
+                                                )}
+                                            >
+                                                Receita USD
+                                            </button>
+                                            <button
+                                                type="button"
+                                                onClick={() => setChartView('volume')}
+                                                className={cn(
+                                                    'rounded-md px-2.5 py-1 font-medium transition-colors cursor-pointer',
+                                                    chartView === 'volume'
+                                                        ? 'bg-surface text-fg font-semibold shadow-xs'
+                                                        : 'text-fg-muted hover:text-fg',
+                                                )}
+                                            >
+                                                Volume por Tipo
+                                            </button>
+                                        </div>
+                                    }
+                                >
+                                    <div className="h-64">
+                                        {chartView === 'revenue' ? (
+                                            <Line
+                                                options={createApexChartOptions<'line'>(ct, { currencyPrefix: '$' })}
+                                                data={revenueChartData}
+                                            />
+                                        ) : (
+                                            <Bar
+                                                options={createApexChartOptions<'bar'>(ct, {
+                                                    showLegend: true,
+                                                    stacked: true,
+                                                })}
+                                                data={txVolumeChartData}
+                                            />
+                                        )}
                                     </div>
                                 </AdminSectionCard>
 
                                 <AdminSectionCard
-                                    title="Saúde dos Pagamentos & Cobranças"
+                                    className="lg:col-span-4"
+                                    title="Saúde de Cobranças"
+                                    subtitle="Status dos checkouts e faturas"
                                     icon={<PieChart className="h-4 w-4" />}
                                 >
-                                    <div className="h-56">
-                                        <Doughnut options={pieOptions} data={statusDoughnutData} />
+                                    <div className="h-44">
+                                        <Doughnut
+                                            options={createApexDoughnutOptions(ct, {
+                                                showLegend: false,
+                                                cutout: '72%',
+                                            })}
+                                            data={statusDoughnutData}
+                                        />
                                     </div>
-                                </AdminSectionCard>
-
-                                <AdminSectionCard
-                                    title="Receita & MRR por Plano"
-                                    icon={<Activity className="h-4 w-4" />}
-                                >
-                                    <div className="space-y-3">
-                                        {(overview?.revenueByTier || []).map((t: any) => (
-                                            <div
-                                                key={t.tier}
-                                                className="rounded-xl border border-line bg-canvas p-3 space-y-1"
-                                            >
-                                                <div className="flex items-center justify-between">
-                                                    <span className="font-bold text-fg text-sm">
-                                                        {t.tier}
-                                                    </span>
-                                                    <AdminBadge tone="success">
-                                                        {t.activeCount} ativos
-                                                    </AdminBadge>
-                                                </div>
-                                                <div className="flex justify-between text-xs text-fg-muted">
-                                                    <span>MRR Mensal:</span>
-                                                    <span className="font-mono font-bold text-accent-fg">
-                                                        {formatUsd(t.mrrUsd)}
-                                                    </span>
-                                                </div>
-                                                <div className="flex justify-between text-xs text-fg-muted">
-                                                    <span>Receita no Período:</span>
-                                                    <span className="font-mono font-bold text-fg">
-                                                        {formatUsd(t.revenueUsd)}
-                                                    </span>
-                                                </div>
-                                            </div>
-                                        ))}
+                                    <div className="mt-4 grid grid-cols-2 gap-2 border-t border-line/60 pt-3 text-xs">
+                                        <div className="flex items-center justify-between rounded-lg bg-surface-2/40 px-2.5 py-1.5">
+                                            <span className="text-fg-muted">Sucedidos</span>
+                                            <span className="font-mono font-bold text-accent-fg">{statuses.succeeded}</span>
+                                        </div>
+                                        <div className="flex items-center justify-between rounded-lg bg-surface-2/40 px-2.5 py-1.5">
+                                            <span className="text-fg-muted">Pendentes</span>
+                                            <span className="font-mono font-bold text-amber-500">{statuses.pending}</span>
+                                        </div>
+                                        <div className="flex items-center justify-between rounded-lg bg-surface-2/40 px-2.5 py-1.5">
+                                            <span className="text-fg-muted">Falhados</span>
+                                            <span className="font-mono font-bold text-danger-fg">{statuses.failed}</span>
+                                        </div>
+                                        <div className="flex items-center justify-between rounded-lg bg-surface-2/40 px-2.5 py-1.5">
+                                            <span className="text-fg-muted">Faturas</span>
+                                            <span className="font-mono font-bold text-fg">{statuses.overdueInvoices}</span>
+                                        </div>
                                     </div>
                                 </AdminSectionCard>
                             </div>
 
-                            {/* Revenue by Gateway Breakdown */}
-                            <AdminSectionCard
-                                title="Receita por Gateway (USD)"
-                                subtitle="Distribuição exata das entradas aprovadas por processador (Stripe, ePay, NOWPayments, DebitoPay)"
-                                icon={<Globe className="h-4 w-4" />}
-                            >
-                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                                    {(overview?.revenueByGateway || []).length === 0 ? (
-                                        <div className="col-span-full text-xs text-fg-muted py-4 text-center">
-                                            Nenhuma transação liquidada neste período.
-                                        </div>
+                            {/* Unified 3-Column Distribution Row (No Duplicates) */}
+                            <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                                <AdminSectionCard
+                                    title="Receita por Gateway"
+                                    subtitle="Processadores liquidados"
+                                    icon={<Globe className="h-4 w-4" />}
+                                >
+                                    {gatewayRows.length === 0 ? (
+                                        <p className="text-xs text-fg-muted py-4 text-center">
+                                            Sem transações liquidadas no período.
+                                        </p>
                                     ) : (
-                                        (overview?.revenueByGateway || []).map((g: any) => (
-                                            <div
-                                                key={g.gateway}
-                                                className="rounded-xl border border-line bg-canvas p-3.5 space-y-2"
-                                            >
-                                                <div className="flex items-center justify-between gap-2">
-                                                    <span className="font-bold text-xs text-fg uppercase tracking-wide">
-                                                        {g.label}
-                                                    </span>
-                                                    <AdminBadge tone="info">{g.sharePct}%</AdminBadge>
-                                                </div>
-                                                <div className="font-mono text-lg font-bold text-fg">
-                                                    {formatUsd(g.revenueUsd)}
-                                                </div>
-                                                <div className="text-[11px] text-fg-subtle">
-                                                    {g.count} pagamento{g.count === 1 ? '' : 's'} confirmado{g.count === 1 ? '' : 's'}
-                                                </div>
-                                            </div>
-                                        ))
+                                        <div className="space-y-3">
+                                            {gatewayRows.map((g) => (
+                                                <AdminProgressRow
+                                                    key={g.gateway}
+                                                    label={g.label}
+                                                    sublabel={`${g.count}x`}
+                                                    value={formatUsd(g.revenueUsd)}
+                                                    percent={Number(g.sharePct || 0)}
+                                                    tone="accent"
+                                                />
+                                            ))}
+                                        </div>
                                     )}
-                                </div>
-                            </AdminSectionCard>
+                                </AdminSectionCard>
+
+                                <AdminSectionCard
+                                    title="Receita por Método"
+                                    subtitle="Canais de pagamento"
+                                    icon={<CreditCard className="h-4 w-4" />}
+                                >
+                                    {methodRows.length === 0 ? (
+                                        <p className="text-xs text-fg-muted py-4 text-center">
+                                            Sem métodos registados no período.
+                                        </p>
+                                    ) : (
+                                        <div className="space-y-3">
+                                            {methodRows.map((m) => (
+                                                <AdminProgressRow
+                                                    key={m.method}
+                                                    label={m.label}
+                                                    sublabel={`${m.count}x`}
+                                                    value={formatUsd(m.revenueUsd)}
+                                                    percent={Number(m.sharePct || 0)}
+                                                    tone="info"
+                                                />
+                                            ))}
+                                        </div>
+                                    )}
+                                </AdminSectionCard>
+
+                                <AdminSectionCard
+                                    title="MRR & Receita por Plano"
+                                    subtitle="Distribuição por tier"
+                                    icon={<Activity className="h-4 w-4" />}
+                                >
+                                    {tierRows.length === 0 ? (
+                                        <p className="text-xs text-fg-muted py-4 text-center">
+                                            Sem planos ativos no período.
+                                        </p>
+                                    ) : (
+                                        <div className="space-y-3">
+                                            {tierRows.map((t) => {
+                                                const sharePct =
+                                                    totalTierRev > 0
+                                                        ? (Number(t.revenueUsd || 0) / totalTierRev) * 100
+                                                        : 0;
+                                                return (
+                                                    <AdminProgressRow
+                                                        key={t.tier}
+                                                        label={t.tier}
+                                                        sublabel={`${t.activeCount} ativos · MRR ${formatUsd(t.mrrUsd)}`}
+                                                        value={formatUsd(t.revenueUsd)}
+                                                        percent={sharePct}
+                                                        tone="accent"
+                                                    />
+                                                );
+                                            })}
+                                        </div>
+                                    )}
+                                </AdminSectionCard>
+                            </div>
                         </>
                     )}
                 </>
@@ -823,16 +637,15 @@ export const AdminFinance = () => {
             {activeTab === 'ledger' && <ImmutableLedgerView />}
             {activeTab === 'calendar' && <EarningsCalendar />}
 
-            {/* Treasury & Finance Settings Modal */}
             <Modal
                 isOpen={isSettingsOpen}
                 onClose={() => setIsSettingsOpen(false)}
-                title="Configurar Saldo Inicial de Caixa, Taxas & Meta (USD)"
+                title="Caixa Inicial, Taxas & Meta (USD)"
             >
                 <form onSubmit={handleSaveSettings} className="space-y-4 text-xs">
                     <div>
                         <label className="block font-semibold text-fg-muted mb-1">
-                            Saldo Inicial de Caixa / Tesouraria (USD)
+                            Saldo Inicial de Caixa (USD)
                         </label>
                         <input
                             type="number"
@@ -842,14 +655,11 @@ export const AdminFinance = () => {
                             className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-sm font-mono text-fg"
                             required
                         />
-                        <p className="text-[11px] text-fg-subtle mt-1">
-                            Somado às entradas confirmadas e subtraído das despesas/folha pagas para calcular o Saldo de Caixa e Runway.
-                        </p>
                     </div>
                     <div className="grid grid-cols-2 gap-3">
                         <div>
                             <label className="block font-semibold text-fg-muted mb-1">
-                                Meta Mensal Atual (USD)
+                                Meta Mensal (USD)
                             </label>
                             <input
                                 type="number"
@@ -884,7 +694,7 @@ export const AdminFinance = () => {
                             Cancelar
                         </Button>
                         <Button type="submit" variant="brand" isLoading={savingSettings}>
-                            Salvar Configurações
+                            Salvar
                         </Button>
                     </div>
                 </form>
