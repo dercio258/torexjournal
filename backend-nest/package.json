@@ -26,7 +26,9 @@
         "ml:train-behavior": "..\\quant-engine\\.venv\\Scripts\\python.exe ..\\quant-engine\\scripts\\build_and_train_behavior_ml.py",
         "epay:service": "node src/payment/paymentgateways/epay/src/server.js",
         "finance:audit": "node scripts/audit-and-clean-finance.js --dry-run",
-        "finance:clean": "node scripts/audit-and-clean-finance.js --apply"
+        "finance:clean": "node scripts/audit-and-clean-finance.js --apply",
+        "trial:invite:dry": "ts-node -r tsconfig-paths/register src/scripts/send-free-trial-invite.ts --dry-run",
+        "trial:invite:send": "ts-node -r tsconfig-paths/register src/scripts/send-free-trial-invite.ts --send"
     },
     "dependencies": {
         "@clickhouse/client": "^1.23.0",

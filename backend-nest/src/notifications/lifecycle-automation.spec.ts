@@ -69,6 +69,9 @@ describe('LifecycleAutomationService', () => {
         const pushLogRepo: any = {
             find: jest.fn().mockResolvedValue([{ status: 'CLICKED' }, { status: 'SENT' }]),
         };
+        const subscriptionRepo: any = {
+            find: jest.fn().mockResolvedValue([]),
+        };
 
         const service = new LifecycleAutomationService(
             templateRepo,
@@ -82,6 +85,7 @@ describe('LifecycleAutomationService', () => {
             pushProducer,
             pushSubRepo,
             pushLogRepo,
+            subscriptionRepo,
         );
 
         return {
@@ -90,6 +94,7 @@ describe('LifecycleAutomationService', () => {
             userRepo,
             accountRepo,
             tradeRepo,
+            subscriptionRepo,
             emailProducer,
             alertsService,
             notificationsService,
@@ -97,21 +102,29 @@ describe('LifecycleAutomationService', () => {
         };
     }
 
-    it('seeds all 10 CRM system templates and renders clean preview HTML without raw placeholders', async () => {
+    it('seeds all 18 CRM system templates cleanly without raw placeholders or technical terms', async () => {
         const h = createHarness();
         const telemetry = await h.service.listTemplatesWithTelemetry();
-        expect(telemetry.templates).toHaveLength(10);
+        expect(telemetry.templates).toHaveLength(18);
         expect(telemetry.summary.activePushUsers).toBe(2);
         expect(telemetry.summary.pushClickRate).toBe(50);
+
+        for (const tpl of telemetry.templates) {
+            const combined = `${tpl.name} ${tpl.subject} ${tpl.headline} ${tpl.body} ${tpl.pushTitle} ${tpl.pushBody}`.toLowerCase();
+            expect(combined).not.toContain('campanha');
+            expect(combined).not.toContain('dia(s)');
+            expect(combined).not.toContain('script');
+            expect(combined).not.toContain('guardrail');
+        }
 
         const preview = await h.service.previewTemplate('INACTIVE_NO_LOGIN_D7');
         expect(preview.subject).not.toContain('{{');
         expect(preview.html).toContain('<!DOCTYPE html>');
-        expect(preview.html).toContain('7');
+        expect(preview.html).toContain('7 dias');
         expect(preview.pushTitle.length).toBeGreaterThan(5);
     });
 
-    it('triggers highest 7-day inactivity milestone (D7) + no-account onboarding + stale sync and respects cooldown', async () => {
+    it('triggers highest 7-day inactivity milestone (D7) + stale sync with strict 1-message/day cap and cooldown', async () => {
         const h = createHarness();
         const eightDaysAgo = new Date(Date.now() - 8 * 86_400_000);
         const fourDaysAgo = new Date(Date.now() - 4 * 86_400_000);
@@ -124,6 +137,7 @@ describe('LifecycleAutomationService', () => {
                 lastLoginAt: eightDaysAgo,
                 lastActiveAt: eightDaysAgo,
                 createdAt: eightDaysAgo,
+                hasUsedTrial: true,
                 notificationPreferences: {},
             },
             {
@@ -133,6 +147,7 @@ describe('LifecycleAutomationService', () => {
                 lastLoginAt: new Date(),
                 lastActiveAt: new Date(),
                 createdAt: eightDaysAgo,
+                hasUsedTrial: true,
                 notificationPreferences: {},
             },
         ]);
@@ -157,13 +172,14 @@ describe('LifecycleAutomationService', () => {
         const sweep1 = await h.service.runDailyRetentionAndSyncSweep();
         expect(sweep1.evaluatedUsers).toBe(2);
         expect(sweep1.dispatchedByTrigger.INACTIVE_NO_LOGIN_D7).toBe(1);
-        expect(sweep1.dispatchedByTrigger.REGISTERED_NO_ACCOUNT_48H).toBe(1);
+        // u-inactive-7d já recebeu 1 mensagem hoje (D7), não deve receber a segunda no mesmo dia
+        expect(sweep1.dispatchedByTrigger.REGISTERED_NO_ACCOUNT_48H).toBeUndefined();
         expect(sweep1.dispatchedByTrigger.SYNC_STALE_72H).toBe(1);
         expect(sweep1.dispatchedByTrigger.INACTIVE_NO_LOGIN_D1).toBeUndefined();
-        expect(h.emailProducer.enqueue).toHaveBeenCalledTimes(3);
-        expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledTimes(3);
+        expect(h.emailProducer.enqueue).toHaveBeenCalledTimes(2);
+        expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledTimes(2);
 
-        // Second sweep immediately after should be deduplicated by cooldown
+        // Second sweep immediately after should be deduplicated by cooldown / daily cap
         h.accountRepo.find
             .mockResolvedValueOnce([])
             .mockResolvedValueOnce([
@@ -276,5 +292,126 @@ describe('LifecycleAutomationService', () => {
         );
 
         expect(h.emailProducer.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('invites eligible no-plan/no-trial users cleanly and obeys expired-plan cadence (D1-D3, 5d pause, D8, D14, D30)', async () => {
+        const h = createHarness();
+        const now = Date.now();
+        const makeDaysAgo = (d: number) => new Date(now - d * 86_400_000 - 3600_000);
+
+        const users = [
+            {
+                id: 'u-trial-invite',
+                name: 'Sofia Novo',
+                email: 'sofia@example.com',
+                createdAt: makeDaysAgo(10),
+                lastLoginAt: makeDaysAgo(10),
+                hasUsedTrial: false,
+                notificationPreferences: {},
+            },
+            {
+                id: 'u-exp-d1',
+                name: 'Bruno D1',
+                email: 'd1@example.com',
+                createdAt: makeDaysAgo(40),
+                lastLoginAt: makeDaysAgo(2),
+                hasUsedTrial: true,
+                notificationPreferences: {},
+            },
+            {
+                id: 'u-exp-d3',
+                name: 'Clara D3',
+                email: 'd3@example.com',
+                createdAt: makeDaysAgo(45),
+                lastLoginAt: makeDaysAgo(4),
+                hasUsedTrial: true,
+                notificationPreferences: {},
+            },
+            {
+                id: 'u-exp-pause-d5',
+                name: 'Daniel Pausa',
+                email: 'd5@example.com',
+                createdAt: makeDaysAgo(50),
+                lastLoginAt: makeDaysAgo(6),
+                hasUsedTrial: true,
+                notificationPreferences: {},
+            },
+            {
+                id: 'u-exp-d8',
+                name: 'Eva D8',
+                email: 'd8@example.com',
+                createdAt: makeDaysAgo(60),
+                lastLoginAt: makeDaysAgo(9),
+                hasUsedTrial: true,
+                notificationPreferences: {},
+            },
+            {
+                id: 'u-exp-d14',
+                name: 'Filipe D14',
+                email: 'd14@example.com',
+                createdAt: makeDaysAgo(70),
+                lastLoginAt: makeDaysAgo(15),
+                hasUsedTrial: true,
+                notificationPreferences: {},
+            },
+            {
+                id: 'u-exp-d30',
+                name: 'Gabi D30',
+                email: 'd30@example.com',
+                createdAt: makeDaysAgo(90),
+                lastLoginAt: makeDaysAgo(31),
+                hasUsedTrial: true,
+                notificationPreferences: {},
+            },
+        ];
+
+        h.userRepo.find.mockResolvedValue(users);
+        h.accountRepo.find.mockResolvedValue([]);
+        h.subscriptionRepo.find.mockImplementation(async ({ where }: any) => {
+            const uid = where?.userId;
+            const daysByUid: Record<string, number> = {
+                'u-exp-d1': 1,
+                'u-exp-d3': 3,
+                'u-exp-pause-d5': 5,
+                'u-exp-d8': 8,
+                'u-exp-d14': 14,
+                'u-exp-d30': 30,
+            };
+            const d = daysByUid[uid];
+            if (!d) return [];
+            return [
+                {
+                    id: `sub-${uid}`,
+                    userId: uid,
+                    status: 'EXPIRED',
+                    paymentMethod: 'STRIPE',
+                    paymentReference: `PAY_${uid}`,
+                    currentPeriodEnd: makeDaysAgo(d),
+                    planConfig: { tier: 'PRO' },
+                },
+            ];
+        });
+
+        const res = await h.service.runDailyRetentionAndSyncSweep();
+
+        expect(res.dispatchedByTrigger.FREE_TRIAL_INVITE_ELIGIBLE).toBe(1);
+        expect(res.dispatchedByTrigger.EXPIRED_WINBACK_D1).toBe(1);
+        expect(res.dispatchedByTrigger.EXPIRED_WINBACK_D3).toBe(1);
+        expect(res.dispatchedByTrigger.EXPIRED_WINBACK_D8).toBe(1);
+        expect(res.dispatchedByTrigger.EXPIRED_WINBACK_D14).toBe(1);
+        expect(res.dispatchedByTrigger.EXPIRED_WINBACK_D30).toBe(1);
+        // u-exp-pause-d5 (dia 5 após expirar) permanece na pausa de 5 dias (total = 6 envios)
+        expect(res.totalDispatched).toBe(6);
+
+        // Sofia (sem plano e sem trial) recebe o e-mail dedicado FREE_TRIAL_INVITATION
+        expect(h.emailProducer.enqueue).toHaveBeenCalledWith(
+            'sofia@example.com',
+            'FREE_TRIAL_INVITATION',
+            expect.objectContaining({
+                userName: 'Sofia Novo',
+                pricingUrl: '/dashboard?plans=1',
+            }),
+            expect.any(Object),
+        );
     });
 });

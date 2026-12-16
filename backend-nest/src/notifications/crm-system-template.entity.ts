@@ -7,7 +7,13 @@ import {
     Index,
 } from 'typeorm';
 
-export type CrmTemplateCategory = 'RETENTION_7D' | 'ONBOARDING' | 'SYNC' | 'BEHAVIORAL';
+export type CrmTemplateCategory =
+    | 'RETENTION_7D'
+    | 'ONBOARDING'
+    | 'SYNC'
+    | 'BEHAVIORAL'
+    | 'WINBACK_EXPIRED'
+    | 'TRIAL_INVITE';
 export type CrmTriggerUnit = 'days' | 'hours' | 'trades' | 'event';
 
 @Entity('crm_system_templates')

@@ -33,7 +33,13 @@ interface CrmSystemTemplate {
     key: string;
     name: string;
     description: string | null;
-    category: 'RETENTION_7D' | 'ONBOARDING' | 'SYNC' | 'BEHAVIORAL';
+    category:
+        | 'RETENTION_7D'
+        | 'ONBOARDING'
+        | 'SYNC'
+        | 'BEHAVIORAL'
+        | 'WINBACK_EXPIRED'
+        | 'TRIAL_INVITE';
     triggerUnit: 'days' | 'hours' | 'trades' | 'event';
     triggerValue: number;
     cooldownHours: number;
@@ -70,8 +76,10 @@ const CATEGORY_META: Record<
     { label: string; tone: 'neutral' | 'success' | 'warning' | 'danger' | 'info' | 'accent' }
 > = {
     ALL: { label: 'Todos', tone: 'info' },
+    TRIAL_INVITE: { label: 'Convite Gratuito', tone: 'success' },
+    WINBACK_EXPIRED: { label: 'Planos Expirados', tone: 'accent' },
     RETENTION_7D: { label: 'Retencao 7 Dias', tone: 'warning' },
-    ONBOARDING: { label: 'Onboarding', tone: 'success' },
+    ONBOARDING: { label: 'Primeiros Passos', tone: 'success' },
     SYNC: { label: 'Sincronizacao', tone: 'info' },
     BEHAVIORAL: { label: 'Comportamental', tone: 'danger' },
 };
