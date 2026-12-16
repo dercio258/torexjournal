@@ -435,13 +435,15 @@ describe('Phase 8: Persistent Session UUID Routing & DB Recovery', () => {
         expect(stillProcessing.status).toBe('PROCESSING');
         expect(messages.length).toBe(0);
 
-        // 425 segundos decorridos (>= 420s): deve marcar FAILED com motivo TIMEOUT
+        // 425 segundos decorridos (>= 420s): deve marcar FAILED com motivo TIMEOUT sem mensagem fallback
         const jobRef = jobs.get(jobId)!;
         jobRef.createdAt = new Date(Date.now() - 425_000);
         const timedOutRes: any = await chatService.getJobStatus(uid, jobId);
         expect(timedOutRes.status).toBe('FAILED');
         expect(timedOutRes.errorReason).toBe('TIMEOUT');
-        expect(timedOutRes.assistantMessage?.intent).toBe('support_fallback');
+        expect(timedOutRes.errorMessage).toBeNull();
+        expect(timedOutRes.assistantMessage).toBeNull();
+        expect(messages.length).toBe(0);
     });
 
     it('7. enqueueMessage lança InternalServerErrorException em falha real de servidor em vez de fallback instantâneo', async () => {

@@ -2,10 +2,8 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
 import {
-    ArrowLeft,
     Check,
     CheckCircle,
-    Copy,
     Crown,
     Loader2,
     Share2,
@@ -90,26 +88,31 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
         tier: string | null;
     } | null>(null);
 
-    // Optional invite/share prompt for Free Trial activation (zero wait, button always unlocked)
-    const [trialGatePlan, setTrialGatePlan] = useState<WorkspacePlanConfig | null>(null);
+    // Granted-trial confirmation state (single-click activation, zero intermediate confirmation)
+    const [grantedTrial, setGrantedTrial] = useState<{
+        tier: 'BASIC' | 'PRO' | 'PREMIUM';
+        planTitle: string;
+        trialDays: number;
+        expiresAt: string | null;
+    } | null>(null);
+    const [isEnteringAfterTrial, setIsEnteringAfterTrial] = useState(false);
     const [referralShareUrl, setReferralShareUrl] = useState<string>(() =>
         typeof window !== 'undefined' ? `${window.location.origin}/register` : 'https://torexjournal.com/register',
     );
-    const [hasSharedForTrial, setHasSharedForTrial] = useState(false);
-    const [copiedShareLink, setCopiedShareLink] = useState(false);
+    const [inviteCopied, setInviteCopied] = useState(false);
 
     const effectiveTrialAvailable = canOfferTrial && !localTrialDisabled;
 
     useEffect(() => {
         if (!isOpen) {
-            setTrialGatePlan(null);
-            setHasSharedForTrial(false);
-            setCopiedShareLink(false);
+            setGrantedTrial(null);
+            setIsEnteringAfterTrial(false);
+            setInviteCopied(false);
         }
     }, [isOpen]);
 
     useEffect(() => {
-        if (!trialGatePlan || !user) return;
+        if (!grantedTrial || !user) return;
         let active = true;
         api.get('/referrals/me', { params: { context: 'trial' } })
             .then((res) => {
@@ -123,7 +126,7 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
         return () => {
             active = false;
         };
-    }, [trialGatePlan, user]);
+    }, [grantedTrial, user]);
 
     useEffect(() => {
         if (!isOpen || !user?.id) return;
@@ -158,7 +161,9 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
         if (!isOpen) return;
         const onKeyDown = (e: KeyboardEvent) => {
             if (e.key === 'Escape') {
-                if (dismissible && onClose) {
+                if (grantedTrial) {
+                    void finishTrialEntry();
+                } else if (dismissible && onClose) {
                     onClose();
                 } else {
                     e.preventDefault();
@@ -168,7 +173,7 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
         };
         window.addEventListener('keydown', onKeyDown, true);
         return () => window.removeEventListener('keydown', onKeyDown, true);
-    }, [isOpen, dismissible, onClose]);
+    }, [isOpen, dismissible, onClose, grantedTrial]);
 
     useEffect(() => {
         setPlans((prev) => normalizeWorkspacePlansCatalog(prev, isEn));
@@ -249,9 +254,43 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
             trialOptionByTier[tierUpper] === 'TRIAL';
 
         if (selectedTrial) {
-            setHasSharedForTrial(false);
-            setCopiedShareLink(false);
-            setTrialGatePlan(plan);
+            if (activatingTrialTier) return;
+            setActivatingTrialTier(tierUpper);
+            setTrialError(null);
+            try {
+                const res = await api.post('/subscription/activate-trial', { tier: tierUpper });
+                try {
+                    localStorage.setItem('torex_trial_modal_seen', '1');
+                } catch {
+                    // ignore storage errors
+                }
+                const resolvedTier = (String(res.data?.tier || tierUpper).toUpperCase() as
+                    | 'BASIC'
+                    | 'PRO'
+                    | 'PREMIUM');
+                const resolvedDays = Number(res.data?.trialDays) || tierTrialDays;
+                const resolvedTitle = getPlanDisplayMeta(resolvedTier).title;
+                setInviteCopied(false);
+                setGrantedTrial({
+                    tier: resolvedTier,
+                    planTitle: resolvedTitle,
+                    trialDays: resolvedDays,
+                    expiresAt: res.data?.expiresAt ? String(res.data.expiresAt) : null,
+                });
+            } catch (err: any) {
+                const msg =
+                    err?.response?.data?.message ||
+                    (isEn
+                        ? 'Free trial is unavailable for this account.'
+                        : 'Avaliação gratuita indisponível para esta conta.');
+                setTrialError(msg);
+                if (err?.response?.data?.code === 'TRIAL_NOT_ELIGIBLE') {
+                    setLocalTrialDisabled(true);
+                    setTrialOptionByTier({ BASIC: 'PAID', PRO: 'PAID', PREMIUM: 'PAID' });
+                }
+            } finally {
+                setActivatingTrialTier(null);
+            }
             return;
         }
 
@@ -283,7 +322,24 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
         navigate('/login', { replace: true });
     };
 
+    const finishTrialEntry = async () => {
+        if (isEnteringAfterTrial) return;
+        setIsEnteringAfterTrial(true);
+        try {
+            await refreshProfile();
+            await queryClient.invalidateQueries({ queryKey: ['subscription-status'] });
+            if (onActivated) onActivated();
+            if (dismissible && onClose) onClose();
+        } finally {
+            setIsEnteringAfterTrial(false);
+        }
+    };
+
     const handleCloseModal = () => {
+        if (grantedTrial) {
+            void finishTrialEntry();
+            return;
+        }
         const action = resolvePricingModalCloseAction({
             isAuthenticated: Boolean(user),
             hasActivePlan: resolvedHasActivePlan,
@@ -304,8 +360,8 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
         }
     };
 
-    const formatPostTrialChargeDate = (days: number) => {
-        const target = new Date(Date.now() + days * 24 * 60 * 60 * 1000);
+    const formatPostTrialChargeDate = (days: number, isoDate?: string | null) => {
+        const target = isoDate ? new Date(isoDate) : new Date(Date.now() + days * 24 * 60 * 60 * 1000);
         return target.toLocaleDateString(isEn ? 'en-US' : 'pt-PT', {
             day: '2-digit',
             month: '2-digit',
@@ -313,79 +369,40 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
         });
     };
 
-    const handleTriggerTrialShare = async (
-        channel: 'native' | 'whatsapp' | 'telegram' | 'x' | 'facebook' | 'copy',
-    ) => {
-        if (!trialGatePlan) return;
+    const handleSimpleInviteFriends = async () => {
+        if (!grantedTrial) return;
         const shareText = isEn
             ? 'Join me on Torex Journal — institutional trading analytics, AI Coach & journal:'
             : 'Vem operar comigo no Torex Journal — diário de trading automático, AI Coach e análise institucional:';
-        const encodedText = encodeURIComponent(shareText);
-        const encodedUrl = encodeURIComponent(referralShareUrl);
 
-        if (channel === 'native' && typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+        let usedChannel: 'native' | 'copy' = 'copy';
+        if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
             try {
-                await navigator.share({ title: 'Torex Journal', text: shareText, url: referralShareUrl });
+                await navigator.share({
+                    title: 'Torex Journal',
+                    text: shareText,
+                    url: referralShareUrl,
+                });
+                usedChannel = 'native';
             } catch {
-                // fallback handled cleanly below
+                // fallback to clipboard copy below
             }
-        } else if (channel === 'whatsapp') {
-            window.open(`https://wa.me/?text=${encodedText}%20${encodedUrl}`, '_blank', 'noopener,noreferrer');
-        } else if (channel === 'telegram') {
-            window.open(`https://t.me/share/url?url=${encodedUrl}&text=${encodedText}`, '_blank', 'noopener,noreferrer');
-        } else if (channel === 'x') {
-            window.open(`https://twitter.com/intent/tweet?text=${encodedText}&url=${encodedUrl}`, '_blank', 'noopener,noreferrer');
-        } else if (channel === 'facebook') {
-            window.open(`https://www.facebook.com/sharer/sharer.php?u=${encodedUrl}`, '_blank', 'noopener,noreferrer');
-        } else {
+        }
+
+        if (usedChannel === 'copy') {
             try {
                 await navigator.clipboard.writeText(referralShareUrl);
-                setCopiedShareLink(true);
-                window.setTimeout(() => setCopiedShareLink(false), 2500);
+                setInviteCopied(true);
+                window.setTimeout(() => setInviteCopied(false), 2500);
             } catch {
                 // ignore clipboard failure
             }
         }
 
-        setHasSharedForTrial(true);
-        setTrialError(null);
-        // Optional non-blocking analytics record
         api.post('/subscription/prepare-trial-share', {
-            tier: trialGatePlan.tier,
-            channel,
+            tier: grantedTrial.tier,
+            channel: usedChannel,
         }).catch(() => {});
-    };
-
-    const handleConfirmTrialActivation = async () => {
-        if (!trialGatePlan || activatingTrialTier) return;
-        const tierUpper = String(trialGatePlan.tier || 'BASIC').toUpperCase() as
-            | 'BASIC'
-            | 'PRO'
-            | 'PREMIUM';
-        setActivatingTrialTier(tierUpper);
-        setTrialError(null);
-        try {
-            await api.post('/subscription/activate-trial', { tier: tierUpper });
-            await refreshProfile();
-            await queryClient.invalidateQueries({ queryKey: ['subscription-status'] });
-            setTrialGatePlan(null);
-            if (onActivated) onActivated();
-            if (dismissible && onClose) onClose();
-        } catch (err: any) {
-            const msg =
-                err?.response?.data?.message ||
-                (isEn
-                    ? 'Free trial is unavailable for this account.'
-                    : 'Avaliação gratuita indisponível para esta conta.');
-            setTrialError(msg);
-            if (err?.response?.data?.code === 'TRIAL_NOT_ELIGIBLE') {
-                setLocalTrialDisabled(true);
-                setTrialOptionByTier({ BASIC: 'PAID', PRO: 'PAID', PREMIUM: 'PAID' });
-                setTrialGatePlan(null);
-            }
-        } finally {
-            setActivatingTrialTier(null);
-        }
     };
 
     const getPlanDisplayMeta = (tier: string) => {
@@ -472,7 +489,11 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
             aria-modal="true"
             className="theme-light fixed inset-0 z-[100] flex items-start sm:items-center justify-center p-2.5 sm:p-5 bg-slate-900/15 backdrop-blur-[1px] overflow-y-auto"
             onClick={() => {
-                if (dismissible && onClose) onClose();
+                if (grantedTrial) {
+                    void finishTrialEntry();
+                } else if (dismissible && onClose) {
+                    onClose();
+                }
             }}
         >
             <div
@@ -516,22 +537,30 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                     type="button"
                     onClick={handleCloseModal}
                     aria-label={
-                        user && !resolvedHasActivePlan
+                        grantedTrial
                             ? isEn
-                                ? 'Close and sign out'
-                                : 'Fechar e sair'
-                            : isEn
-                              ? 'Close'
-                              : 'Fechar'
+                                ? 'Enter platform'
+                                : 'Entrar na plataforma'
+                            : user && !resolvedHasActivePlan
+                              ? isEn
+                                  ? 'Close and sign out'
+                                  : 'Fechar e sair'
+                              : isEn
+                                ? 'Close'
+                                : 'Fechar'
                     }
                     title={
-                        user && !resolvedHasActivePlan
+                        grantedTrial
                             ? isEn
-                                ? 'Close and sign out'
-                                : 'Fechar e sair'
-                            : isEn
-                              ? 'Close'
-                              : 'Fechar'
+                                ? 'Enter platform'
+                                : 'Entrar na plataforma'
+                            : user && !resolvedHasActivePlan
+                              ? isEn
+                                  ? 'Close and sign out'
+                                  : 'Fechar e sair'
+                              : isEn
+                                ? 'Close'
+                                : 'Fechar'
                     }
                     className="absolute top-3.5 right-3.5 sm:top-4 sm:right-5 z-20 w-8 h-8 rounded-full bg-white/95 hover:bg-white text-slate-500 hover:text-slate-900 flex items-center justify-center shadow-sm transition-colors cursor-pointer"
                 >
@@ -540,51 +569,42 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
 
                 {/* Borderless, Light-Mode, Compact Body */}
                 <div className="px-3.5 pt-11 pb-4 sm:px-7 sm:pt-7 sm:pb-6">
-                    {/* Responsive Headline & Subheadline */}
-                    <div className="text-center mb-3.5 sm:mb-4 px-1 sm:px-10">
-                        <div className="flex flex-wrap items-center justify-center gap-2 mb-1.5">
-                            {isExpired && (
-                                <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-3 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-600">
-                                    {isEn ? 'Plan Expired · Renew to Unlock' : 'Plano Expirado · Renove para Desbloquear'}
-                                </span>
-                            )}
-                            {!trialGatePlan && promoBannerVisible && promoBannerText && (
-                                <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-0.5 text-[10.5px] sm:text-[11px] font-bold text-amber-700 shadow-xs max-w-full">
-                                    <Sparkles className="w-3 h-3 shrink-0 text-amber-500" />
-                                    <span className="truncate">{promoBannerText}</span>
-                                    <button
-                                        type="button"
-                                        onClick={() => setPromoBannerVisible(false)}
-                                        aria-label={isEn ? 'Dismiss banner' : 'Ocultar aviso'}
-                                        className="ml-0.5 rounded-full p-0.5 text-amber-600/70 hover:text-amber-900 transition-colors cursor-pointer shrink-0"
-                                    >
-                                        <X className="w-3 h-3" />
-                                    </button>
-                                </span>
-                            )}
-                        </div>
+                    {!grantedTrial && (
+                        <div className="text-center mb-3.5 sm:mb-4 px-1 sm:px-10">
+                            <div className="flex flex-wrap items-center justify-center gap-2 mb-1.5">
+                                {isExpired && (
+                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-3 py-0.5 text-[10px] font-bold uppercase tracking-wider text-rose-600">
+                                        {isEn ? 'Plan Expired · Renew to Unlock' : 'Plano Expirado · Renove para Desbloquear'}
+                                    </span>
+                                )}
+                                {promoBannerVisible && promoBannerText && (
+                                    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 px-3 py-0.5 text-[10.5px] sm:text-[11px] font-bold text-amber-700 shadow-xs max-w-full">
+                                        <Sparkles className="w-3 h-3 shrink-0 text-amber-500" />
+                                        <span className="truncate">{promoBannerText}</span>
+                                        <button
+                                            type="button"
+                                            onClick={() => setPromoBannerVisible(false)}
+                                            aria-label={isEn ? 'Dismiss banner' : 'Ocultar aviso'}
+                                            className="ml-0.5 rounded-full p-0.5 text-amber-600/70 hover:text-amber-900 transition-colors cursor-pointer shrink-0"
+                                        >
+                                            <X className="w-3 h-3" />
+                                        </button>
+                                    </span>
+                                )}
+                            </div>
 
-                        <h2 className="text-[20px] sm:text-2xl lg:text-[28px] font-extrabold text-slate-900 tracking-[-0.025em] leading-[1.15] text-balance max-w-2xl mx-auto">
-                            {trialGatePlan
-                                ? isEn
-                                    ? 'Invite a Trader & Activate Your Free Trial'
-                                    : 'Convide um Amigo e Ative seu Teste Grátis'
-                                : isEn
-                                  ? 'Plans built to scale your trading consistency'
-                                  : 'Escolha o plano ideal para evoluir sua consistência'}
-                        </h2>
-                        <p className="text-xs sm:text-[13.5px] text-slate-500 font-medium leading-relaxed text-balance max-w-xl mx-auto mt-1.5 mb-3">
-                            {trialGatePlan
-                                ? isEn
-                                    ? 'Copy or share your invite link with friends to earn affiliate credits, or activate your free trial right away.'
-                                    : 'Copie ou partilhe seu link de convite com amigos para ganhar créditos de afiliado e clique abaixo para ativar seu teste grátis na hora.'
-                                : isEn
-                                  ? 'Automated journaling, monthly AI credits, AI Coach, and market backtesting in one clean workspace.'
-                                  : 'Diário automatizado, créditos mensais de IA, AI Coach e backtesting avançado num único espaço.'}
-                        </p>
+                            <h2 className="text-[20px] sm:text-2xl lg:text-[28px] font-extrabold text-slate-900 tracking-[-0.025em] leading-[1.15] text-balance max-w-2xl mx-auto">
+                                {isEn
+                                    ? 'Plans built to scale your trading consistency'
+                                    : 'Escolha o plano ideal para evoluir sua consistência'}
+                            </h2>
+                            <p className="text-xs sm:text-[13.5px] text-slate-500 font-medium leading-relaxed text-balance max-w-xl mx-auto mt-1.5 mb-3">
+                                {isEn
+                                    ? 'Automated journaling, monthly AI credits, AI Coach, and market backtesting in one clean workspace.'
+                                    : 'Diário automatizado, créditos mensais de IA, AI Coach e backtesting avançado num único espaço.'}
+                            </p>
 
-                        {/* Borderless Billing Cycle Selector */}
-                        {!trialGatePlan && (
+                            {/* Borderless Billing Cycle Selector */}
                             <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 w-full sm:w-auto bg-slate-200/75 rounded-2xl sm:rounded-full p-1">
                                 {WORKSPACE_BILLING_CYCLES.map((cycleId) => {
                                     const active = billingCycle === cycleId;
@@ -622,58 +642,58 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                                     );
                                 })}
                             </div>
-                        )}
-                        {!trialGatePlan && isPaidActive && paidTierUpper && paidTierUpper !== 'FREE' && (
-                            <div className="mt-3 max-w-2xl mx-auto rounded-xl bg-gradient-to-r from-indigo-50 via-white to-emerald-50 border border-indigo-100 px-3.5 py-2.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-left">
-                                <div className="text-[11.5px] sm:text-xs text-slate-700 leading-snug">
-                                    {paidTierUpper === 'BASIC' ? (
-                                        isEn ? (
+                            {isPaidActive && paidTierUpper && paidTierUpper !== 'FREE' && (
+                                <div className="mt-3 max-w-2xl mx-auto rounded-xl bg-gradient-to-r from-indigo-50 via-white to-emerald-50 border border-indigo-100 px-3.5 py-2.5 flex flex-col sm:flex-row items-center justify-between gap-2 text-left">
+                                    <div className="text-[11.5px] sm:text-xs text-slate-700 leading-snug">
+                                        {paidTierUpper === 'BASIC' ? (
+                                            isEn ? (
+                                                <>
+                                                    <span className="font-extrabold text-indigo-700">Ready to scale?</span>{' '}
+                                                    Upgrade to <span className="font-bold">PRO</span> now for AI Copilot &amp; Backtesting or extend with Annual savings.
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <span className="font-extrabold text-indigo-700">Acelere seus resultados:</span>{' '}
+                                                    Faça upgrade imediato para o <span className="font-bold">PRO</span> ou acumule prazo com desconto anual.
+                                                </>
+                                            )
+                                        ) : paidTierUpper === 'PRO' ? (
+                                            isEn ? (
+                                                <>
+                                                    <span className="font-extrabold text-indigo-700">Lock in your rate:</span>{' '}
+                                                    Extend your <span className="font-bold">PRO</span> duration or upgrade to <span className="font-bold">PREMIUM</span> for 4,000 daily AI credits.
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <span className="font-extrabold text-indigo-700">Garanta sua vantagem:</span>{' '}
+                                                    Estenda o prazo do seu <span className="font-bold">PRO</span> acumulando dias ou suba para o <span className="font-bold">PREMIUM</span>.
+                                                </>
+                                            )
+                                        ) : isEn ? (
                                             <>
-                                                <span className="font-extrabold text-indigo-700">Ready to scale?</span>{' '}
-                                                Upgrade to <span className="font-bold">PRO</span> now for AI Copilot &amp; Backtesting or extend with Annual savings.
+                                                <span className="font-extrabold text-amber-700">Stack your validity:</span>{' '}
+                                                Extend your <span className="font-bold">PREMIUM</span> plan anytime — new days stack onto your remaining period.
                                             </>
                                         ) : (
                                             <>
-                                                <span className="font-extrabold text-indigo-700">Acelere seus resultados:</span>{' '}
-                                                Faça upgrade imediato para o <span className="font-bold">PRO</span> ou acumule prazo com desconto anual.
+                                                <span className="font-extrabold text-amber-700">Acumule tempo com desconto:</span>{' '}
+                                                Estenda seu <span className="font-bold">PREMIUM</span> a qualquer momento — os novos dias somam aos atuais.
                                             </>
-                                        )
-                                    ) : paidTierUpper === 'PRO' ? (
-                                        isEn ? (
-                                            <>
-                                                <span className="font-extrabold text-indigo-700">Lock in your rate:</span>{' '}
-                                                Extend your <span className="font-bold">PRO</span> duration or upgrade to <span className="font-bold">PREMIUM</span> for 4,000 daily AI credits.
-                                            </>
-                                        ) : (
-                                            <>
-                                                <span className="font-extrabold text-indigo-700">Garanta sua vantagem:</span>{' '}
-                                                Estenda o prazo do seu <span className="font-bold">PRO</span> acumulando dias ou suba para o <span className="font-bold">PREMIUM</span>.
-                                            </>
-                                        )
-                                    ) : isEn ? (
-                                        <>
-                                            <span className="font-extrabold text-amber-700">Stack your validity:</span>{' '}
-                                            Extend your <span className="font-bold">PREMIUM</span> plan anytime — new days stack onto your remaining period.
-                                        </>
-                                    ) : (
-                                        <>
-                                            <span className="font-extrabold text-amber-700">Acumule tempo com desconto:</span>{' '}
-                                            Estenda seu <span className="font-bold">PREMIUM</span> a qualquer momento — os novos dias somam aos atuais.
-                                        </>
+                                        )}
+                                    </div>
+                                    {billingCycle !== 'YEARLY' && billingCycle !== 'BIENNIAL' && (
+                                        <button
+                                            type="button"
+                                            onClick={() => setBillingCycle('YEARLY')}
+                                            className="shrink-0 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold px-3 py-1.5 transition-colors cursor-pointer"
+                                        >
+                                            {isEn ? 'See Annual Discount' : 'Ver Desconto Anual'}
+                                        </button>
                                     )}
                                 </div>
-                                {billingCycle !== 'YEARLY' && billingCycle !== 'BIENNIAL' && (
-                                    <button
-                                        type="button"
-                                        onClick={() => setBillingCycle('YEARLY')}
-                                        className="shrink-0 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-bold px-3 py-1.5 transition-colors cursor-pointer"
-                                    >
-                                        {isEn ? 'See Annual Discount' : 'Ver Desconto Anual'}
-                                    </button>
-                                )}
-                            </div>
-                        )}
-                    </div>
+                            )}
+                        </div>
+                    )}
 
                     {trialError && (
                         <div className="mb-3 rounded-xl bg-rose-50 px-3.5 py-2 text-center text-xs font-semibold text-rose-600">
@@ -681,154 +701,65 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                         </div>
                     )}
 
-                    {trialGatePlan ? (
+                    {grantedTrial ? (
                         (() => {
-                            const gateTier = String(trialGatePlan.tier || 'BASIC').toUpperCase() as
-                                | 'BASIC'
-                                | 'PRO'
-                                | 'PREMIUM';
-                            const gateMeta = getPlanDisplayMeta(gateTier);
-                            const gateDays = TRIAL_DAYS_BY_TIER_CLIENT[gateTier] ?? 30;
-                            const renewalDateStr = formatPostTrialChargeDate(gateDays);
-                            const recurringUsd = getPrice(trialGatePlan).toFixed(2);
-
+                            const validUntil = formatPostTrialChargeDate(
+                                grantedTrial.trialDays,
+                                grantedTrial.expiresAt,
+                            );
                             return (
-                                <div className="max-w-2xl mx-auto rounded-2xl bg-white p-4 sm:p-5 space-y-3.5 shadow-[0_14px_40px_-12px_rgba(15,23,42,0.12)]">
-                                    <div className="rounded-xl bg-amber-50/90 p-3 text-xs sm:text-sm space-y-1">
-                                        <div className="font-bold text-amber-700">
-                                            {isEn
-                                                ? `${gateMeta.title} Plan · ${gateDays}-Day Free Trial Summary`
-                                                : `Plano ${gateMeta.title} · Resumo do Teste Grátis de ${gateDays} Dias`}
-                                        </div>
-                                        <p className="text-slate-700 leading-snug">
-                                            {isEn ? (
-                                                <>
-                                                    Today you pay{' '}
-                                                    <span className="line-through text-slate-400 font-mono mr-1">
-                                                        ${recurringUsd}
-                                                    </span>
-                                                    <strong className="text-emerald-700">$0.00</strong>. After{' '}
-                                                    <strong>{renewalDateStr}</strong>,{' '}
-                                                    <strong>${recurringUsd}/mo</strong> will be charged to
-                                                    continue using the plan.
-                                                </>
-                                            ) : (
-                                                <>
-                                                    Hoje o acesso é gratuito (
-                                                    <span className="line-through text-slate-400 font-mono mr-1">
-                                                        ${recurringUsd}
-                                                    </span>
-                                                    <strong className="text-emerald-700">$0.00</strong>). Após o dia{' '}
-                                                    <strong>{renewalDateStr}</strong>, será cobrado{' '}
-                                                    <strong>${recurringUsd}/mês</strong> para continuar a usar o
-                                                    plano.
-                                                </>
-                                            )}
-                                        </p>
+                                <div className="max-w-md mx-auto text-center py-4 sm:py-6 space-y-5">
+                                    <div className="mx-auto w-14 h-14 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center shadow-sm">
+                                        <CheckCircle className="w-7 h-7" />
                                     </div>
 
                                     <div className="space-y-2">
-                                        <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                                        <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+                                            <Sparkles className="w-3 h-3" />
+                                            {isEn ? 'Access Unlocked' : 'Acesso Ativado'}
+                                        </span>
+                                        <h2 className="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight leading-snug">
                                             {isEn
-                                                ? 'Your Affiliate Invitation Link'
-                                                : 'Seu Link de Afiliado para Partilha'}
-                                        </label>
-                                        <div className="flex flex-col sm:flex-row gap-2">
-                                            <input
-                                                type="text"
-                                                readOnly
-                                                value={referralShareUrl}
-                                                className="flex-1 rounded-xl bg-slate-100 px-3 py-2 text-xs font-mono text-slate-900 focus:outline-none"
-                                            />
-                                            <Button
-                                                type="button"
-                                                variant="secondary"
-                                                onClick={() => void handleTriggerTrialShare('copy')}
-                                                className="shrink-0 !border-0 bg-slate-200/80 hover:bg-slate-300/80 text-slate-900"
-                                            >
-                                                <Copy size={14} className="mr-1.5" />
-                                                {copiedShareLink
-                                                    ? isEn
-                                                        ? 'Copied!'
-                                                        : 'Copiado!'
-                                                    : isEn
-                                                      ? 'Copy Link'
-                                                      : 'Copiar Link'}
-                                            </Button>
-                                        </div>
-
-                                        <div className="grid grid-cols-2 sm:grid-cols-5 gap-2 pt-0.5">
-                                            <button
-                                                type="button"
-                                                onClick={() => void handleTriggerTrialShare('native')}
-                                                className="col-span-2 sm:col-span-1 inline-flex items-center justify-center gap-1.5 h-8 px-3 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold cursor-pointer"
-                                            >
-                                                <Share2 size={13} />
-                                                <span>{isEn ? 'Share' : 'Partilhar'}</span>
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => void handleTriggerTrialShare('whatsapp')}
-                                                className="inline-flex items-center justify-center h-8 px-3 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 text-xs font-bold cursor-pointer"
-                                            >
-                                                WhatsApp
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => void handleTriggerTrialShare('telegram')}
-                                                className="inline-flex items-center justify-center h-8 px-3 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-700 text-xs font-bold cursor-pointer"
-                                            >
-                                                Telegram
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => void handleTriggerTrialShare('x')}
-                                                className="inline-flex items-center justify-center h-8 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold cursor-pointer"
-                                            >
-                                                X / Twitter
-                                            </button>
-                                            <button
-                                                type="button"
-                                                onClick={() => void handleTriggerTrialShare('facebook')}
-                                                className="inline-flex items-center justify-center h-8 px-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold cursor-pointer"
-                                            >
-                                                Facebook
-                                            </button>
-                                        </div>
+                                                ? `You received the ${grantedTrial.planTitle} Plan for ${grantedTrial.trialDays} days!`
+                                                : `Você recebeu o Plano ${grantedTrial.planTitle} durante ${grantedTrial.trialDays} dias!`}
+                                        </h2>
+                                        <p className="text-xs sm:text-sm text-slate-500 font-medium leading-relaxed">
+                                            {isEn
+                                                ? `Your full access is now active for free until ${validUntil}.`
+                                                : `Seu acesso completo já está ativo gratuitamente até ${validUntil}.`}
+                                        </p>
                                     </div>
 
-                                    {hasSharedForTrial && (
-                                        <div className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-700 flex items-center gap-1.5">
-                                            <CheckCircle size={14} className="shrink-0" />
-                                            <span>
-                                                {isEn
-                                                    ? 'Thanks for sharing! Click below to activate your free trial immediately.'
-                                                    : 'Obrigado por partilhar! Clique abaixo para ativar seu teste grátis imediatamente.'}
-                                            </span>
-                                        </div>
-                                    )}
-
-                                    <div className="flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 pt-0.5">
-                                        <button
-                                            type="button"
-                                            onClick={() => setTrialGatePlan(null)}
-                                            className="inline-flex items-center justify-center gap-1.5 h-9 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
-                                        >
-                                            <ArrowLeft size={14} />
-                                            <span>{isEn ? 'Back to Plans' : 'Voltar aos Planos'}</span>
-                                        </button>
-
+                                    <div className="space-y-2.5 pt-1">
                                         <Button
                                             variant="brand"
-                                            className="flex-1 py-2 text-xs sm:text-sm font-bold !border-0 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 !text-white shadow-md shadow-emerald-600/20"
-                                            disabled={Boolean(activatingTrialTier)}
-                                            isLoading={activatingTrialTier === gateTier}
-                                            onClick={() => void handleConfirmTrialActivation()}
+                                            className="w-full py-2.5 text-sm font-bold !border-0 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 !text-white shadow-md shadow-emerald-600/20"
+                                            isLoading={isEnteringAfterTrial}
+                                            disabled={isEnteringAfterTrial}
+                                            onClick={() => void finishTrialEntry()}
                                         >
-                                            {isEn
-                                                ? `Acquire ${gateDays}-Day Free Trial`
-                                                : `Adquirir Teste de ${gateDays} Dias Grátis`}
+                                            {isEn ? 'Enter Platform' : 'Começar a Usar'}
                                         </Button>
+
+                                        <button
+                                            type="button"
+                                            onClick={() => void handleSimpleInviteFriends()}
+                                            className="w-full inline-flex items-center justify-center gap-2 h-10 px-4 rounded-xl bg-slate-100 hover:bg-slate-200 text-xs sm:text-sm font-semibold text-slate-800 transition-colors cursor-pointer"
+                                        >
+                                            {inviteCopied ? (
+                                                <>
+                                                    <Check size={15} className="text-emerald-600" />
+                                                    <span className="text-emerald-700">
+                                                        {isEn ? 'Invite link copied!' : 'Link de convite copiado!'}
+                                                    </span>
+                                                </>
+                                            ) : (
+                                                <>
+                                                    <Share2 size={15} className="text-indigo-600" />
+                                                    <span>{isEn ? 'Invite Friends' : 'Convidar Amigos'}</span>
+                                                </>
+                                            )}
+                                        </button>
                                     </div>
                                 </div>
                             );
@@ -1092,7 +1023,7 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                                             variant={meta.btnVariant}
                                             className={`w-full py-2 text-xs font-bold min-h-[38px] ${meta.btnClass}`}
                                             isLoading={activatingTrialTier === tierUpper}
-                                            disabled={isDowngradeDisabled}
+                                            disabled={isDowngradeDisabled || Boolean(activatingTrialTier)}
                                             onClick={() => !isDowngradeDisabled && void handleSelectPlan(plan)}
                                         >
                                             {ctaLabel}

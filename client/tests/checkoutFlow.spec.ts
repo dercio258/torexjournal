@@ -1,8 +1,10 @@
+/// <reference path="./node-test-shim.d.ts" />
 import fs from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+    CHECKOUT_LOCATIONS,
     DEFAULT_CRYPTO_CURRENCIES,
     filterCryptoCurrencies,
     getPaymentMethodGridClass,
@@ -108,8 +110,14 @@ test('payment method icons point to existing case-exact files in public/metodos_
     }
 });
 
-test('resolveLocationOption preserves country ISO2, flagUrl, dialCode, and payment methods across countries', () => {
+test('resolveLocationOption preserves country ISO2, flagUrl, dialCode, and payment methods without generic INTL/Global fallback', () => {
+    assert.equal(
+        CHECKOUT_LOCATIONS.some((loc) => loc.code === 'INTL'),
+        false,
+    );
+
     const mz = resolveLocationOption('MZ');
+    assert.ok(mz);
     assert.equal(mz.code, 'MZ');
     assert.equal(mz.dialCode, '+258');
     assert.equal(mz.flagUrl, 'https://flagcdn.com/mz.svg');
@@ -117,20 +125,30 @@ test('resolveLocationOption preserves country ISO2, flagUrl, dialCode, and payme
     assert.equal(mz.defaultMethod, 'mpesa');
 
     const br = resolveLocationOption('br');
+    assert.ok(br);
     assert.equal(br.code, 'BR');
     assert.equal(br.dialCode, '+55');
     assert.deepEqual(br.methods, ['pix', 'card', 'crypto']);
 
     const pt = resolveLocationOption('PT');
+    assert.ok(pt);
     assert.equal(pt.code, 'PT');
     assert.equal(pt.dialCode, '+351');
     assert.equal(pt.flagUrl, 'https://flagcdn.com/pt.svg');
-    assert.deepEqual(pt.methods, ['card', 'crypto']);
-    assert.equal(pt.defaultMethod, 'card');
+    assert.deepEqual(pt.methods, ['mb_way', 'card', 'amazon_pay', 'crypto']);
+    assert.equal(pt.defaultMethod, 'mb_way');
 
-    const intl = resolveLocationOption('UNKNOWN');
-    assert.equal(intl.code, 'INTL');
-    assert.deepEqual(intl.methods, ['card', 'crypto']);
+    const us = resolveLocationOption('US');
+    assert.ok(us);
+    assert.equal(us.code, 'US');
+    assert.equal(us.dialCode, '+1');
+    assert.deepEqual(us.methods, ['card', 'amazon_pay', 'crypto']);
+    assert.equal(us.defaultMethod, 'card');
+
+    assert.equal(resolveLocationOption('INTL'), null);
+    assert.equal(resolveLocationOption('GLOBAL'), null);
+    assert.equal(resolveLocationOption('UNKNOWN'), null);
+    assert.equal(resolveLocationOption(''), null);
 });
 
 test('getPaymentMethodGridClass renders 2 and 3 methods side-by-side on mobile and 2x2/4-col for 4 methods', () => {

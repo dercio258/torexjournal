@@ -1,28 +1,35 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import {
-    ArrowRight,
-    BellRing,
+    Activity,
+    Award,
+    BarChart3,
+    Briefcase,
     Check,
-    CheckCircle2,
     ChevronLeft,
     ChevronRight,
-    DollarSign,
+    Coins,
+    Compass,
+    Cpu,
+    FileSpreadsheet,
     Globe,
     Layers,
-    Rocket,
+    Loader2,
+    PlayCircle,
+    Search,
+    Share2,
     ShieldCheck,
     Sparkles,
     Target,
     TrendingUp,
     Users,
+    Wallet,
     X,
 } from 'lucide-react';
+import type { LucideIcon } from 'lucide-react';
 import api from '../../api';
 import { useAuth } from '../../context/AuthContext';
 import { useLocale } from '../../context/LocaleContext';
-import { getLocalPushStatus, subscribeUserToPush } from '../../lib/pwaManager';
-import { PLATFORM_OVERVIEW_MODULES, WORKSPACE_GUIDE_CHECKLIST } from './guideCatalog';
 
 interface OnboardingSurveyProps {
     onComplete: () => void;
@@ -30,164 +37,442 @@ interface OnboardingSurveyProps {
     onClose?: () => void;
 }
 
-type AnswersState = {
-    experience: string;
-    entity: string;
-    market: string;
-    goal: string;
-    preferredBroker: string;
-    tradingSession: string;
-    riskPerTrade: string;
-    dailyLossLimit: string;
-    volume: string;
-    discipline: string;
-    referral: string;
-};
+type QuestionField =
+    | 'experience'
+    | 'market'
+    | 'entity'
+    | 'goal'
+    | 'preferredBroker'
+    | 'discipline'
+    | 'referral';
 
-const DRAFT_STORAGE_KEY = 'torex_onboarding_draft_v2';
+type AnswersState = Record<QuestionField, string>;
+
+interface QuestionOption {
+    value: string;
+    labelPt: string;
+    labelEn: string;
+    hintPt: string;
+    hintEn: string;
+    icon: LucideIcon;
+}
+
+interface QuestionStep {
+    field: QuestionField;
+    titlePt: string;
+    titleEn: string;
+    subtitlePt: string;
+    subtitleEn: string;
+    options: QuestionOption[];
+}
+
+const DRAFT_STORAGE_KEY = 'torex_onboarding_draft_v3';
 
 const DEFAULT_ANSWERS: AnswersState = {
     experience: '',
-    entity: '',
     market: '',
+    entity: '',
     goal: '',
     preferredBroker: '',
-    tradingSession: '',
-    riskPerTrade: '',
-    dailyLossLimit: '',
-    volume: '',
     discipline: '',
     referral: '',
 };
 
-const TOTAL_PHASES = 5;
+const QUESTION_STEPS: QuestionStep[] = [
+    {
+        field: 'experience',
+        titlePt: 'Qual é o seu nível de experiência no trading?',
+        titleEn: 'What is your trading experience?',
+        subtitlePt: 'Escolha a opção que melhor representa a sua trajetória.',
+        subtitleEn: 'Choose the option that best matches your journey.',
+        options: [
+            {
+                value: 'beginner',
+                labelPt: 'Iniciante (< 1 ano)',
+                labelEn: 'Beginner (< 1 yr)',
+                hintPt: 'A dar os primeiros passos no mercado',
+                hintEn: 'Just getting started in the markets',
+                icon: Compass,
+            },
+            {
+                value: 'intermediate',
+                labelPt: 'Intermediário (1–3 anos)',
+                labelEn: 'Intermediate (1–3 yrs)',
+                hintPt: 'Já opero com frequência e quero consistência',
+                hintEn: 'Trading regularly and building consistency',
+                icon: TrendingUp,
+            },
+            {
+                value: 'advanced',
+                labelPt: 'Avançado (3–5 anos)',
+                labelEn: 'Advanced (3–5 yrs)',
+                hintPt: 'Estratégia definida e foco em estatística',
+                hintEn: 'Defined edge with focus on execution metrics',
+                icon: BarChart3,
+            },
+            {
+                value: 'pro',
+                labelPt: 'Profissional (5+ anos)',
+                labelEn: 'Pro / Desk (5+ yrs)',
+                hintPt: 'Gestão rigorosa de risco e múltiplas contas',
+                hintEn: 'Strict risk management across accounts',
+                icon: Award,
+            },
+        ],
+    },
+    {
+        field: 'market',
+        titlePt: 'Qual mercado você mais opera?',
+        titleEn: 'Which market do you trade most?',
+        subtitlePt: 'Ajustamos relatórios e métricas ao seu ativo principal.',
+        subtitleEn: 'We tailor reports and analytics to your core market.',
+        options: [
+            {
+                value: 'forex',
+                labelPt: 'Forex & Ouro',
+                labelEn: 'Forex & Gold',
+                hintPt: 'Pares de moedas, XAUUSD e metais',
+                hintEn: 'Currency pairs, XAUUSD & metals',
+                icon: Globe,
+            },
+            {
+                value: 'synthetic',
+                labelPt: 'Sintéticos / Deriv',
+                labelEn: 'Synthetics / Deriv',
+                hintPt: 'Volatility, Boom & Crash, Step Index',
+                hintEn: 'Volatility, Boom & Crash, Step Index',
+                icon: Activity,
+            },
+            {
+                value: 'indices',
+                labelPt: 'Índices & Ações',
+                labelEn: 'Indices & Equities',
+                hintPt: 'US30, NAS100, S&P 500 e ações',
+                hintEn: 'US30, NAS100, S&P 500 & stocks',
+                icon: BarChart3,
+            },
+            {
+                value: 'crypto',
+                labelPt: 'Criptoativos',
+                labelEn: 'Crypto Markets',
+                hintPt: 'Bitcoin, altcoins e futuros perpétuos',
+                hintEn: 'Bitcoin, altcoins & perpetual futures',
+                icon: Coins,
+            },
+        ],
+    },
+    {
+        field: 'entity',
+        titlePt: 'Com que tipo de capital você opera?',
+        titleEn: 'What type of capital do you trade?',
+        subtitlePt: 'Permite destacar regras de avaliação ou conta pessoal.',
+        subtitleEn: 'Helps highlight challenge rules or personal metrics.',
+        options: [
+            {
+                value: 'individual',
+                labelPt: 'Capital Próprio',
+                labelEn: 'Personal Capital',
+                hintPt: 'Contas pessoais em corretoras tradicionais',
+                hintEn: 'Self-funded live brokerage accounts',
+                icon: Wallet,
+            },
+            {
+                value: 'company',
+                labelPt: 'Prop Firm / Mesa',
+                labelEn: 'Prop Firm / Desk',
+                hintPt: 'Desafios, contas financiadas ou mesa proprietária',
+                hintEn: 'Evaluations, funded accounts or trading desk',
+                icon: Briefcase,
+            },
+        ],
+    },
+    {
+        field: 'goal',
+        titlePt: 'Qual é o seu objetivo principal agora?',
+        titleEn: 'What is your main goal right now?',
+        subtitlePt: 'Vamos priorizar as ferramentas certas no seu painel.',
+        subtitleEn: 'We will prioritize the right tools in your workspace.',
+        options: [
+            {
+                value: 'learning',
+                labelPt: 'Consistência & Aprendizagem',
+                labelEn: 'Build Consistency',
+                hintPt: 'Identificar erros e estabilizar resultados',
+                hintEn: 'Spot leaks and stabilize performance',
+                icon: Target,
+            },
+            {
+                value: 'management',
+                labelPt: 'Passar Desafio Prop Firm',
+                labelEn: 'Pass Prop Challenge',
+                hintPt: 'Controlar drawdown e bater metas com segurança',
+                hintEn: 'Protect drawdown and pass evaluations safely',
+                icon: ShieldCheck,
+            },
+            {
+                value: 'side_income',
+                labelPt: 'Renda Extra',
+                labelEn: 'Extra Income',
+                hintPt: 'Operar com disciplina em horários específicos',
+                hintEn: 'Trade with discipline around your schedule',
+                icon: TrendingUp,
+            },
+            {
+                value: 'full_time',
+                labelPt: 'Viver de Trading',
+                labelEn: 'Full-Time Trading',
+                hintPt: 'Escalar capital com rigor profissional',
+                hintEn: 'Scale capital with institutional discipline',
+                icon: Award,
+            },
+        ],
+    },
+    {
+        field: 'preferredBroker',
+        titlePt: 'Como pretende registar as suas operações?',
+        titleEn: 'How will you log your trades?',
+        subtitlePt: 'Pode ligar múltiplas contas mais tarde a qualquer momento.',
+        subtitleEn: 'You can connect multiple accounts anytime later.',
+        options: [
+            {
+                value: 'mt5',
+                labelPt: 'MetaTrader 5 (MT5)',
+                labelEn: 'MetaTrader 5 (MT5)',
+                hintPt: 'Sincronização automática em tempo real',
+                hintEn: 'Automatic real-time trade sync',
+                icon: Cpu,
+            },
+            {
+                value: 'deriv',
+                labelPt: 'Deriv / Sintéticos',
+                labelEn: 'Deriv / Synthetics',
+                hintPt: 'Ligação direta via conta ou API Deriv',
+                hintEn: 'Direct Deriv account or API sync',
+                icon: Layers,
+            },
+            {
+                value: 'prop_firm',
+                labelPt: 'Prop Firm (FTMO / Funding)',
+                labelEn: 'Prop Firm (FTMO / Funding)',
+                hintPt: 'Acompanhamento de regras e contas financiadas',
+                hintEn: 'Rule tracking for prop & funded accounts',
+                icon: Briefcase,
+            },
+            {
+                value: 'manual_csv',
+                labelPt: 'Importação CSV / Manual',
+                labelEn: 'CSV / Manual Upload',
+                hintPt: 'Carregue extratos ou adicione trades manualmente',
+                hintEn: 'Upload statements or log executions manually',
+                icon: FileSpreadsheet,
+            },
+        ],
+    },
+    {
+        field: 'discipline',
+        titlePt: 'Como avalia a sua disciplina atual?',
+        titleEn: 'How would you rate your current discipline?',
+        subtitlePt: 'Ajuda a Torex AI a adaptar os alertas comportamentais.',
+        subtitleEn: 'Helps Torex AI calibrate behavioral feedback.',
+        options: [
+            {
+                value: 'no_plan',
+                labelPt: 'A construir o meu plano agora',
+                labelEn: 'Still building my plan',
+                hintPt: 'Preciso estruturar regras claras de entrada e saída',
+                hintEn: 'Need clear entry, exit and risk rules',
+                icon: Compass,
+            },
+            {
+                value: 'struggling',
+                labelPt: 'Às vezes sofro com Tilt / overtrading',
+                labelEn: 'Sometimes deal with Tilt / overtrading',
+                hintPt: 'Quero travar sequências emocionais após perdas',
+                hintEn: 'Want to stop emotional spirals after losses',
+                icon: Activity,
+            },
+            {
+                value: 'improving',
+                labelPt: 'Sigo quase tudo, com alguns desvios',
+                labelEn: 'Mostly disciplined, occasional slips',
+                hintPt: 'Falta consistência nos dias menos favoráveis',
+                hintEn: 'Looking to eliminate rare rule breaks',
+                icon: Target,
+            },
+            {
+                value: 'disciplined',
+                labelPt: 'Sigo o plano e os stops à risca',
+                labelEn: 'Strictly follow plan & stops',
+                hintPt: 'Foco total em otimizar expectancy e win rate',
+                hintEn: 'Focused on optimizing expectancy & win rate',
+                icon: ShieldCheck,
+            },
+        ],
+    },
+    {
+        field: 'referral',
+        titlePt: 'Como conheceu o Torex Journal?',
+        titleEn: 'How did you find Torex Journal?',
+        subtitlePt: 'Último passo — clique numa opção para entrar na plataforma.',
+        subtitleEn: 'Final step — click an option to enter the platform.',
+        options: [
+            {
+                value: 'social',
+                labelPt: 'Redes Sociais',
+                labelEn: 'Social Media',
+                hintPt: 'Instagram, TikTok ou X',
+                hintEn: 'Instagram, TikTok or X',
+                icon: Share2,
+            },
+            {
+                value: 'youtube',
+                labelPt: 'YouTube',
+                labelEn: 'YouTube',
+                hintPt: 'Vídeos, análises ou tutoriais',
+                hintEn: 'Videos, reviews or tutorials',
+                icon: PlayCircle,
+            },
+            {
+                value: 'friend',
+                labelPt: 'Indicação / Mentor',
+                labelEn: 'Friend / Mentor',
+                hintPt: 'Recomendado por outro trader ou comunidade',
+                hintEn: 'Recommended by another trader or mentor',
+                icon: Users,
+            },
+            {
+                value: 'search',
+                labelPt: 'Pesquisa Google',
+                labelEn: 'Google Search',
+                hintPt: 'Encontrei ao pesquisar diário de trading',
+                hintEn: 'Found while searching for a trading journal',
+                icon: Search,
+            },
+            {
+                value: 'other',
+                labelPt: 'Outro',
+                labelEn: 'Other',
+                hintPt: 'Outro canal ou evento',
+                hintEn: 'Another channel or referral',
+                icon: Globe,
+            },
+        ],
+    },
+];
+
+const TOTAL_STEPS = QUESTION_STEPS.length;
+
+function getFirstUnansweredIndex(ans: AnswersState): number {
+    const idx = QUESTION_STEPS.findIndex((step) => !ans[step.field]);
+    return idx === -1 ? TOTAL_STEPS - 1 : idx;
+}
 
 export const OnboardingSurvey: React.FC<OnboardingSurveyProps> = ({
     onComplete,
     replayMode = false,
     onClose,
 }) => {
-    const { user, updateUser } = useAuth();
+    const { updateUser } = useAuth();
     const { locale } = useLocale();
     const isEn = locale === 'en';
 
-    const [phase, setPhase] = useState(0);
-    const [activeOverviewIdx, setActiveOverviewIdx] = useState(0);
     const [answers, setAnswers] = useState<AnswersState>(() => {
         try {
             const raw = window.localStorage.getItem(DRAFT_STORAGE_KEY);
             if (raw) return { ...DEFAULT_ANSWERS, ...JSON.parse(raw) };
         } catch {
-            // ignore
+            // ignore storage errors
         }
         return DEFAULT_ANSWERS;
     });
-    const [isSaving, setIsSaving] = useState(false);
-    const [saveHint, setSaveHint] = useState<string | null>(null);
-    const [pushReady, setPushReady] = useState(false);
-    const [busyPush, setBusyPush] = useState(false);
 
-    // Hydrate saved progress from backend when opening (especially helpful across devices or replay mode)
+    const [stepIndex, setStepIndex] = useState<number>(() =>
+        replayMode ? 0 : getFirstUnansweredIndex(answers),
+    );
+    const [isSaving, setIsSaving] = useState(false);
+    const [pendingSelection, setPendingSelection] = useState<string | null>(null);
+    const [submitError, setSubmitError] = useState<string | null>(null);
+
+    const isAdvancingRef = useRef(false);
+    const advanceTimerRef = useRef<number | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (advanceTimerRef.current !== null) {
+                window.clearTimeout(advanceTimerRef.current);
+            }
+        };
+    }, []);
+
+    // Hydrate saved progress from backend on mount
     useEffect(() => {
         let mounted = true;
         api.get('/auth/onboarding/progress')
             .then((res) => {
                 if (!mounted || !res.data) return;
                 const saved = res.data.surveyAnswers || {};
-                setAnswers((prev) => ({
-                    ...prev,
-                    ...saved,
-                    dailyLossLimit:
-                        res.data.dailyLossLimit !== null && res.data.dailyLossLimit !== undefined
-                            ? String(res.data.dailyLossLimit)
-                            : saved.dailyLossLimit
-                              ? String(saved.dailyLossLimit)
-                              : prev.dailyLossLimit,
-                }));
+                setAnswers((prev) => {
+                    const merged: AnswersState = {
+                        experience: String(prev.experience || saved.experience || ''),
+                        market: String(prev.market || saved.market || ''),
+                        entity: String(prev.entity || saved.entity || ''),
+                        goal: String(prev.goal || saved.goal || ''),
+                        preferredBroker: String(
+                            prev.preferredBroker || saved.preferredBroker || '',
+                        ),
+                        discipline: String(prev.discipline || saved.discipline || ''),
+                        referral: String(prev.referral || saved.referral || ''),
+                    };
+                    if (!replayMode) {
+                        setStepIndex(getFirstUnansweredIndex(merged));
+                    }
+                    return merged;
+                });
             })
             .catch(() => {});
-
-        void getLocalPushStatus().then((st) => {
-            if (mounted) setPushReady(st.subscribed);
-        });
 
         return () => {
             mounted = false;
         };
-    }, []);
+    }, [replayMode]);
 
     // Persist draft locally immediately
     useEffect(() => {
         try {
             window.localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify(answers));
         } catch {
-            // ignore
+            // ignore storage errors
         }
     }, [answers]);
 
-    const setField = <K extends keyof AnswersState>(field: K, value: AnswersState[K]) => {
-        setAnswers((prev) => ({ ...prev, [field]: value }));
-    };
+    const buildSurveyFields = (ans: AnswersState): Record<string, any> => ({
+        preferredLocale: isEn ? 'en' : 'pt',
+        timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || undefined,
+        ...(ans.experience ? { experience: ans.experience } : {}),
+        ...(ans.entity ? { entity: ans.entity } : {}),
+        ...(ans.market ? { market: ans.market } : {}),
+        ...(ans.goal ? { goal: ans.goal } : {}),
+        ...(ans.preferredBroker ? { preferredBroker: ans.preferredBroker } : {}),
+        ...(ans.discipline ? { discipline: ans.discipline } : {}),
+        ...(ans.referral ? { referral: ans.referral } : {}),
+    });
 
-    const buildPayload = (markCompleted: boolean) => {
-        const parsedLimit = Number(String(answers.dailyLossLimit || '').replace(',', '.'));
-        const payload: Record<string, any> = {
-            preferredLocale: isEn ? 'en' : 'pt',
-            timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || undefined,
-            lastPhase: phase,
-            ...(answers.experience ? { experience: answers.experience } : {}),
-            ...(answers.entity ? { entity: answers.entity } : {}),
-            ...(answers.market ? { market: answers.market } : {}),
-            ...(answers.goal ? { goal: answers.goal } : {}),
-            ...(answers.preferredBroker ? { preferredBroker: answers.preferredBroker } : {}),
-            ...(answers.tradingSession ? { tradingSession: answers.tradingSession } : {}),
-            ...(answers.riskPerTrade ? { riskPerTrade: answers.riskPerTrade } : {}),
-            ...(answers.volume ? { volume: answers.volume } : {}),
-            ...(answers.discipline ? { discipline: answers.discipline } : {}),
-            ...(answers.referral ? { referral: answers.referral } : {}),
-            ...(Number.isFinite(parsedLimit) && parsedLimit > 0
-                ? { dailyLossLimit: parsedLimit }
-                : {}),
-        };
-        if (markCompleted) {
-            payload.guideCompleted = true;
-            payload.completedChecklistIds = ['profile_setup'];
-        }
-        return payload;
-    };
+    const buildProgressPayload = (ans: AnswersState, nextStep: number) => ({
+        ...buildSurveyFields(ans),
+        lastPhase: Math.min(TOTAL_STEPS - 1, Math.max(0, nextStep)),
+    });
 
-    const syncDraftStepToServer = async () => {
-        try {
-            await api.patch('/auth/onboarding/progress', buildPayload(false));
-            setSaveHint(isEn ? 'Progress saved automatically' : 'Progresso guardado automaticamente');
-            window.setTimeout(() => setSaveHint(null), 2200);
-        } catch {
-            // keep local draft safely
-        }
-    };
+    const buildFinishPayload = (ans: AnswersState) => ({
+        ...buildSurveyFields(ans),
+        guideCompleted: true,
+        completedChecklistIds: ['profile_setup'],
+    });
 
-    const handleNext = async () => {
-        if (phase === 1 || phase === 2) {
-            void syncDraftStepToServer();
-        }
-        setPhase((p) => Math.min(TOTAL_PHASES - 1, p + 1));
-    };
-
-    const handleEnablePushInGuide = async () => {
-        setBusyPush(true);
-        const res = await subscribeUserToPush({
-            locale: isEn ? 'en' : 'pt',
-            sendWelcome: true,
-        });
-        setBusyPush(false);
-        if (res.ok) setPushReady(true);
-    };
-
-    const handleFinish = async () => {
+    const submitFinalOnboarding = async (finalAnswers: AnswersState) => {
         setIsSaving(true);
+        setSubmitError(null);
         try {
-            const payload = buildPayload(true);
-            await api.post('/auth/onboarding', payload);
+            await api.post('/auth/onboarding', buildFinishPayload(finalAnswers));
             try {
                 window.localStorage.removeItem(DRAFT_STORAGE_KEY);
             } catch {
@@ -197,679 +482,248 @@ export const OnboardingSurvey: React.FC<OnboardingSurveyProps> = ({
             onComplete();
             if (onClose) onClose();
         } catch {
-            alert(
+            setPendingSelection(null);
+            setSubmitError(
                 isEn
-                    ? 'Could not save your setup right now. Please try again.'
-                    : 'Não foi possível guardar a configuração agora. Tente novamente.',
+                    ? 'Could not save your setup right now. Click an option or retry below.'
+                    : 'Não foi possível concluir agora. Clique novamente numa opção ou tente abaixo.',
             );
         } finally {
             setIsSaving(false);
         }
     };
 
-    const canAdvancePhase1 = Boolean(answers.experience && answers.market && answers.goal);
-    const canAdvancePhase2 = Boolean(answers.preferredBroker && answers.discipline);
-    const progressPct = ((phase + 1) / TOTAL_PHASES) * 100;
-    const activeOverview = PLATFORM_OVERVIEW_MODULES[activeOverviewIdx];
-    const OverviewIcon = activeOverview.icon;
+    const handleSelectOption = (field: QuestionField, value: string) => {
+        if (isSaving || isAdvancingRef.current) return;
 
-    const phaseTitles = isEn
-        ? [
-              'Platform Welcome & Overview',
-              'Your Trader Profile',
-              'Broker, Risk & Guardrails',
-              'Step-by-Step Beginner Guide',
-              'Your Tailored Action Plan',
-          ]
-        : [
-              'Apresentação Inicial da Plataforma',
-              'Perfil do Trader & Mercado',
-              'Corretora, Sessão & Proteção de Risco',
-              'Guia Prático por Etapas',
-              'Resumo Guardado & Plano de Início',
-          ];
+        setSubmitError(null);
+        setPendingSelection(value);
 
-    const firstName = String(user?.name || user?.username || 'Trader').split(' ')[0];
+        const nextAnswers: AnswersState = { ...answers, [field]: value };
+        setAnswers(nextAnswers);
+
+        const isLastStep = stepIndex === TOTAL_STEPS - 1;
+        if (isLastStep) {
+            void submitFinalOnboarding(nextAnswers);
+            return;
+        }
+
+        const nextStep = stepIndex + 1;
+        void api
+            .patch('/auth/onboarding/progress', buildProgressPayload(nextAnswers, nextStep))
+            .catch(() => {});
+
+        isAdvancingRef.current = true;
+        advanceTimerRef.current = window.setTimeout(() => {
+            setStepIndex(nextStep);
+            setPendingSelection(null);
+            isAdvancingRef.current = false;
+        }, 160);
+    };
+
+    const handleBack = () => {
+        if (isSaving || isAdvancingRef.current || stepIndex === 0) return;
+        setSubmitError(null);
+        setPendingSelection(null);
+        setStepIndex((s) => Math.max(0, s - 1));
+    };
+
+    const currentStep = QUESTION_STEPS[stepIndex];
+    const currentValue = answers[currentStep.field];
+    const progressPct = ((stepIndex + 1) / TOTAL_STEPS) * 100;
 
     return (
         <div className="fixed inset-0 z-[100] flex items-center justify-center bg-canvas/90 backdrop-blur-xl p-3 sm:p-6 overflow-y-auto">
             <motion.div
-                initial={{ opacity: 0, scale: 0.96, y: 16 }}
+                initial={{ opacity: 0, scale: 0.97, y: 12 }}
                 animate={{ opacity: 1, scale: 1, y: 0 }}
-                className="w-full max-w-4xl bg-surface border border-line-strong rounded-3xl shadow-2xl overflow-hidden relative my-auto"
+                className="w-full max-w-xl bg-surface border border-line-strong rounded-3xl shadow-2xl overflow-hidden relative my-auto"
             >
-                {/* Top animated progress bar */}
+                {/* Top progress bar */}
                 <div className="h-1.5 w-full bg-surface-2">
                     <motion.div
                         className="h-full bg-gradient-to-r from-emerald-500 via-sky-500 to-indigo-500"
                         animate={{ width: `${progressPct}%` }}
-                        transition={{ duration: 0.35 }}
+                        transition={{ duration: 0.25 }}
                     />
                 </div>
 
-                <div className="p-5 sm:p-8 lg:p-10 space-y-6">
-                    {/* Header bar */}
-                    <div className="flex items-start justify-between gap-4">
-                        <div className="space-y-1">
-                            <div className="flex flex-wrap items-center gap-2">
-                                <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-0.5 text-[10.5px] font-bold uppercase tracking-wider text-accent-fg">
-                                    <Sparkles size={11} />
-                                    {isEn
-                                        ? `Stage ${phase + 1} of ${TOTAL_PHASES}`
-                                        : `Etapa ${phase + 1} de ${TOTAL_PHASES}`}
-                                </span>
-                                {saveHint && (
-                                    <span className="text-[11px] font-medium text-emerald-400">
-                                        ✓ {saveHint}
-                                    </span>
-                                )}
-                            </div>
-                            <h1 className="text-xl sm:text-2xl font-extrabold text-fg">
-                                {phaseTitles[phase]}
-                            </h1>
-                        </div>
-
+                <div className="p-5 sm:p-8 space-y-6">
+                    {/* Compact Header */}
+                    <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-2">
-                            {phase > 0 && (
+                            {stepIndex > 0 && (
                                 <button
                                     type="button"
-                                    onClick={() => setPhase((p) => Math.max(0, p - 1))}
-                                    className="inline-flex items-center gap-1 rounded-xl border border-line bg-canvas-subtle px-3 py-1.5 text-xs font-semibold text-fg-muted hover:text-fg cursor-pointer"
+                                    disabled={isSaving}
+                                    onClick={handleBack}
+                                    className="inline-flex items-center gap-1 rounded-xl border border-line bg-canvas-subtle px-2.5 py-1.5 text-xs font-semibold text-fg-muted hover:text-fg hover:border-line-strong disabled:opacity-40 cursor-pointer transition-colors"
                                 >
-                                    <ChevronLeft size={15} />
+                                    <ChevronLeft size={14} />
                                     {isEn ? 'Back' : 'Voltar'}
                                 </button>
                             )}
-                            {replayMode && onClose && (
-                                <button
-                                    type="button"
-                                    onClick={onClose}
-                                    aria-label={isEn ? 'Close guide' : 'Fechar guia'}
-                                    className="rounded-xl p-2 text-fg-subtle hover:bg-surface-2 hover:text-fg cursor-pointer"
-                                >
-                                    <X size={18} />
-                                </button>
-                            )}
-                        </div>
-                    </div>
-
-                    {/* Phase Content */}
-                    <AnimatePresence mode="wait">
-                        {phase === 0 && (
-                            <motion.div
-                                key="phase-0"
-                                initial={{ opacity: 0, x: 16 }}
-                                animate={{ opacity: 1, x: 0 }}
-                                exit={{ opacity: 0, x: -16 }}
-                                className="space-y-5"
-                            >
-                                <div className="rounded-2xl border border-line bg-canvas-subtle p-4 sm:p-5 space-y-1.5">
-                                    <h2 className="text-sm sm:text-base font-bold text-fg">
-                                        {isEn
-                                            ? `Welcome to Torex Journal, ${firstName}!`
-                                            : `Bem-vindo(a) ao Torex Journal, ${firstName}!`}
-                                    </h2>
-                                    <p className="text-xs sm:text-sm text-fg-muted leading-relaxed">
-                                        {isEn
-                                            ? 'In the next 60 seconds, explore what each module does and configure your trading workspace so everything fits your strategy from day one.'
-                                            : 'Nos próximos 60 segundos, veja como cada área da plataforma funciona e personalize o seu perfil de risco, corretora e guia de início para começar sem dúvidas.'}
-                                    </p>
-                                </div>
-
-                                {/* Interactive Module Explorer Tabs */}
-                                <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
-                                    <div className="lg:col-span-5 space-y-2">
-                                        {PLATFORM_OVERVIEW_MODULES.map((mod, idx) => {
-                                            const ModIcon = mod.icon;
-                                            const copy = isEn ? mod.en : mod.pt;
-                                            const selected = idx === activeOverviewIdx;
-                                            return (
-                                                <button
-                                                    key={mod.id}
-                                                    type="button"
-                                                    onClick={() => setActiveOverviewIdx(idx)}
-                                                    className={`w-full flex items-center justify-between gap-3 rounded-2xl border px-4 py-3 text-left transition-all cursor-pointer ${
-                                                        selected
-                                                            ? 'border-accent bg-accent/10 text-fg shadow-sm'
-                                                            : 'border-line bg-canvas-subtle text-fg-muted hover:border-line-strong hover:text-fg'
-                                                    }`}
-                                                >
-                                                    <div className="flex items-center gap-3 min-w-0">
-                                                        <ModIcon
-                                                            size={18}
-                                                            className={`${mod.accent} shrink-0`}
-                                                        />
-                                                        <div className="min-w-0">
-                                                            <div className="text-xs font-bold truncate">
-                                                                {copy.title}
-                                                            </div>
-                                                            <div className="text-[10.5px] text-fg-subtle">
-                                                                {copy.badge}
-                                                            </div>
-                                                        </div>
-                                                    </div>
-                                                    <ChevronRight size={15} className="shrink-0 opacity-60" />
-                                                </button>
-                                            );
-                                        })}
-                                    </div>
-
-                                    <div className="lg:col-span-7 rounded-2xl border border-line-strong bg-gradient-to-br from-canvas-subtle via-surface to-accent/5 p-5 sm:p-6 flex flex-col justify-between space-y-4">
-                                        <div className="space-y-3">
-                                            <div className="flex items-center gap-2.5">
-                                                <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-line bg-surface">
-                                                    <OverviewIcon
-                                                        size={20}
-                                                        className={activeOverview.accent}
-                                                    />
-                                                </div>
-                                                <div>
-                                                    <span className="text-[10px] font-bold uppercase tracking-wider text-accent-fg">
-                                                        {(isEn ? activeOverview.en : activeOverview.pt).badge}
-                                                    </span>
-                                                    <h3 className="text-base font-bold text-fg">
-                                                        {(isEn ? activeOverview.en : activeOverview.pt).title}
-                                                    </h3>
-                                                </div>
-                                            </div>
-
-                                            <p className="text-xs sm:text-sm text-fg-muted leading-relaxed">
-                                                {(isEn ? activeOverview.en : activeOverview.pt).summary}
-                                            </p>
-
-                                            <div className="rounded-xl border border-line bg-surface p-3.5 space-y-1">
-                                                <div className="text-[11px] font-bold uppercase tracking-wider text-emerald-400">
-                                                    {isEn ? 'Why beginners love this' : 'Por que faz diferença'}
-                                                </div>
-                                                <p className="text-xs text-fg-muted leading-relaxed">
-                                                    {(isEn ? activeOverview.en : activeOverview.pt).whyItMatters}
-                                                </p>
-                                            </div>
-                                        </div>
-
-                                        <div className="rounded-xl border border-accent/25 bg-accent/10 px-3.5 py-2.5 text-xs text-accent-fg font-medium">
-                                            💡 {(isEn ? activeOverview.en : activeOverview.pt).quickTip}
-                                        </div>
-                                    </div>
-                                </div>
-                            </motion.div>
-                        )}
-
-                        {phase === 1 && (
-                            <motion.div
-                                key="phase-1"
-                                initial={{ opacity: 0, x: 16 }}
-                                animate={{ opacity: 1, x: 0 }}
-                                exit={{ opacity: 0, x: -16 }}
-                                className="space-y-5"
-                            >
-                                {/* Experience */}
-                                <div className="space-y-2">
-                                    <label className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-fg-muted">
-                                        <TrendingUp size={14} className="text-accent-fg" />
-                                        {isEn ? '1. Trading Experience *' : '1. Experiência de Mercado *'}
-                                    </label>
-                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                                        {[
-                                            { value: 'beginner', label: isEn ? 'Beginner (< 1 yr)' : 'Iniciante (< 1 ano)' },
-                                            { value: 'intermediate', label: isEn ? 'Intermediate (1–3 yrs)' : 'Intermediário (1–3 anos)' },
-                                            { value: 'advanced', label: isEn ? 'Advanced (3–5 yrs)' : 'Avançado (3–5 anos)' },
-                                            { value: 'pro', label: isEn ? 'Pro / Desk (5+ yrs)' : 'Profissional (5+ anos)' },
-                                        ].map((opt) => (
-                                            <button
-                                                key={opt.value}
-                                                type="button"
-                                                onClick={() => setField('experience', opt.value)}
-                                                className={`rounded-xl border px-3.5 py-3 text-xs font-semibold text-left transition-all cursor-pointer ${
-                                                    answers.experience === opt.value
-                                                        ? 'border-accent bg-accent/15 text-fg'
-                                                        : 'border-line bg-canvas-subtle text-fg-muted hover:border-line-strong'
-                                                }`}
-                                            >
-                                                {opt.label}
-                                            </button>
-                                        ))}
-                                    </div>
-                                </div>
-
-                                {/* Primary Market */}
-                                <div className="space-y-2">
-                                    <label className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-fg-muted">
-                                        <Globe size={14} className="text-sky-400" />
-                                        {isEn ? '2. Primary Market *' : '2. Mercado Principal *'}
-                                    </label>
-                                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
-                                        {[
-                                            { value: 'forex', label: isEn ? 'Forex & Gold' : 'Forex & Ouro' },
-                                            { value: 'synthetic', label: isEn ? 'Synthetics / Deriv' : 'Sintéticos / Deriv' },
-                                            { value: 'indices', label: isEn ? 'Indices / Equities' : 'Índices & Ações' },
-                                            { value: 'crypto', label: isEn ? 'Crypto Markets' : 'Criptoativos' },
-                                        ].map((opt) => (
-                                            <button
-                                                key={opt.value}
-                                                type="button"
-                                                onClick={() => setField('market', opt.value)}
-                                                className={`rounded-xl border px-3.5 py-3 text-xs font-semibold text-left transition-all cursor-pointer ${
-                                                    answers.market === opt.value
-                                                        ? 'border-accent bg-accent/15 text-fg'
-                                                        : 'border-line bg-canvas-subtle text-fg-muted hover:border-line-strong'
-                                                }`}
-                                            >
-                                                {opt.label}
-                                            </button>
-                                        ))}
-                                    </div>
-                                </div>
-
-                                {/* Account Entity + Main Goal */}
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                    <div className="space-y-2">
-                                        <label className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-fg-muted">
-                                            <Users size={14} className="text-emerald-400" />
-                                            {isEn ? '3. Account Profile' : '3. Perfil de Capital'}
-                                        </label>
-                                        <div className="grid grid-cols-2 gap-2.5">
-                                            {[
-                                                { value: 'individual', label: isEn ? 'Personal Capital' : 'Capital Próprio' },
-                                                { value: 'company', label: isEn ? 'Prop Firm / Desk' : 'Prop Firm / Mesa' },
-                                            ].map((opt) => (
-                                                <button
-                                                    key={opt.value}
-                                                    type="button"
-                                                    onClick={() => setField('entity', opt.value)}
-                                                    className={`rounded-xl border px-3.5 py-3 text-xs font-semibold text-left transition-all cursor-pointer ${
-                                                        answers.entity === opt.value
-                                                            ? 'border-accent bg-accent/15 text-fg'
-                                                            : 'border-line bg-canvas-subtle text-fg-muted hover:border-line-strong'
-                                                    }`}
-                                                >
-                                                    {opt.label}
-                                                </button>
-                                            ))}
-                                        </div>
-                                    </div>
-
-                                    <div className="space-y-2">
-                                        <label className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-fg-muted">
-                                            <Target size={14} className="text-amber-400" />
-                                            {isEn ? '4. Main Objective *' : '4. Objetivo Principal *'}
-                                        </label>
-                                        <div className="grid grid-cols-2 gap-2.5">
-                                            {[
-                                                { value: 'learning', label: isEn ? 'Build Consistency' : 'Consistência & Guia' },
-                                                { value: 'management', label: isEn ? 'Pass Prop Challenge' : 'Passar Prop Firm' },
-                                                { value: 'side_income', label: isEn ? 'Extra Income' : 'Renda Extra' },
-                                                { value: 'full_time', label: isEn ? 'Full-Time Trading' : 'Viver de Trading' },
-                                            ].map((opt) => (
-                                                <button
-                                                    key={opt.value}
-                                                    type="button"
-                                                    onClick={() => setField('goal', opt.value)}
-                                                    className={`rounded-xl border px-3.5 py-3 text-xs font-semibold text-left transition-all cursor-pointer ${
-                                                        answers.goal === opt.value
-                                                            ? 'border-accent bg-accent/15 text-fg'
-                                                            : 'border-line bg-canvas-subtle text-fg-muted hover:border-line-strong'
-                                                    }`}
-                                                >
-                                                    {opt.label}
-                                                </button>
-                                            ))}
-                                        </div>
-                                    </div>
-                                </div>
-                            </motion.div>
-                        )}
-
-                        {phase === 2 && (
-                            <motion.div
-                                key="phase-2"
-                                initial={{ opacity: 0, x: 16 }}
-                                animate={{ opacity: 1, x: 0 }}
-                                exit={{ opacity: 0, x: -16 }}
-                                className="space-y-5"
-                            >
-                                {/* Broker + Session */}
-                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                    <div className="space-y-2">
-                                        <label className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-fg-muted">
-                                            <Layers size={14} className="text-sky-400" />
-                                            {isEn ? '1. How will you sync trades? *' : '1. Plataforma / Corretora Principal *'}
-                                        </label>
-                                        <div className="grid grid-cols-2 gap-2">
-                                            {[
-                                                { value: 'mt5', label: 'MetaTrader 5 (MT5)' },
-                                                { value: 'deriv', label: 'Deriv / Sintéticos' },
-                                                { value: 'prop_firm', label: 'Prop Firm (FTMO/Funding)' },
-                                                { value: 'manual_csv', label: isEn ? 'CSV / Manual' : 'CSV / Manual' },
-                                            ].map((opt) => (
-                                                <button
-                                                    key={opt.value}
-                                                    type="button"
-                                                    onClick={() => setField('preferredBroker', opt.value)}
-                                                    className={`rounded-xl border px-3 py-2.5 text-xs font-semibold text-left transition-all cursor-pointer ${
-                                                        answers.preferredBroker === opt.value
-                                                            ? 'border-accent bg-accent/15 text-fg'
-                                                            : 'border-line bg-canvas-subtle text-fg-muted hover:border-line-strong'
-                                                    }`}
-                                                >
-                                                    {opt.label}
-                                                </button>
-                                            ))}
-                                        </div>
-                                    </div>
-
-                                    <div className="space-y-2">
-                                        <label className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-fg-muted">
-                                            <DollarSign size={14} className="text-emerald-400" />
-                                            {isEn ? '2. Risk per Trade & Daily Loss Limit (USD)' : '2. Risco por Trade & Limite Diário (USD)'}
-                                        </label>
-                                        <div className="grid grid-cols-4 gap-2">
-                                            {['0.5%', '1%', '2%', '3%+'].map((rp) => (
-                                                <button
-                                                    key={rp}
-                                                    type="button"
-                                                    onClick={() => setField('riskPerTrade', rp)}
-                                                    className={`rounded-xl border py-2 text-xs font-bold text-center transition-all cursor-pointer ${
-                                                        answers.riskPerTrade === rp
-                                                            ? 'border-accent bg-accent/15 text-fg'
-                                                            : 'border-line bg-canvas-subtle text-fg-muted hover:border-line-strong'
-                                                    }`}
-                                                >
-                                                    {rp}
-                                                </button>
-                                            ))}
-                                        </div>
-                                        <input
-                                            type="number"
-                                            min={0}
-                                            step="1"
-                                            placeholder={
-                                                isEn
-                                                    ? 'Optional daily max loss in USD (e.g. 50)'
-                                                    : 'Limite máximo de perda diária em USD (ex: 50)'
-                                            }
-                                            value={answers.dailyLossLimit}
-                                            onChange={(e) => setField('dailyLossLimit', e.target.value)}
-                                            className="w-full rounded-xl border border-line bg-canvas-subtle px-3.5 py-2 text-xs text-fg focus:outline-none focus:border-accent"
-                                        />
-                                    </div>
-                                </div>
-
-                                {/* Discipline & Discovery */}
-                                <div className="space-y-2">
-                                    <label className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-fg-muted">
-                                        <ShieldCheck size={14} className="text-amber-400" />
-                                        {isEn ? '3. Current Risk Discipline Level *' : '3. Nível Atual de Disciplina *'}
-                                    </label>
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                                        {[
-                                            { value: 'no_plan', label: isEn ? 'Still building my trading plan' : 'Estou a construir o meu plano agora' },
-                                            { value: 'struggling', label: isEn ? 'Sometimes suffer from Tilt / overtrading' : 'Às vezes perco o controlo após perdas (Tilt)' },
-                                            { value: 'improving', label: isEn ? 'Good days, occasional rule slips' : 'Sigo quase tudo, mas saio do plano às vezes' },
-                                            { value: 'disciplined', label: isEn ? 'Strictly follow stops & limits' : 'Sigo o plano e os stops à risca' },
-                                        ].map((opt) => (
-                                            <button
-                                                key={opt.value}
-                                                type="button"
-                                                onClick={() => setField('discipline', opt.value)}
-                                                className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold text-left transition-all cursor-pointer ${
-                                                    answers.discipline === opt.value
-                                                        ? 'border-accent bg-accent/15 text-fg'
-                                                        : 'border-line bg-canvas-subtle text-fg-muted hover:border-line-strong'
-                                                }`}
-                                            >
-                                                {opt.label}
-                                            </button>
-                                        ))}
-                                    </div>
-                                </div>
-
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                                    <label className="block space-y-1.5 text-xs">
-                                        <span className="font-bold uppercase tracking-wider text-fg-muted">
-                                            {isEn ? 'Preferred Session' : 'Sessão Preferida'}
-                                        </span>
-                                        <select
-                                            value={answers.tradingSession}
-                                            onChange={(e) => setField('tradingSession', e.target.value)}
-                                            className="w-full rounded-xl border border-line bg-canvas-subtle px-3 py-2 text-xs text-fg"
-                                        >
-                                            <option value="">{isEn ? 'Select session (optional)' : 'Selecione a sessão (opcional)'}</option>
-                                            <option value="london">{isEn ? 'London' : 'Londres'}</option>
-                                            <option value="new_york">{isEn ? 'New York' : 'Nova Iorque'}</option>
-                                            <option value="overlap">{isEn ? 'London + NY Overlap' : 'Abertura Londres + NY'}</option>
-                                            <option value="asia">{isEn ? 'Asian Session / 24h' : 'Ásia / Sintéticos 24h'}</option>
-                                        </select>
-                                    </label>
-                                    <label className="block space-y-1.5 text-xs">
-                                        <span className="font-bold uppercase tracking-wider text-fg-muted">
-                                            {isEn ? 'How did you find Torex?' : 'Como conheceu o Torex?'}
-                                        </span>
-                                        <select
-                                            value={answers.referral}
-                                            onChange={(e) => setField('referral', e.target.value)}
-                                            className="w-full rounded-xl border border-line bg-canvas-subtle px-3 py-2 text-xs text-fg"
-                                        >
-                                            <option value="">{isEn ? 'Select channel (optional)' : 'Selecione (opcional)'}</option>
-                                            <option value="social">Instagram / Social Media</option>
-                                            <option value="youtube">YouTube</option>
-                                            <option value="friend">{isEn ? 'Friend / Mentor' : 'Indicação / Mentor'}</option>
-                                            <option value="search">Google Search</option>
-                                            <option value="other">{isEn ? 'Other' : 'Outro'}</option>
-                                        </select>
-                                    </label>
-                                </div>
-                            </motion.div>
-                        )}
-
-                        {phase === 3 && (
-                            <motion.div
-                                key="phase-3"
-                                initial={{ opacity: 0, x: 16 }}
-                                animate={{ opacity: 1, x: 0 }}
-                                exit={{ opacity: 0, x: -16 }}
-                                className="space-y-4"
-                            >
-                                <p className="text-xs sm:text-sm text-fg-muted leading-relaxed">
-                                    {isEn
-                                        ? 'Follow this simple 6-step roadmap during your first week. This guide stays available anytime from your left sidebar under "Beginner Guide".'
-                                        : 'Este é o roteiro prático por etapas para dominar a plataforma na sua primeira semana. Pode reabri-lo a qualquer momento no menu lateral em "Guia Inicial".'}
-                                </p>
-
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                    {WORKSPACE_GUIDE_CHECKLIST.map((item) => {
-                                        const copy = isEn ? item.en : item.pt;
-                                        return (
-                                            <div
-                                                key={item.id}
-                                                className="rounded-2xl border border-line bg-canvas-subtle p-4 space-y-1.5"
-                                            >
-                                                <div className="flex items-center justify-between gap-2">
-                                                    <span className="font-mono text-[10.5px] font-bold uppercase tracking-wider text-accent-fg">
-                                                        {copy.step}
-                                                    </span>
-                                                    {item.action === 'enable_push' && (
-                                                        <button
-                                                            type="button"
-                                                            disabled={busyPush || pushReady}
-                                                            onClick={handleEnablePushInGuide}
-                                                            className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[10.5px] font-bold cursor-pointer ${
-                                                                pushReady
-                                                                    ? 'bg-emerald-500/15 text-emerald-400'
-                                                                    : 'bg-accent text-accent-on hover:bg-accent-hover'
-                                                            }`}
-                                                        >
-                                                            <BellRing size={11} />
-                                                            {pushReady
-                                                                ? isEn
-                                                                    ? 'Active'
-                                                                    : 'Ativas'
-                                                                : busyPush
-                                                                  ? '...'
-                                                                  : isEn
-                                                                    ? 'Enable Push'
-                                                                    : 'Ativar Push'}
-                                                        </button>
-                                                    )}
-                                                </div>
-                                                <h3 className="text-xs sm:text-sm font-bold text-fg">
-                                                    {copy.title}
-                                                </h3>
-                                                <p className="text-[11.5px] text-fg-muted leading-relaxed">
-                                                    {copy.description}
-                                                </p>
-                                            </div>
-                                        );
-                                    })}
-                                </div>
-                            </motion.div>
-                        )}
-
-                        {phase === 4 && (
-                            <motion.div
-                                key="phase-4"
-                                initial={{ opacity: 0, x: 16 }}
-                                animate={{ opacity: 1, x: 0 }}
-                                exit={{ opacity: 0, x: -16 }}
-                                className="space-y-5"
-                            >
-                                <div className="rounded-2xl border border-emerald-500/30 bg-emerald-500/10 p-5 flex items-start gap-3">
-                                    <CheckCircle2 size={22} className="text-emerald-400 shrink-0 mt-0.5" />
-                                    <div className="space-y-1">
-                                        <h2 className="text-sm sm:text-base font-bold text-fg">
-                                            {isEn
-                                                ? 'Your personalized workspace & beginner plan are ready'
-                                                : 'O seu perfil operacional e guia inicial estão prontos'}
-                                        </h2>
-                                        <p className="text-xs text-fg-muted">
-                                            {isEn
-                                                ? 'Saving will store your preferences, risk limit, and checklist in your account.'
-                                                : 'Ao concluir, guardamos as suas preferências, limite diário e checklist inicial diretamente na sua conta.'}
-                                        </p>
-                                    </div>
-                                </div>
-
-                                <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-                                    {[
-                                        {
-                                            label: isEn ? 'Experience' : 'Experiência',
-                                            value: answers.experience || '—',
-                                        },
-                                        {
-                                            label: isEn ? 'Market' : 'Mercado',
-                                            value: answers.market || '—',
-                                        },
-                                        {
-                                            label: isEn ? 'Broker' : 'Corretora',
-                                            value: answers.preferredBroker || '—',
-                                        },
-                                        {
-                                            label: isEn ? 'Daily Loss Cap' : 'Limite Diário',
-                                            value: answers.dailyLossLimit
-                                                ? `$${answers.dailyLossLimit} USD`
-                                                : isEn
-                                                  ? 'Custom'
-                                                  : 'Opcional',
-                                        },
-                                    ].map((card) => (
-                                        <div
-                                            key={card.label}
-                                            className="rounded-2xl border border-line bg-canvas-subtle p-3.5"
-                                        >
-                                            <div className="text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
-                                                {card.label}
-                                            </div>
-                                            <div className="mt-1 text-sm font-bold text-fg uppercase truncate">
-                                                {card.value}
-                                            </div>
-                                        </div>
-                                    ))}
-                                </div>
-
-                                <div className="rounded-2xl border border-line bg-canvas-subtle p-4 space-y-2">
-                                    <div className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider text-accent-fg">
-                                        <Rocket size={14} />
-                                        {isEn ? 'Recommended Next Actions' : 'Primeiros Passos Recomendados Hoje'}
-                                    </div>
-                                    <ul className="space-y-1.5 text-xs text-fg-muted">
-                                        <li className="flex items-center gap-2">
-                                            <Check size={14} className="text-emerald-400 shrink-0" />
-                                            <span>
-                                                {answers.preferredBroker === 'deriv'
-                                                    ? isEn
-                                                        ? 'Connect your Deriv account in Add Trades -> Deriv Sync.'
-                                                        : 'Conecte a sua conta Deriv em Adicionar Operações -> Sincronização Deriv.'
-                                                    : isEn
-                                                      ? 'Link MT5 or import a CSV statement inside Add Trades.'
-                                                      : 'Conecte o seu MT5 ou importe o 1.º extrato CSV em Adicionar Operações.'}
-                                            </span>
-                                        </li>
-                                        <li className="flex items-center gap-2">
-                                            <Check size={14} className="text-emerald-400 shrink-0" />
-                                            <span>
-                                                {isEn
-                                                    ? 'Keep the "Beginner Guide" in the sidebar open whenever you want a quick walkthrough.'
-                                                    : 'Consulte o botão "Guia Inicial" no menu lateral sempre que precisar de rever cada etapa.'}
-                                            </span>
-                                        </li>
-                                    </ul>
-                                </div>
-                            </motion.div>
-                        )}
-                    </AnimatePresence>
-
-                    {/* Footer Controls */}
-                    <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-line">
-                        <div className="flex items-center gap-1.5">
-                            {Array.from({ length: TOTAL_PHASES }).map((_, idx) => (
-                                <button
-                                    key={idx}
-                                    type="button"
-                                    onClick={() => {
-                                        if (idx <= phase) setPhase(idx);
-                                    }}
-                                    aria-label={`Phase ${idx + 1}`}
-                                    className={`h-1.5 rounded-full transition-all ${
-                                        idx === phase
-                                            ? 'w-8 bg-accent'
-                                            : idx < phase
-                                              ? 'w-4 bg-emerald-500/60 cursor-pointer'
-                                              : 'w-3 bg-surface-2'
-                                    }`}
-                                />
-                            ))}
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-accent-fg">
+                                <Sparkles size={11} />
+                                {isEn
+                                    ? `Step ${stepIndex + 1} of ${TOTAL_STEPS}`
+                                    : `Etapa ${stepIndex + 1} de ${TOTAL_STEPS}`}
+                            </span>
                         </div>
 
-                        {phase < TOTAL_PHASES - 1 ? (
+                        {replayMode && onClose && (
                             <button
                                 type="button"
-                                disabled={
-                                    (phase === 1 && !canAdvancePhase1) ||
-                                    (phase === 2 && !canAdvancePhase2)
-                                }
-                                onClick={handleNext}
-                                className="inline-flex items-center gap-2 rounded-2xl bg-accent px-6 py-2.5 text-xs sm:text-sm font-bold text-accent-on hover:bg-accent-hover disabled:opacity-45 cursor-pointer transition-all"
+                                onClick={onClose}
+                                aria-label={isEn ? 'Close guide' : 'Fechar guia'}
+                                className="rounded-xl p-2 text-fg-subtle hover:bg-surface-2 hover:text-fg cursor-pointer transition-colors"
                             >
-                                {isEn ? 'Continue' : 'Continuar'}
-                                <ArrowRight size={16} />
+                                <X size={18} />
                             </button>
-                        ) : (
+                        )}
+                    </div>
+
+                    {/* Single Question Area */}
+                    <AnimatePresence mode="wait">
+                        <motion.div
+                            key={currentStep.field}
+                            initial={{ opacity: 0, x: 16 }}
+                            animate={{ opacity: 1, x: 0 }}
+                            exit={{ opacity: 0, x: -16 }}
+                            transition={{ duration: 0.18 }}
+                            className="space-y-4"
+                        >
+                            <div className="space-y-1">
+                                <h1 className="text-lg sm:text-2xl font-extrabold text-fg leading-snug">
+                                    {isEn ? currentStep.titleEn : currentStep.titlePt}
+                                </h1>
+                                <p className="text-xs sm:text-sm text-fg-muted">
+                                    {isEn ? currentStep.subtitleEn : currentStep.subtitlePt}
+                                </p>
+                            </div>
+
+                            {/* Single-Click Option Cards */}
+                            <div className="space-y-2.5">
+                                {currentStep.options.map((opt) => {
+                                    const OptionIcon = opt.icon;
+                                    const isSelected =
+                                        pendingSelection === opt.value ||
+                                        (!pendingSelection && currentValue === opt.value);
+                                    const isSubmittingThis =
+                                        isSaving && pendingSelection === opt.value;
+
+                                    return (
+                                        <button
+                                            key={opt.value}
+                                            type="button"
+                                            disabled={isSaving}
+                                            onClick={() =>
+                                                handleSelectOption(currentStep.field, opt.value)
+                                            }
+                                            className={`group w-full flex items-center justify-between gap-3.5 rounded-2xl border px-4 py-3.5 text-left transition-all cursor-pointer disabled:cursor-wait ${
+                                                isSelected
+                                                    ? 'border-accent bg-accent/15 text-fg shadow-sm ring-1 ring-accent/30'
+                                                    : 'border-line bg-canvas-subtle text-fg hover:border-accent/60 hover:bg-surface-2'
+                                            }`}
+                                        >
+                                            <div className="flex items-center gap-3.5 min-w-0">
+                                                <div
+                                                    className={`flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border transition-colors ${
+                                                        isSelected
+                                                            ? 'border-accent/40 bg-accent/20 text-accent-fg'
+                                                            : 'border-line bg-surface text-fg-muted group-hover:text-accent-fg'
+                                                    }`}
+                                                >
+                                                    <OptionIcon size={18} />
+                                                </div>
+                                                <div className="min-w-0">
+                                                    <div className="text-sm font-bold text-fg truncate">
+                                                        {isEn ? opt.labelEn : opt.labelPt}
+                                                    </div>
+                                                    <div className="text-xs text-fg-muted truncate">
+                                                        {isEn ? opt.hintEn : opt.hintPt}
+                                                    </div>
+                                                </div>
+                                            </div>
+
+                                            <div className="shrink-0">
+                                                {isSubmittingThis ? (
+                                                    <Loader2
+                                                        size={18}
+                                                        className="animate-spin text-accent-fg"
+                                                    />
+                                                ) : isSelected ? (
+                                                    <div className="flex h-6 w-6 items-center justify-center rounded-full bg-accent text-accent-on">
+                                                        <Check size={14} />
+                                                    </div>
+                                                ) : (
+                                                    <ChevronRight
+                                                        size={18}
+                                                        className="text-fg-subtle group-hover:text-accent-fg group-hover:translate-x-0.5 transition-all"
+                                                    />
+                                                )}
+                                            </div>
+                                        </button>
+                                    );
+                                })}
+                            </div>
+                        </motion.div>
+                    </AnimatePresence>
+
+                    {submitError && (
+                        <div className="rounded-xl border border-danger/40 bg-danger/10 px-4 py-3 flex items-center justify-between gap-3 text-xs text-danger-fg">
+                            <span>{submitError}</span>
                             <button
                                 type="button"
                                 disabled={isSaving}
-                                onClick={handleFinish}
-                                className="inline-flex items-center gap-2 rounded-2xl bg-emerald-600 px-7 py-2.5 text-xs sm:text-sm font-bold text-white hover:bg-emerald-500 disabled:opacity-50 cursor-pointer shadow-lg shadow-emerald-600/20 transition-all"
+                                onClick={() => void submitFinalOnboarding(answers)}
+                                className="shrink-0 rounded-lg bg-danger/20 px-3 py-1 font-bold hover:bg-danger/30 cursor-pointer"
                             >
-                                {isSaving
-                                    ? isEn
-                                        ? 'Saving...'
-                                        : 'A guardar...'
-                                    : isEn
-                                      ? 'Finish & Enter Platform'
-                                      : 'Concluir & Entrar na Plataforma'}
-                                <Sparkles size={16} />
+                                {isEn ? 'Retry' : 'Tentar novamente'}
                             </button>
-                        )}
+                        </div>
+                    )}
+
+                    {/* Clean Navigation Dots + Auto-Advance Hint */}
+                    <div className="flex items-center justify-between gap-3 pt-3 border-t border-line">
+                        <div className="flex items-center gap-1.5">
+                            {QUESTION_STEPS.map((step, idx) => {
+                                const answered = Boolean(answers[step.field]);
+                                const canJump = idx <= stepIndex || answered;
+                                return (
+                                    <button
+                                        key={step.field}
+                                        type="button"
+                                        disabled={!canJump || isSaving}
+                                        onClick={() => {
+                                            if (canJump) {
+                                                setSubmitError(null);
+                                                setPendingSelection(null);
+                                                setStepIndex(idx);
+                                            }
+                                        }}
+                                        aria-label={`${isEn ? 'Step' : 'Etapa'} ${idx + 1}`}
+                                        className={`h-1.5 rounded-full transition-all ${
+                                            idx === stepIndex
+                                                ? 'w-7 bg-accent'
+                                                : answered || idx < stepIndex
+                                                  ? 'w-3.5 bg-emerald-500/70 hover:bg-emerald-400 cursor-pointer'
+                                                  : 'w-2.5 bg-surface-2'
+                                        }`}
+                                    />
+                                );
+                            })}
+                        </div>
+
+                        <span className="text-[11px] font-medium text-fg-subtle">
+                            {stepIndex === TOTAL_STEPS - 1
+                                ? isEn
+                                    ? 'Tap to finish'
+                                    : 'Clique para concluir'
+                                : isEn
+                                  ? 'Tap an option to continue'
+                                  : 'Clique numa opção para avançar'}
+                        </span>
                     </div>
                 </div>
             </motion.div>

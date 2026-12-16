@@ -809,7 +809,11 @@ export class AdminController {
         @Body() body: AdjustUserSubscriptionDto,
         @Req() req: any,
     ) {
-        const res = await this.subscriptionService.adminAdjustUserSubscription(id, body);
+        const res = await this.subscriptionService.adminAdjustUserSubscription(
+            id,
+            body,
+            req?.admin?.email,
+        );
         void this.adminAuditService?.record({
             adminEmail: req?.admin?.email,
             action: 'ADJUST_USER_SUBSCRIPTION',

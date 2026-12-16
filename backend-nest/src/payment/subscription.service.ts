@@ -33,10 +33,17 @@ import { CheckoutGeoResolution } from './checkout-geoip.service';
 import { ExchangeRateService } from './exchange-rate.service';
 import { PayRenewalInvoiceDto } from './dto/subscription.dto';
 import {
+    getSubscriptionBillingCategory,
+    isManualOrFreeTierSubscription,
     isNonPaidRevenueSubscription,
     isTrialSubscription,
+    resolveAuthoritativeGateway,
     resolveSubscriptionPaidAmountUsd,
 } from './subscription-revenue.util';
+import {
+    AppendFinancialLedgerInput,
+    FinancialLedgerService,
+} from './financial-ledger.service';
 import { TIER_RANK, resolvePlanTierFromString } from './plan-permission.service';
 import { AlertsService } from '../alerts/alerts.service';
 import { AlertType, AlertSeverity } from '../alerts/alert.entity';
@@ -250,7 +257,19 @@ export class SubscriptionService implements OnModuleInit {
         private renewalInvoiceRepo?: Repository<SubscriptionRenewalInvoice>,
         @Optional() private exchangeRateService?: ExchangeRateService,
         @Optional() private ePayService?: EPayService,
+        @Optional() private financialLedgerService?: FinancialLedgerService,
     ) { }
+
+    private async recordLedgerEventSafe(input: AppendFinancialLedgerInput): Promise<void> {
+        if (!this.financialLedgerService) return;
+        try {
+            await this.financialLedgerService.appendEntry(input);
+        } catch (err: any) {
+            this.logger.warn(
+                `Financial ledger append skipped (${input.eventType} ${input.paymentReference || ''}): ${err?.message || err}`,
+            );
+        }
+    }
 
     async onModuleInit() {
         try {
@@ -820,7 +839,7 @@ export class SubscriptionService implements OnModuleInit {
         await this.cacheManager.del('admin:financial_stats').catch(() => {});
     }
 
-    private async invalidateUserPlanCaches(userId: string): Promise<void> {
+    async invalidateUserPlanCaches(userId: string): Promise<void> {
         await this.cacheManager.del(`user_plan_tier:${userId}`).catch(() => {});
         await this.cacheManager.del(`user_subscription_status:${userId}`).catch(() => {});
         await this.cacheManager.del('admin:financial_stats').catch(() => {});
@@ -1168,6 +1187,32 @@ export class SubscriptionService implements OnModuleInit {
             sub.planConfig = config; // Attach config to avoid 500 error in activateSubscription
             await this.subscriptionRepo.save(sub);
 
+            const mobileInitUser = await this.userRepo.findOne({ where: { id: userId } }).catch(() => null);
+            void this.recordLedgerEventSafe({
+                entryKey: `init:sub:${sub.id}`,
+                eventType: 'CHECKOUT_INITIATED',
+                billingCategory: 'PAID',
+                countsAsRevenue: false,
+                sourceType: 'SUBSCRIPTION',
+                subscriptionId: sub.id,
+                userId,
+                customerName: mobileInitUser?.name || mobileInitUser?.username || 'Cliente',
+                customerEmail: mobileInitUser?.email || '-',
+                tier: config.tier,
+                cycle,
+                paymentMethod,
+                paymentGateway: 'epay',
+                paymentReference: reference,
+                externalTransactionId,
+                nominalAmountUsd: netUsd,
+                recognizedRevenueUsd: 0,
+                localAmount: amount,
+                localCurrency: 'MZN',
+                fxRateUsed: usdToMznRate,
+                actorType: 'CUSTOMER_CHECKOUT',
+                occurredAt: sub.createdAt || new Date(),
+            });
+
             // Set active polling state in Redis with 3 minutes TTL (in ms)
             await this.cacheManager.set(`payment_polling:${reference}`, 'active', 3 * 60 * 1000);
 
@@ -1348,6 +1393,31 @@ export class SubscriptionService implements OnModuleInit {
             });
             sub.planConfig = config;
             await this.subscriptionRepo.save(sub);
+
+            void this.recordLedgerEventSafe({
+                entryKey: `init:sub:${sub.id}`,
+                eventType: 'CHECKOUT_INITIATED',
+                billingCategory: 'PAID',
+                countsAsRevenue: false,
+                sourceType: 'SUBSCRIPTION',
+                subscriptionId: sub.id,
+                userId,
+                customerName: user.name || user.username || 'Cliente',
+                customerEmail: user.email || '-',
+                tier: config.tier,
+                cycle,
+                paymentMethod: 'card',
+                paymentGateway: 'stripe',
+                paymentReference: reference,
+                externalTransactionId,
+                nominalAmountUsd: amountUsd,
+                recognizedRevenueUsd: 0,
+                localAmount: amountUsd,
+                localCurrency: 'USD',
+                fxRateUsed: 1,
+                actorType: 'CUSTOMER_CHECKOUT',
+                occurredAt: sub.createdAt || new Date(),
+            });
 
             await this.cacheManager.set(`payment_polling:${reference}`, 'active', 30 * 60 * 1000);
 
@@ -1586,6 +1656,31 @@ export class SubscriptionService implements OnModuleInit {
         sub.planConfig = config;
         await this.subscriptionRepo.save(sub);
 
+        void this.recordLedgerEventSafe({
+            entryKey: `init:sub:${sub.id}`,
+            eventType: 'CHECKOUT_INITIATED',
+            billingCategory: 'PAID',
+            countsAsRevenue: false,
+            sourceType: 'SUBSCRIPTION',
+            subscriptionId: sub.id,
+            userId,
+            customerName: user.name || user.username || 'Cliente',
+            customerEmail: user.email || '-',
+            tier: config.tier,
+            cycle,
+            paymentMethod: 'payfast',
+            paymentGateway: 'debitopay',
+            paymentReference: reference,
+            externalTransactionId: debitoRes.paymentId,
+            nominalAmountUsd: amountUsd,
+            recognizedRevenueUsd: 0,
+            localAmount: amountZar,
+            localCurrency: 'ZAR',
+            fxRateUsed: zarFx.rate,
+            actorType: 'CUSTOMER_CHECKOUT',
+            occurredAt: sub.createdAt || new Date(),
+        });
+
         await this.cacheManager.set(`payment_polling:${reference}`, 'active', 30 * 60 * 1000);
         await this.subscriptionQueue.add(
             'check-pending',
@@ -1761,6 +1856,31 @@ export class SubscriptionService implements OnModuleInit {
             sub.planConfig = config;
             await this.subscriptionRepo.save(sub);
 
+            void this.recordLedgerEventSafe({
+                entryKey: `init:sub:${sub.id}`,
+                eventType: 'CHECKOUT_INITIATED',
+                billingCategory: 'PAID',
+                countsAsRevenue: false,
+                sourceType: 'SUBSCRIPTION',
+                subscriptionId: sub.id,
+                userId,
+                customerName: user.name || user.username || 'Cliente',
+                customerEmail: user.email || '-',
+                tier: config.tier,
+                cycle,
+                paymentMethod: 'mb_way',
+                paymentGateway: 'stripe',
+                paymentReference: reference,
+                externalTransactionId: mbRes.paymentIntentId,
+                nominalAmountUsd: amountUsd,
+                recognizedRevenueUsd: 0,
+                localAmount: chargedAmount,
+                localCurrency: 'EUR',
+                fxRateUsed: fxRate,
+                actorType: 'CUSTOMER_CHECKOUT',
+                occurredAt: sub.createdAt || new Date(),
+            });
+
             await this.cacheManager.set(`payment_polling:${reference}`, 'active', 5 * 60 * 1000);
             await this.subscriptionQueue.add(
                 'check-pending',
@@ -1860,6 +1980,31 @@ export class SubscriptionService implements OnModuleInit {
         });
         sub.planConfig = config;
         await this.subscriptionRepo.save(sub);
+
+        void this.recordLedgerEventSafe({
+            entryKey: `init:sub:${sub.id}`,
+            eventType: 'CHECKOUT_INITIATED',
+            billingCategory: 'PAID',
+            countsAsRevenue: false,
+            sourceType: 'SUBSCRIPTION',
+            subscriptionId: sub.id,
+            userId,
+            customerName: user.name || user.username || 'Cliente',
+            customerEmail: user.email || '-',
+            tier: config.tier,
+            cycle,
+            paymentMethod: normalizedMethod,
+            paymentGateway: 'stripe',
+            paymentReference: reference,
+            externalTransactionId: externalId,
+            nominalAmountUsd: amountUsd,
+            recognizedRevenueUsd: 0,
+            localAmount: chargedAmount,
+            localCurrency: chargedCurrency,
+            fxRateUsed: fxRate,
+            actorType: 'CUSTOMER_CHECKOUT',
+            occurredAt: sub.createdAt || new Date(),
+        });
 
         await this.cacheManager.set(`payment_polling:${reference}`, 'active', 30 * 60 * 1000);
         await this.subscriptionQueue.add(
@@ -2167,6 +2312,31 @@ export class SubscriptionService implements OnModuleInit {
             });
             const savedSession = await manager.save(CryptoPaymentSession, session);
             return { savedSub, savedSession };
+        });
+
+        void this.recordLedgerEventSafe({
+            entryKey: `init:sub:${saved.savedSub.id}`,
+            eventType: 'CHECKOUT_INITIATED',
+            billingCategory: 'PAID',
+            countsAsRevenue: false,
+            sourceType: 'SUBSCRIPTION',
+            subscriptionId: saved.savedSub.id,
+            userId,
+            customerName: user.name || user.username || 'Cliente',
+            customerEmail: user.email || '-',
+            tier: config.tier,
+            cycle,
+            paymentMethod: 'crypto',
+            paymentGateway: 'nowpayments',
+            paymentReference: reference,
+            externalTransactionId: npResult.paymentId,
+            nominalAmountUsd: finalUsd,
+            recognizedRevenueUsd: 0,
+            localAmount: Number(npResult.cryptoAmount || 0) || null,
+            localCurrency: npResult.cryptoCurrency || null,
+            fxRateUsed: null,
+            actorType: 'CUSTOMER_CHECKOUT',
+            occurredAt: saved.savedSub.createdAt || new Date(),
         });
 
         await this.cacheManager.set(`payment_polling:${reference}`, 'active', 65 * 60 * 1000);
@@ -2977,6 +3147,31 @@ export class SubscriptionService implements OnModuleInit {
             return { savedSub, savedSession };
         });
 
+        void this.recordLedgerEventSafe({
+            entryKey: `init:sub:${saved.savedSub.id}`,
+            eventType: 'CHECKOUT_INITIATED',
+            billingCategory: 'PAID',
+            countsAsRevenue: false,
+            sourceType: 'SUBSCRIPTION',
+            subscriptionId: saved.savedSub.id,
+            userId,
+            customerName: resolvedPayerName || user.name || 'Cliente',
+            customerEmail: user.email || '-',
+            tier: config.tier,
+            cycle,
+            paymentMethod: 'pix',
+            paymentGateway: 'stripe',
+            paymentReference: reference,
+            externalTransactionId: stripePixRes.paymentIntentId,
+            nominalAmountUsd: pricing.netUsd,
+            recognizedRevenueUsd: 0,
+            localAmount: pricing.amountBrl,
+            localCurrency: 'BRL',
+            fxRateUsed: pricing.usdToBrlRate,
+            actorType: 'CUSTOMER_CHECKOUT',
+            occurredAt: saved.savedSub.createdAt || new Date(),
+        });
+
         await this.cacheManager.set(`payment_polling:${reference}`, 'active', 35 * 60 * 1000);
 
         await this.subscriptionQueue.add(
@@ -3685,6 +3880,29 @@ export class SubscriptionService implements OnModuleInit {
         );
 
         const user = await this.userRepo.findOne({ where: { id: sub.userId } });
+
+        void this.recordLedgerEventSafe({
+            entryKey: `terminal:${targetStatus.toLowerCase()}:sub:${sub.id}`,
+            eventType: targetStatus === SubscriptionStatus.EXPIRED ? 'PAYMENT_EXPIRED' : 'PAYMENT_FAILED',
+            billingCategory: getSubscriptionBillingCategory(sub),
+            countsAsRevenue: false,
+            sourceType: 'SUBSCRIPTION',
+            subscriptionId: sub.id,
+            userId: sub.userId,
+            customerName: user?.name || user?.username || 'Cliente',
+            customerEmail: user?.email || '-',
+            tier: sub.planConfig?.tier || 'BASIC',
+            cycle: sub.cycle,
+            paymentMethod: sub.paymentMethod || 'card',
+            paymentGateway: resolveAuthoritativeGateway(sub, sub.paymentMethod),
+            paymentReference: resolvedRef || sub.paymentReference || null,
+            externalTransactionId: sub.externalTransactionId || null,
+            nominalAmountUsd: Number(sub.amountUsd || 0),
+            recognizedRevenueUsd: 0,
+            actorType: 'GATEWAY_POLL',
+            notes: reason,
+            occurredAt: new Date(),
+        });
         if (user?.email) {
             await this.emailProducer
                 .enqueue(
@@ -3890,6 +4108,35 @@ export class SubscriptionService implements OnModuleInit {
             subscription.paymentReference,
             subscription.externalTransactionId,
         );
+        await this.invalidateFinancialStatsCache?.().catch?.(() => {});
+
+        const refundWebhookUser = await this.userRepo.findOne({ where: { id: subscription.userId } }).catch(() => null);
+        const webhookRefundAmt = resolveSubscriptionPaidAmountUsd(
+            { ...subscription, gatewayMetadata: null },
+            (cfg, c) => this.getAmountUsd(cfg, c),
+        );
+        void this.recordLedgerEventSafe({
+            entryKey: `refund:sub:${subscription.id}`,
+            eventType: 'REFUND',
+            billingCategory: 'REFUND',
+            countsAsRevenue: false,
+            sourceType: 'SUBSCRIPTION',
+            subscriptionId: subscription.id,
+            userId: subscription.userId,
+            customerName: refundWebhookUser?.name || refundWebhookUser?.username || 'Cliente',
+            customerEmail: refundWebhookUser?.email || '-',
+            tier: subscription.planConfig?.tier || 'BASIC',
+            cycle: subscription.cycle,
+            paymentMethod: subscription.paymentMethod || 'card',
+            paymentGateway: resolveAuthoritativeGateway(subscription, subscription.paymentMethod),
+            paymentReference: resolvedRef || subscription.paymentReference || null,
+            externalTransactionId: paymentId || subscription.externalTransactionId || null,
+            nominalAmountUsd: webhookRefundAmt,
+            recognizedRevenueUsd: -Math.abs(webhookRefundAmt),
+            actorType: 'GATEWAY_WEBHOOK',
+            notes: `Estorno/Reembolso via webhook (${eventStatus})`,
+            occurredAt: new Date(),
+        });
         await this.notificationsService.create(
             subscription.userId,
             {
@@ -3979,6 +4226,30 @@ export class SubscriptionService implements OnModuleInit {
             sub.externalTransactionId,
         );
         await this.invalidateFinancialStatsCache?.().catch?.(() => {});
+
+        void this.recordLedgerEventSafe({
+            entryKey: `refund:sub:${sub.id}`,
+            eventType: 'REFUND',
+            billingCategory: 'REFUND',
+            countsAsRevenue: false,
+            sourceType: 'SUBSCRIPTION',
+            subscriptionId: sub.id,
+            userId: sub.userId,
+            customerName: sub.user?.name || sub.user?.username || 'Cliente',
+            customerEmail: sub.user?.email || '-',
+            tier: sub.planConfig?.tier || 'BASIC',
+            cycle: sub.cycle,
+            paymentMethod: sub.paymentMethod || 'card',
+            paymentGateway: resolveAuthoritativeGateway(sub, sub.paymentMethod),
+            paymentReference: sub.paymentReference || null,
+            externalTransactionId: sub.externalTransactionId || null,
+            nominalAmountUsd: refundedAmountUsd,
+            recognizedRevenueUsd: -Math.abs(refundedAmountUsd),
+            actorType: 'ADMIN',
+            actorEmail: opts.adminEmail || 'super_admin',
+            notes: opts.reason?.trim() || 'Reembolso administrativo e revogação de acesso',
+            occurredAt: now,
+        });
 
         await this.notificationsService?.create(
             sub.userId,
@@ -4589,6 +4860,33 @@ export class SubscriptionService implements OnModuleInit {
             !isNonPaidRevenueSubscription(subscription) &&
             revenue > 0
         ) {
+            void this.recordLedgerEventSafe({
+                entryKey: `confirmed:sub:${subscription.id}`,
+                eventType: 'PAYMENT_CONFIRMED',
+                billingCategory: 'PAID',
+                countsAsRevenue: true,
+                sourceType: 'SUBSCRIPTION',
+                subscriptionId: subscription.id,
+                userId: subscription.userId,
+                customerName: user?.name || user?.username || 'Cliente',
+                customerEmail: user?.email || '-',
+                tier: subscription.planConfig?.tier || 'BASIC',
+                cycle: subscription.cycle,
+                paymentMethod: subscription.paymentMethod || 'card',
+                paymentGateway: resolveAuthoritativeGateway(subscription, subscription.paymentMethod),
+                paymentReference: reference || subscription.paymentReference || null,
+                externalTransactionId: subscription.externalTransactionId || null,
+                nominalAmountUsd: revenue,
+                recognizedRevenueUsd: revenue,
+                localAmount:
+                    subscription.chargedAmount != null ? Number(subscription.chargedAmount) : null,
+                localCurrency: subscription.chargedCurrency || null,
+                fxRateUsed:
+                    subscription.fxRateUsed != null ? Number(subscription.fxRateUsed) : null,
+                actorType: 'GATEWAY_WEBHOOK',
+                notes: `Assinatura ativada (${activationMode})`,
+                occurredAt: new Date(),
+            });
             const upgradePolicy = String((subscription.gatewayMetadata as any)?.upgradePolicy || '');
             const transactionKind: 'NEW' | 'UPGRADE' | 'EXTENSION' | 'RENEWAL' =
                 upgradePolicy === 'RENEWAL_FREE_CHOICE'
@@ -4904,12 +5202,12 @@ export class SubscriptionService implements OnModuleInit {
         }
 
         const methodLower = String(subscription.paymentMethod || '').toLowerCase();
-        const gatewayLower = String(subscription.paymentGateway || '').toLowerCase();
+        const resolvedGateway = resolveAuthoritativeGateway(subscription, methodLower);
 
-        // ePay status check for M-Pesa / e-Mola
+        // ePay status check ONLY for transactions owned by ePay
         if (
             (methodLower === 'mpesa' || methodLower === 'emola') &&
-            gatewayLower !== 'debitopay' &&
+            resolvedGateway === 'epay' &&
             subscription.status === SubscriptionStatus.APPROVAL_PENDING &&
             (subscription.externalTransactionId || subscription.paymentReference) &&
             this.ePayService
@@ -4982,10 +5280,10 @@ export class SubscriptionService implements OnModuleInit {
             }
         }
 
-        // Stripe status check for Card and international methods (MB WAY, Satispay, Bancontact, EPS, Amazon Pay)
+        // Stripe status check ONLY for transactions owned by Stripe
         if (
             ['card', 'mb_way', 'satispay', 'bancontact', 'eps', 'amazon_pay'].includes(methodLower) &&
-            gatewayLower !== 'debitopay' &&
+            resolvedGateway === 'stripe' &&
             subscription.status === SubscriptionStatus.APPROVAL_PENDING &&
             subscription.externalTransactionId &&
             this.stripeService?.isConfigured()
@@ -5051,9 +5349,9 @@ export class SubscriptionService implements OnModuleInit {
             }
         }
 
-        // DebitoPay status check — retained exclusively for PayFast (and any legacy DebitoPay transactions)
+        // DebitoPay status check — PayFast and any historical DebitoPay transactions
         if (
-            (methodLower === 'payfast' || gatewayLower === 'debitopay') &&
+            (methodLower === 'payfast' || resolvedGateway === 'debitopay') &&
             subscription.status === SubscriptionStatus.APPROVAL_PENDING &&
             subscription.externalTransactionId &&
             this.debitoPayService
@@ -5737,6 +6035,7 @@ export class SubscriptionService implements OnModuleInit {
 
             return {
                 subId: sub.id,
+                paymentReference: sub.paymentReference,
                 email: user.email,
                 userName: user.name || user.username || undefined,
                 visitorId: user.visitorId,
@@ -5745,6 +6044,28 @@ export class SubscriptionService implements OnModuleInit {
         });
 
         await this.invalidateUserPlanCaches(userId);
+
+        void this.recordLedgerEventSafe({
+            entryKey: `trial:sub:${txResult.subId}`,
+            eventType: 'TRIAL_GRANT',
+            billingCategory: 'TRIAL',
+            countsAsRevenue: false,
+            sourceType: 'SUBSCRIPTION',
+            subscriptionId: txResult.subId,
+            userId,
+            customerName: txResult.userName || 'Cliente',
+            customerEmail: txResult.email || '-',
+            tier: normalizedTier,
+            cycle: SubscriptionCycle.MONTHLY,
+            paymentMethod: 'trial',
+            paymentGateway: 'internal',
+            paymentReference: txResult.paymentReference || null,
+            nominalAmountUsd: 0,
+            recognizedRevenueUsd: 0,
+            actorType: 'SYSTEM',
+            notes: `Trial ${normalizedTier} ${trialDays} dias`,
+            occurredAt: new Date(),
+        });
         this.trialShareIntentMemory.delete(userId);
         await this.cacheManager?.del?.(`trial_share_intent:${userId}`).catch?.(() => {});
         await this.scheduleSubscriptionLifecycleJobs(txResult.subId, expiryDate);
@@ -6246,6 +6567,7 @@ export class SubscriptionService implements OnModuleInit {
                     's.paymentMethod',
                     's.paymentGateway',
                     's.amountUsd',
+                    's.gatewayMetadata',
                     's.paymentReference',
                     's.currentPeriodEnd',
                     's.createdAt',
@@ -6275,8 +6597,10 @@ export class SubscriptionService implements OnModuleInit {
         );
         const activePaidSubs = activeSubsAll.filter((s) => !isNonPaidRevenueSubscription(s));
         const activeTrialSubs = activeSubsAll.filter((s) => isTrialSubscription(s));
+        const activeFreeTierSubs = activeSubsAll.filter((s) => isManualOrFreeTierSubscription(s));
         const activeSubscribers = activePaidSubs.length;
         const activeTrialSubscribers = activeTrialSubs.length;
+        const activeFreeTierSubscribers = activeFreeTierSubs.length;
 
         let estimatedMonthlyRevenueUSD = 0;
         let estimatedMonthlyRevenueMZN = 0;
@@ -6306,6 +6630,7 @@ export class SubscriptionService implements OnModuleInit {
         const statuses = {
             active: activePaidSubs.length,
             activeTrials: activeTrialSubscribers,
+            activeFreeTiers: activeFreeTierSubscribers,
             pending: paidSubscriptions.filter((s) => s.status === SubscriptionStatus.APPROVAL_PENDING).length,
             cancelled: paidSubscriptions.filter(
                 (s) => s.status === SubscriptionStatus.CANCELLED || s.status === SubscriptionStatus.EXPIRED,
@@ -6421,6 +6746,7 @@ export class SubscriptionService implements OnModuleInit {
             totalUsers,
             activeSubscribers,
             activeTrialSubscribers,
+            activeFreeTierSubscribers,
             estimatedMonthlyRevenue: estimatedMonthlyRevenueUSD,
             estimatedMonthlyRevenueUSD,
             estimatedMonthlyRevenueMZN,
@@ -6589,6 +6915,27 @@ export class SubscriptionService implements OnModuleInit {
 
         // Invalidate cache immediately and schedule trial lifecycle jobs
         await this.invalidateUserPlanCaches(userId);
+
+        void this.recordLedgerEventSafe({
+            entryKey: `trial:sub:${txResult.subId}`,
+            eventType: 'TRIAL_GRANT',
+            billingCategory: 'TRIAL',
+            countsAsRevenue: false,
+            sourceType: 'SUBSCRIPTION',
+            subscriptionId: txResult.subId,
+            userId,
+            customerName: txResult.userName || 'Cliente',
+            customerEmail: txResult.email || '-',
+            tier: proPlan.tier,
+            cycle: SubscriptionCycle.MONTHLY,
+            paymentMethod: 'trial',
+            paymentGateway: 'internal',
+            nominalAmountUsd: 0,
+            recognizedRevenueUsd: 0,
+            actorType: 'SYSTEM',
+            notes: `Campanha Trial ${trialDays} dias`,
+            occurredAt: new Date(),
+        });
         this.trialShareIntentMemory.delete(userId);
         await this.cacheManager?.del?.(`trial_share_intent:${userId}`).catch?.(() => {});
         await this.scheduleSubscriptionLifecycleJobs(txResult.subId, expiryDate);
@@ -6639,7 +6986,8 @@ export class SubscriptionService implements OnModuleInit {
             days?: number;
             customExpiryDate?: string;
             reason?: string;
-        }
+        },
+        adminEmail?: string,
     ) {
         const user = await this.userRepo.findOne({ where: { id: userId } });
         if (!user) {
@@ -6664,9 +7012,34 @@ export class SubscriptionService implements OnModuleInit {
                 sub.currentPeriodEnd = now;
                 await this.subscriptionRepo.save(sub);
                 await this.cancelScheduledSubscriptionJobs(sub.id);
+
+                void this.recordLedgerEventSafe({
+                    entryKey: `cancel:sub:${sub.id}:${now.getTime()}`,
+                    eventType: 'CANCELLATION',
+                    billingCategory: getSubscriptionBillingCategory(sub),
+                    countsAsRevenue: false,
+                    sourceType: 'SUBSCRIPTION',
+                    subscriptionId: sub.id,
+                    userId,
+                    customerName: user.name || user.username || 'Cliente',
+                    customerEmail: user.email || '-',
+                    tier: sub.planConfig?.tier || cancelledPlan,
+                    cycle: sub.cycle,
+                    paymentMethod: sub.paymentMethod || 'admin_manual',
+                    paymentGateway: resolveAuthoritativeGateway(sub, sub.paymentMethod),
+                    paymentReference: sub.paymentReference || null,
+                    externalTransactionId: sub.externalTransactionId || null,
+                    nominalAmountUsd: 0,
+                    recognizedRevenueUsd: 0,
+                    actorType: 'ADMIN',
+                    actorEmail: adminEmail || 'admin',
+                    notes: data.reason || 'Cancelamento administrativo de assinatura',
+                    occurredAt: now,
+                });
             }
 
             await this.invalidateUserPlanCaches(userId);
+            await this.invalidateFinancialStatsCache?.().catch?.(() => {});
 
             await this.notificationsService.create(
                 userId,
@@ -6716,6 +7089,32 @@ export class SubscriptionService implements OnModuleInit {
             await this.scheduleSubscriptionLifecycleJobs(activeSub.id, newExpiry);
 
             await this.invalidateUserPlanCaches(userId);
+            await this.invalidateFinancialStatsCache?.().catch?.(() => {});
+
+            void this.recordLedgerEventSafe({
+                entryKey: `extend:sub:${activeSub.id}:${now.getTime()}`,
+                eventType: 'MANUAL_GRANT',
+                billingCategory: 'FREE_TIER',
+                countsAsRevenue: false,
+                sourceType: 'SUBSCRIPTION',
+                subscriptionId: activeSub.id,
+                userId,
+                customerName: user.name || user.username || 'Cliente',
+                customerEmail: user.email || '-',
+                tier: activeSub.planConfig?.tier || 'PRO',
+                cycle: activeSub.cycle,
+                paymentMethod: 'admin_manual',
+                paymentGateway: 'internal',
+                paymentReference: activeSub.paymentReference || null,
+                nominalAmountUsd: 0,
+                recognizedRevenueUsd: 0,
+                actorType: 'ADMIN',
+                actorEmail: adminEmail || 'admin',
+                notes: data.reason
+                    ? `Extensão manual de validade até ${newExpiry.toISOString().slice(0, 10)} · ${data.reason}`
+                    : `Extensão manual de validade até ${newExpiry.toISOString().slice(0, 10)}`,
+                occurredAt: now,
+            });
 
             const formattedDate = newExpiry.toLocaleDateString('pt-PT');
 
@@ -6782,8 +7181,9 @@ export class SubscriptionService implements OnModuleInit {
                 await this.cancelScheduledSubscriptionJobs(sub.id);
             }
 
-            // Create new active subscription
+            // Create new active Free Tier (manual grant) subscription ($0.00 recognized financial revenue)
             const cycle = (data.days && data.days >= 360) ? SubscriptionCycle.YEARLY : SubscriptionCycle.MONTHLY;
+            const nominalPlanUsd = Number(this.getAmountUsd(planConfig, cycle) || 0);
             const newSub = this.subscriptionRepo.create({
                 userId,
                 planConfigId: planConfig.id,
@@ -6797,12 +7197,44 @@ export class SubscriptionService implements OnModuleInit {
                 chargedCurrency: 'USD',
                 paymentReference: `ADMIN_${planConfig.tier}_${Date.now()}`,
                 currentPeriodEnd: expiryDate,
+                gatewayMetadata: {
+                    billingCategory: 'FREE_TIER',
+                    manualGrant: true,
+                    grantedByAdmin: adminEmail || 'admin',
+                    reason: data.reason || null,
+                    grantedAt: now.toISOString(),
+                    nominalPlanUsd,
+                },
             });
 
             await this.subscriptionRepo.save(newSub);
             await this.scheduleSubscriptionLifecycleJobs(newSub.id, expiryDate);
 
             await this.invalidateUserPlanCaches(userId);
+            await this.invalidateFinancialStatsCache?.().catch?.(() => {});
+
+            void this.recordLedgerEventSafe({
+                entryKey: `manual_grant:sub:${newSub.id}`,
+                eventType: 'MANUAL_GRANT',
+                billingCategory: 'FREE_TIER',
+                countsAsRevenue: false,
+                sourceType: 'SUBSCRIPTION',
+                subscriptionId: newSub.id,
+                userId,
+                customerName: user.name || user.username || 'Cliente',
+                customerEmail: user.email || '-',
+                tier: planConfig.tier,
+                cycle,
+                paymentMethod: 'admin_manual',
+                paymentGateway: 'internal',
+                paymentReference: newSub.paymentReference,
+                nominalAmountUsd: nominalPlanUsd,
+                recognizedRevenueUsd: 0,
+                actorType: 'ADMIN',
+                actorEmail: adminEmail || 'admin',
+                notes: data.reason || `Atribuição manual administrativa (Free Tier · ${planConfig.tier})`,
+                occurredAt: now,
+            });
 
             const formattedDate = expiryDate.toLocaleDateString('pt-PT');
 

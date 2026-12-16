@@ -20,11 +20,12 @@ export type CheckoutPaymentMethodKey =
     | 'amazon_pay';
 
 export interface CheckoutGeoResolution {
-    countryCode: string; // ISO-2 e.g. 'MZ', 'BR', 'ZA', or 'INTL'
-    countryName: string;
-    source: 'geo-header' | 'geoip-api' | 'dev-override' | 'dev-egress' | 'fallback';
+    countryCode: string | null; // ISO-2 e.g. 'MZ', 'BR', 'ZA', or null when unresolved
+    countryName: string | null;
+    source: 'geo-header' | 'geoip-api' | 'dev-override' | 'dev-egress' | 'unresolved';
+    requiresCountrySelection: boolean;
     availableMethods: CheckoutPaymentMethodKey[];
-    defaultMethod: CheckoutPaymentMethodKey;
+    defaultMethod: CheckoutPaymentMethodKey | null;
 }
 
 const COUNTRY_NAMES: Record<string, string> = {
@@ -44,7 +45,6 @@ const COUNTRY_NAMES: Record<string, string> = {
     AO: 'Angola',
     US: 'Estados Unidos',
     GB: 'Reino Unido',
-    INTL: 'Internacional',
 };
 
 function isValidIso2(code: string): boolean {
@@ -53,7 +53,8 @@ function isValidIso2(code: string): boolean {
 
 function isPrivateOrLoopbackIp(ip: string): boolean {
     const clean = ip.replace(/^::ffff:/i, '').trim().toLowerCase();
-    if (!clean || clean === '::1' || clean === 'localhost') return true;
+    if (!clean || clean === '::1' || clean === 'localhost' || clean === 'unknown_ip') return true;
+    if (!clean.includes('.') && !clean.includes(':')) return true;
     if (clean.startsWith('127.') || clean.startsWith('10.') || clean.startsWith('192.168.')) return true;
     if (/^172\.(1[6-9]|2\d|3[0-1])\./.test(clean)) return true;
     if (clean.startsWith('fc') || clean.startsWith('fd') || clean.startsWith('fe80:')) return true;
@@ -74,11 +75,17 @@ export class CheckoutGeoIpService {
         @Optional() @Inject(CACHE_MANAGER) private readonly cacheManager?: Cache,
     ) {}
 
-    buildMethodsForCountry(countryCode: string): {
+    buildMethodsForCountry(countryCode?: string | null): {
         availableMethods: CheckoutPaymentMethodKey[];
-        defaultMethod: CheckoutPaymentMethodKey;
+        defaultMethod: CheckoutPaymentMethodKey | null;
     } {
-        const cc = (countryCode || 'INTL').trim().toUpperCase();
+        const cc = String(countryCode || '').trim().toUpperCase();
+        if (!isValidIso2(cc)) {
+            return {
+                availableMethods: [],
+                defaultMethod: null,
+            };
+        }
 
         if (cc === 'MZ') {
             return {
@@ -123,7 +130,7 @@ export class CheckoutGeoIpService {
             };
         }
 
-        // Universal international methods (Card, Amazon Pay, Crypto via Stripe & NOWPayments)
+        // Standard international country methods (Card, Amazon Pay, Crypto via Stripe & NOWPayments)
         return {
             availableMethods: ['card', 'amazon_pay', 'crypto'],
             defaultMethod: 'card',
@@ -131,15 +138,26 @@ export class CheckoutGeoIpService {
     }
 
     private formatResolution(
-        countryCode: string,
+        countryCode: string | null,
         source: CheckoutGeoResolution['source'],
     ): CheckoutGeoResolution {
-        const cc = isValidIso2(countryCode) ? countryCode.toUpperCase() : 'INTL';
+        const cc = countryCode && isValidIso2(countryCode) ? countryCode.toUpperCase() : null;
+        if (!cc) {
+            return {
+                countryCode: null,
+                countryName: null,
+                source: 'unresolved',
+                requiresCountrySelection: true,
+                availableMethods: [],
+                defaultMethod: null,
+            };
+        }
         const { availableMethods, defaultMethod } = this.buildMethodsForCountry(cc);
         return {
             countryCode: cc,
             countryName: COUNTRY_NAMES[cc] || cc,
             source,
+            requiresCountrySelection: false,
             availableMethods,
             defaultMethod,
         };
@@ -262,7 +280,7 @@ export class CheckoutGeoIpService {
             }
         }
 
-        // 4. Safe fallback -> universal methods only (Visa/Mastercard + Crypto)
-        return this.formatResolution('INTL', 'fallback');
+        // 4. Unresolved -> prompt the customer to select their country/region on the frontend
+        return this.formatResolution(null, 'unresolved');
     }
 }

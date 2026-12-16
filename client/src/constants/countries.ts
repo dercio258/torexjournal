@@ -48,7 +48,7 @@ const regionNameEn = (() => {
 
 export function getLocalizedCountryName(iso2: string, isEn = false): string {
     const clean = String(iso2 || '').trim().toUpperCase();
-    if (!clean || clean === 'INTL') return isEn ? 'Global' : 'Global';
+    if (!clean || clean === 'INTL') return '';
     return isEn ? regionNameEn(clean) : regionNamePt(clean);
 }
 

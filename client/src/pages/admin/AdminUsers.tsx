@@ -66,6 +66,7 @@ interface UsersSummary {
     verifiedUsers: number;
     activeSubscribers: number;
     trialUsers?: number;
+    freeTierUsers?: number;
     expiredSubscribers: number;
     pendingCheckouts: number;
     freeUsers: number;
@@ -99,10 +100,11 @@ interface AdminUserRow {
     lastActionLabel: string | null;
     lastActionPath: string | null;
     plan: {
-        planStatus: 'ACTIVE' | 'TRIAL' | 'EXPIRED' | 'PENDING' | 'FREE';
+        planStatus: 'ACTIVE' | 'TRIAL' | 'FREE_TIER' | 'EXPIRED' | 'PENDING' | 'FREE';
         statusLabel: string;
         isActivePlan: boolean;
         isTrialPlan?: boolean;
+        isFreeTierPlan?: boolean;
         isExpiredPlan: boolean;
         hasEverConverted: boolean;
         planTier: string | null;
@@ -533,7 +535,7 @@ export const AdminUsers = () => {
         setCustomDate('');
         setConfirmCancel(false);
 
-        if (user.plan.isActivePlan) {
+        if (user.plan.isActivePlan || user.plan.isFreeTierPlan) {
             setActionType(preferredAction || 'EXTEND');
             setSelectedTier(user.plan.planTier || 'PRO');
             const matchedPlan = availablePlans.find((p) => p.tier === user.plan.planTier);
@@ -614,7 +616,11 @@ export const AdminUsers = () => {
         const now = new Date();
         if (customDate) return new Date(customDate);
         const days = customDays ? parseInt(customDays, 10) || 0 : selectedDays;
-        if (actionType === 'EXTEND' && planModalUser.plan.isActivePlan && planModalUser.plan.expiresAt) {
+        if (
+            actionType === 'EXTEND' &&
+            (planModalUser.plan.isActivePlan || planModalUser.plan.isFreeTierPlan) &&
+            planModalUser.plan.expiresAt
+        ) {
             const cur = new Date(planModalUser.plan.expiresAt);
             const base = cur > now ? cur : now;
             return new Date(base.getTime() + days * 24 * 60 * 60 * 1000);
@@ -743,7 +749,7 @@ export const AdminUsers = () => {
                 <AdminStatCard
                     label="Planos Ativos (Pagos)"
                     value={(summary?.activeSubscribers ?? 0).toLocaleString('pt-PT')}
-                    hint={`${summary?.trialUsers ?? 0} em trial gratuito ($0)`}
+                    hint={`${summary?.trialUsers ?? 0} trials · ${summary?.freeTierUsers ?? 0} free tier ($0)`}
                     icon={<CheckCircle2 className="h-4 w-4" />}
                     tone="accent"
                     onClick={() => handleQuickFilterPlan('ACTIVE')}
@@ -879,6 +885,7 @@ export const AdminUsers = () => {
                             <option value="ALL">Plano: Todos</option>
                             <option value="ACTIVE">Ativo (Pago)</option>
                             <option value="TRIAL">Trial Gratuito ($0)</option>
+                            <option value="FREE_TIER">Free Tier / Manual ($0)</option>
                             <option value="EXPIRED">Já Expirado</option>
                             <option value="PENDING">Checkout Pendente</option>
                             <option value="FREE">Gratuito (Free)</option>
@@ -1043,6 +1050,21 @@ export const AdminUsers = () => {
                                                             {u.plan.daysLeft !== null
                                                                 ? `${u.plan.daysLeft}d restantes`
                                                                 : 'Vitalício / Sem termo'}
+                                                        </div>
+                                                    </div>
+                                                )}
+                                                {u.plan.planStatus === 'FREE_TIER' && (
+                                                    <div className="space-y-1">
+                                                        <AdminBadge tone="info" dot>
+                                                            FREE TIER · {u.plan.planTier || 'PRO'} ($0)
+                                                        </AdminBadge>
+                                                        <div className="text-xs text-fg font-medium">
+                                                            Expira {formatDateShort(u.plan.expiresAt)}
+                                                        </div>
+                                                        <div className="text-[11px] text-sky-400 font-medium">
+                                                            {u.plan.daysLeft !== null
+                                                                ? `${u.plan.daysLeft}d restantes (manual · não conta receita)`
+                                                                : 'Atribuição manual ($0)'}
                                                         </div>
                                                     </div>
                                                 )}
@@ -1288,6 +1310,11 @@ export const AdminUsers = () => {
                                     {intelData.user.plan.planStatus === 'ACTIVE' && (
                                         <AdminBadge tone="success" dot>
                                             PLANO ATIVO · {intelData.user.plan.planTier} ({intelData.user.plan.daysLeft ?? '∞'}d restantes)
+                                        </AdminBadge>
+                                    )}
+                                    {intelData.user.plan.planStatus === 'FREE_TIER' && (
+                                        <AdminBadge tone="info" dot>
+                                            FREE TIER MANUAL ($0) · {intelData.user.plan.planTier} ({intelData.user.plan.daysLeft ?? 0}d restantes)
                                         </AdminBadge>
                                     )}
                                     {intelData.user.plan.planStatus === 'TRIAL' && (
@@ -1964,6 +1991,9 @@ export const AdminUsers = () => {
 
                         {actionType === 'ASSIGN' && (
                             <div className="space-y-2">
+                                <div className="rounded-xl border border-sky-500/25 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-300 font-medium">
+                                    Atribuição manual registada como Free Tier ($0.00) — libera o plano sem somar receita nas métricas financeiras.
+                                </div>
                                 <label className="text-xs font-semibold text-fg-muted block">
                                     Selecionar Plano
                                 </label>

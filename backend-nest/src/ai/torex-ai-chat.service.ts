@@ -25,8 +25,6 @@ import { AiTradeAnalyzerService, TraderPerformanceSnapshot } from './ai-trade-an
 import { AiLlmProviderService } from './ai-llm-provider.service';
 import { AiCreditsService } from './ai-credits.service';
 import {
-    AI_SUPPORT_FALLBACK_MESSAGE,
-    AI_SUPPORT_FALLBACK_MESSAGE_EN,
     AiCreditStatusDto,
 } from './ai-credits.entity';
 import {
@@ -79,6 +77,7 @@ export const AI_STALE_JOB_CUTOFF_MS = 480_000; // 480s (8 min) para jobs verdade
 export class TorexAiChatService implements OnModuleInit {
     private readonly logger = new Logger(TorexAiChatService.name);
     private fallbackReplyStore: AiReplyCacheService | null = null;
+    private readonly jobFailureReasons = new Map<string, string>();
     private readonly jobPresence = new Map<
         string,
         { userId: string; away: boolean; lastVisiblePollAt: number; createdAt: number }
@@ -199,21 +198,8 @@ export class TorexAiChatService implements OnModuleInit {
             });
 
             for (const job of staleJobs) {
-                const fallbackMsg = await this.messageRepo.save(
-                    this.messageRepo.create({
-                        sessionId: job.sessionId,
-                        role: 'assistant',
-                        content: AI_SUPPORT_FALLBACK_MESSAGE,
-                        intent: 'support_fallback',
-                        provider: 'system_recovery',
-                        metadata: {
-                            creditsUsed: 0,
-                            failureReason: 'STALE_TIMEOUT',
-                            timeoutSeconds: Math.round(AI_STALE_JOB_CUTOFF_MS / 1000),
-                        },
-                    })
-                );
-                job.assistantMessageId = fallbackMsg.id;
+                this.jobFailureReasons.set(job.id, 'STALE_TIMEOUT');
+                job.assistantMessageId = null;
                 job.status = 'FAILED';
                 job.creditsUsed = 0;
                 await this.jobRepo.save(job);
@@ -471,9 +457,18 @@ export class TorexAiChatService implements OnModuleInit {
             }),
         ]);
 
+        const filteredMessages = messages.filter(
+            (m) =>
+                m.intent !== 'support_fallback' &&
+                m.provider !== 'support_fallback' &&
+                m.provider !== 'system_error' &&
+                m.provider !== 'system_timeout_guard' &&
+                m.provider !== 'system_recovery',
+        );
+
         return {
             session,
-            messages,
+            messages: filteredMessages,
             activeJob: activeJob
                 ? {
                       jobId: activeJob.id,
@@ -509,21 +504,8 @@ export class TorexAiChatService implements OnModuleInit {
         // Guarda de timeout real (>= 400s): só falha após 420s sem conclusão no servidor.
         // Mantém o chat em processamento até receber a resposta real da IA ou atingir o timeout mínimo.
         if (job.status === 'PROCESSING' && elapsedMs >= AI_JOB_TIMEOUT_MS) {
-            const fallbackMsg = await this.messageRepo.save(
-                this.messageRepo.create({
-                    sessionId: job.sessionId,
-                    role: 'assistant',
-                    content: AI_SUPPORT_FALLBACK_MESSAGE,
-                    intent: 'support_fallback',
-                    provider: 'system_timeout_guard',
-                    metadata: {
-                        creditsUsed: 0,
-                        failureReason: 'TIMEOUT',
-                        timeoutSeconds: Math.round(AI_JOB_TIMEOUT_MS / 1000),
-                    },
-                })
-            );
-            job.assistantMessageId = fallbackMsg.id;
+            this.jobFailureReasons.set(job.id, 'TIMEOUT');
+            job.assistantMessageId = null;
             job.status = 'FAILED';
             job.creditsUsed = 0;
             await this.jobRepo.save(job);
@@ -555,18 +537,25 @@ export class TorexAiChatService implements OnModuleInit {
         ]);
 
         if (job.status === 'FAILED') {
+            const resolvedAssistantMsg =
+                assistantMessage && assistantMessage.intent !== 'support_fallback'
+                    ? assistantMessage
+                    : null;
+            const resolvedErrorReason =
+                this.jobFailureReasons.get(job.id) ||
+                (elapsedMs >= AI_JOB_TIMEOUT_MS
+                    ? 'TIMEOUT'
+                    : assistantMessage?.metadata?.failureReason || 'SERVER_ERROR');
             return {
                 jobId: job.id,
                 sessionId: job.sessionId,
                 userMessageId: job.userMessageId,
                 status: 'FAILED' as const,
                 elapsedMs,
-                errorReason:
-                    assistantMessage?.metadata?.failureReason || 'SERVER_ERROR',
-                errorMessage:
-                    assistantMessage?.content || AI_SUPPORT_FALLBACK_MESSAGE,
+                errorReason: resolvedErrorReason,
+                errorMessage: null,
                 session,
-                assistantMessage,
+                assistantMessage: resolvedAssistantMsg,
                 creditsUsed: 0,
                 credits,
             };
@@ -1977,29 +1966,13 @@ export class TorexAiChatService implements OnModuleInit {
             );
             const failureReason =
                 err instanceof ForbiddenException ? 'NO_CREDITS' : 'SERVER_ERROR';
+            this.jobFailureReasons.set(ctx.jobId, failureReason);
             try {
                 const existingJob = await this.jobRepo.findOne({
                     where: { id: ctx.jobId },
                 });
                 if (existingJob && existingJob.status === 'PROCESSING') {
-                    const fbMsg = await this.messageRepo.save(
-                        this.messageRepo.create({
-                            sessionId: ctx.session.id,
-                            role: 'assistant',
-                            content:
-                                locale === 'en'
-                                    ? AI_SUPPORT_FALLBACK_MESSAGE_EN
-                                    : AI_SUPPORT_FALLBACK_MESSAGE,
-                            intent: 'support_fallback',
-                            provider: 'system_error',
-                            metadata: {
-                                creditsUsed: 0,
-                                failureReason,
-                                failureDetail: String((err as Error)?.message || err).slice(0, 300),
-                            },
-                        })
-                    );
-                    existingJob.assistantMessageId = fbMsg.id;
+                    existingJob.assistantMessageId = null;
                     existingJob.creditsUsed = 0;
                     existingJob.status = 'FAILED';
                     await this.jobRepo.save(existingJob);

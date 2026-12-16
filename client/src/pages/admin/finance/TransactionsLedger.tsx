@@ -52,8 +52,11 @@ interface TransactionItem {
     paymentGateway: string;
     paymentReference: string | null;
     externalTransactionId: string | null;
-    status: 'PAID' | 'SCHEDULED' | 'PENDING' | 'FAILED' | 'EXPIRED' | 'CANCELLED' | 'TRIAL';
+    status: 'PAID' | 'SCHEDULED' | 'PENDING' | 'FAILED' | 'EXPIRED' | 'CANCELLED' | 'TRIAL' | 'FREE_TIER';
     isTrial: boolean;
+    isFreeTier?: boolean;
+    billingCategory?: string;
+    ledgerImmutable?: boolean;
     createdAt: string;
     paidAt: string | null;
     expiresAt: string | null;
@@ -68,6 +71,7 @@ const GATEWAY_BADGE: Record<
     epay: { label: 'ePay', tone: 'success' },
     nowpayments: { label: 'NOWPayments', tone: 'warning' },
     debitopay: { label: 'DebitoPay', tone: 'neutral' },
+    hubbly: { label: 'Hubbly (PIX Legado)', tone: 'neutral' },
     internal: { label: 'Interno', tone: 'neutral' },
     legacy: { label: 'Legado', tone: 'neutral' },
 };
@@ -83,6 +87,7 @@ const STATUS_BADGE: Record<
     EXPIRED: { label: 'Expirado', tone: 'neutral' },
     CANCELLED: { label: 'Cancelado', tone: 'danger' },
     TRIAL: { label: 'Trial', tone: 'info' },
+    FREE_TIER: { label: 'Free Tier ($0)', tone: 'info' },
 };
 
 const TYPE_LABEL: Record<string, string> = {
@@ -90,6 +95,7 @@ const TYPE_LABEL: Record<string, string> = {
     RENEWAL: 'Renovação',
     UPGRADE: 'Upgrade',
     TRIAL: 'Trial',
+    FREE_TIER: 'Free Tier / Manual',
     INVOICE: 'Fatura CRM',
     DIRECT: 'Direto',
 };
@@ -195,7 +201,7 @@ export const TransactionsLedger = () => {
             });
             setBanner({
                 tone: 'success',
-                message: `Transação de ${tx.customerEmail} conciliada e ativada com sucesso.`,
+                message: `Transação de ${tx.customerEmail} aprovada manualmente como Free Tier ($0.00 · sem contabilizar receita paga).`,
             });
             await fetchTransactions();
         } catch (err: any) {
@@ -429,7 +435,8 @@ export const TransactionsLedger = () => {
                         <option value="FAILED">Falhados</option>
                         <option value="CANCELLED">Cancelados</option>
                         <option value="EXPIRED">Expirados</option>
-                        <option value="TRIAL">Trials</option>
+                        <option value="TRIAL">Trials ($0)</option>
+                        <option value="FREE_TIER">Free Tier / Manual ($0)</option>
                     </select>
                     <select
                         value={method}
@@ -465,8 +472,10 @@ export const TransactionsLedger = () => {
                         <option value="stripe">Stripe</option>
                         <option value="epay">ePay (M-Pesa/e-Mola)</option>
                         <option value="nowpayments">NOWPayments (Crypto)</option>
-                        <option value="debitopay">DebitoPay (PayFast)</option>
+                        <option value="debitopay">DebitoPay</option>
+                        <option value="hubbly">Hubbly (PIX Legado)</option>
                         <option value="internal">Interno / Manual</option>
+                        <option value="legacy">Legado</option>
                     </select>
                     <select
                         value={tier}
@@ -563,9 +572,9 @@ export const TransactionsLedger = () => {
                                                 </td>
                                                 <td className="px-4 py-3 whitespace-nowrap">
                                                     <div className="font-mono font-bold text-fg text-sm">
-                                                        {tx.isTrial ? '$0.00' : formatUsd(tx.amountUsd)}
+                                                        {tx.isTrial || tx.isFreeTier ? '$0.00' : formatUsd(tx.amountUsd)}
                                                     </div>
-                                                    {tx.localAmount !== null && tx.localCurrency && !tx.isTrial && (
+                                                    {tx.localAmount !== null && tx.localCurrency && !tx.isTrial && !tx.isFreeTier && (
                                                         <div className="text-[10px] font-mono text-fg-subtle">
                                                             {formatCurrencyAmount(tx.localAmount, tx.localCurrency)}
                                                         </div>
@@ -640,7 +649,7 @@ export const TransactionsLedger = () => {
                                                                         disabled={actionLoadingId === tx.id}
                                                                         onClick={() => handleReconcile(tx)}
                                                                         className="p-1.5 rounded-lg border border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/10"
-                                                                        title="Aprovar / Conciliar Manualmente"
+                                                                        title="Aprovar Manualmente (Free Tier · $0.00)"
                                                                     >
                                                                         <ShieldCheck className="h-3.5 w-3.5" />
                                                                     </button>
@@ -752,14 +761,19 @@ export const TransactionsLedger = () => {
                             </div>
                             <div className="flex justify-between items-center">
                                 <span className="text-fg-muted">Gateway Processador:</span>
-                                <AdminBadge
-                                    tone={
-                                        GATEWAY_BADGE[selectedTx.paymentGateway]?.tone || 'neutral'
-                                    }
-                                >
-                                    {GATEWAY_BADGE[selectedTx.paymentGateway]?.label ||
-                                        selectedTx.paymentGateway}
-                                </AdminBadge>
+                                <div className="flex items-center gap-1.5">
+                                    {selectedTx.ledgerImmutable && (
+                                        <AdminBadge tone="success">Imutável</AdminBadge>
+                                    )}
+                                    <AdminBadge
+                                        tone={
+                                            GATEWAY_BADGE[selectedTx.paymentGateway]?.tone || 'neutral'
+                                        }
+                                    >
+                                        {GATEWAY_BADGE[selectedTx.paymentGateway]?.label ||
+                                            selectedTx.paymentGateway}
+                                    </AdminBadge>
+                                </div>
                             </div>
                             {selectedTx.fxRate != null && (
                                 <div className="flex justify-between">

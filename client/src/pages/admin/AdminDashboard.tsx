@@ -41,6 +41,7 @@ interface OverviewPayload {
         totalUsers?: number;
         activeSubscribers?: number;
         activeTrialSubscribers?: number;
+        activeFreeTierSubscribers?: number;
         estimatedMonthlyRevenueUSD?: number;
     } | null;
     financeOverview?: {
@@ -49,6 +50,7 @@ interface OverviewPayload {
             arrUsd?: number;
             activePaidSubscribers?: number;
             activeTrialSubscribers?: number;
+            activeFreeTierSubscribers?: number;
             succeededPaymentsUsd?: number;
             succeededPaymentsCount?: number;
             paymentSuccessRatePct?: number;
@@ -81,6 +83,7 @@ interface OverviewPayload {
             newUsers7d: number;
             activeSubscribers: number;
             trialUsers?: number;
+            freeTierUsers?: number;
             expiredSubscribers: number;
             pendingCheckouts: number;
             overallConversionRatePct: number;
@@ -147,6 +150,11 @@ export const AdminDashboard = () => {
         intel?.trialUsers ??
         overview?.finance?.activeTrialSubscribers ??
         0;
+    const activeFreeTier =
+        finKpis?.activeFreeTierSubscribers ??
+        intel?.freeTierUsers ??
+        overview?.finance?.activeFreeTierSubscribers ??
+        0;
     const mrrUsd = Number(
         finKpis?.mrrUsd ?? overview?.finance?.estimatedMonthlyRevenueUSD ?? 0,
     );
@@ -196,7 +204,7 @@ export const AdminDashboard = () => {
         {
             category: 'Usuários',
             metric: `${totalUsers} contas`,
-            detail: `${activePaid} pagantes · ${activeTrials} trial gratuito`,
+            detail: `${activePaid} pagantes · ${activeTrials} trial · ${activeFreeTier} free tier`,
             icon: <Users className="h-4 w-4" />,
             to: '/admin/users',
             secondaryTo: '/admin/crm',

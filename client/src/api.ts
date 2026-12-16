@@ -39,10 +39,48 @@ import {
     setKnownSessionFlag,
 } from './lib/deviceIdentity';
 
+const EXPLICIT_LOGOUT_STORAGE_KEY = 'torex_explicit_logout';
+let explicitLogoutActive = false;
 let silentRefreshInFlight: Promise<string | null> | null = null;
+
+export function markExplicitLogout(): void {
+    explicitLogoutActive = true;
+    silentRefreshInFlight = null;
+    try {
+        if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.setItem(EXPLICIT_LOGOUT_STORAGE_KEY, '1');
+        }
+    } catch {
+        // ignore storage errors
+    }
+}
+
+export function clearExplicitLogout(): void {
+    explicitLogoutActive = false;
+    try {
+        if (typeof sessionStorage !== 'undefined') {
+            sessionStorage.removeItem(EXPLICIT_LOGOUT_STORAGE_KEY);
+        }
+    } catch {
+        // ignore storage errors
+    }
+}
+
+export function isExplicitLogoutActive(): boolean {
+    if (explicitLogoutActive) return true;
+    try {
+        if (typeof sessionStorage !== 'undefined') {
+            return sessionStorage.getItem(EXPLICIT_LOGOUT_STORAGE_KEY) === '1';
+        }
+    } catch {
+        // ignore storage errors
+    }
+    return false;
+}
 
 export async function trySilentSessionRefresh(): Promise<string | null> {
     if (typeof window === 'undefined') return null;
+    if (isExplicitLogoutActive()) return null;
     if (typeof navigator !== 'undefined' && !navigator.onLine) return null;
     if (silentRefreshInFlight) return silentRefreshInFlight;
 
@@ -68,6 +106,9 @@ export async function trySilentSessionRefresh(): Promise<string | null> {
                 ? await decryptJsonEnvelope(res.data)
                 : res.data;
             const nextToken = data?.token;
+            if (isExplicitLogoutActive()) {
+                return null;
+            }
             if (typeof nextToken === 'string' && nextToken.trim()) {
                 localStorage.setItem('token', nextToken);
                 setKnownSessionFlag(true);
@@ -860,6 +901,7 @@ api.interceptors.response.use(
             const isAiChatRequest = reqUrl.startsWith('/ai/chat');
             const isPublicAuthFlowRequest =
                 reqUrl.startsWith('/auth/login') ||
+                reqUrl.startsWith('/auth/logout') ||
                 reqUrl.startsWith('/auth/refresh') ||
                 reqUrl.startsWith('/auth/register') ||
                 reqUrl.startsWith('/auth/verify-2fa') ||
@@ -874,8 +916,8 @@ api.interceptors.response.use(
 
             if (
                 !isAdminRequest &&
-                !isAiChatRequest &&
                 !isPublicAuthFlowRequest &&
+                !isExplicitLogoutActive() &&
                 reqConfig &&
                 !reqConfig._authRefreshRetried
             ) {

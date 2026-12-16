@@ -224,6 +224,51 @@ describe('AdminIntelligenceService helpers', () => {
             expect(expiredTrial.hasEverConverted).toBe(false);
         });
 
+        it('classifies manual admin grants and manual approvals as FREE_TIER instead of paid ACTIVE', () => {
+            const adminGrant = classifySubscriptionStatus(
+                [
+                    {
+                        id: 'sub-admin-grant',
+                        status: SubscriptionStatus.ACTIVE,
+                        cycle: SubscriptionCycle.MONTHLY,
+                        currentPeriodEnd: new Date('2026-11-28T12:00:00.000Z'),
+                        paymentMethod: 'ADMIN_MANUAL',
+                        paymentGateway: 'internal',
+                        paymentReference: 'ADMIN_PRO_179000',
+                        planConfig: { tier: 'PRO' },
+                    },
+                ],
+                0,
+                now,
+            );
+            expect(adminGrant.planStatus).toBe('FREE_TIER');
+            expect(adminGrant.isActivePlan).toBe(false);
+            expect(adminGrant.isFreeTierPlan).toBe(true);
+            expect(adminGrant.hasEverConverted).toBe(false);
+
+            const manualApproval = classifySubscriptionStatus(
+                [
+                    {
+                        id: 'sub-manual-approval',
+                        status: SubscriptionStatus.ACTIVE,
+                        cycle: SubscriptionCycle.MONTHLY,
+                        currentPeriodEnd: new Date('2026-11-28T12:00:00.000Z'),
+                        paymentMethod: 'mpesa',
+                        paymentGateway: 'debitopay',
+                        paymentReference: 'TOREX123',
+                        gatewayMetadata: { manualApproval: true, billingCategory: 'FREE_TIER' },
+                        planConfig: { tier: 'PREMIUM' },
+                    },
+                ],
+                0,
+                now,
+            );
+            expect(manualApproval.planStatus).toBe('FREE_TIER');
+            expect(manualApproval.isActivePlan).toBe(false);
+            expect(manualApproval.isFreeTierPlan).toBe(true);
+            expect(manualApproval.hasEverConverted).toBe(false);
+        });
+
         it('returns $0 paid revenue for trials, referral credits, manual $0 grants, and free legacy rows', () => {
             const cfg = { monthlyPrice: 19.99 };
             expect(isTrialSubscription({ paymentMethod: 'TRIAL', paymentReference: 'SUB_1' })).toBe(true);

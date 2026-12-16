@@ -250,12 +250,17 @@ export class AuthController {
         return this.authService.regenerateToken(req.user.id);
     }
 
-    @UseGuards(JwtAuthGuard)
     @Post('logout')
     async logout(@Request() req, @Res({ passthrough: true }) res: FastifyReply) {
-        const token = extractUserAccessToken(req) || '';
-        await this.authService.logout(token, req.user?.id);
-        clearUserSessionCookies(res, req);
+        const accessToken = extractUserAccessToken(req) || '';
+        const refreshToken = extractUserRefreshToken(req) || undefined;
+        try {
+            await this.authService.logout(accessToken, req.user?.id, refreshToken);
+        } catch (err) {
+            this.logger.warn(`Logout cleanup warning: ${(err as Error)?.message || err}`);
+        } finally {
+            clearUserSessionCookies(res, req);
+        }
         return { success: true, message: 'Logged out successfully' };
     }
 

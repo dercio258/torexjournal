@@ -30,11 +30,16 @@ import { CompanyMemberEntity } from './entities/company-member.entity';
 import { CompanyMonthlyPayoutEntity } from './entities/company-monthly-payout.entity';
 import { AdminAuditService } from './admin-audit.service';
 import {
+    getSubscriptionBillingCategory,
+    isManualOrFreeTierSubscription,
     isNonPaidRevenueSubscription,
     isTrialOrFreeLegacyPayment,
     isTrialSubscription,
+    resolveAuthoritativeGateway,
     resolveSubscriptionPaidAmountUsd,
+    SubscriptionBillingCategory,
 } from '../payment/subscription-revenue.util';
+import { FinancialLedgerService } from '../payment/financial-ledger.service';
 
 export interface UnifiedTransactionRow {
     id: string;
@@ -47,7 +52,7 @@ export interface UnifiedTransactionRow {
     customerWhatsapp: string | null;
     tier: string;
     cycle: string;
-    transactionType: 'NEW' | 'RENEWAL' | 'UPGRADE' | 'TRIAL' | 'INVOICE' | 'DIRECT';
+    transactionType: 'NEW' | 'RENEWAL' | 'UPGRADE' | 'TRIAL' | 'FREE_TIER' | 'INVOICE' | 'DIRECT';
     amountUsd: number;
     monthlyEquivalentUsd: number;
     localAmount: number | null;
@@ -57,8 +62,12 @@ export interface UnifiedTransactionRow {
     paymentGateway: string;
     paymentReference: string | null;
     externalTransactionId: string | null;
-    status: 'PAID' | 'SCHEDULED' | 'PENDING' | 'FAILED' | 'EXPIRED' | 'CANCELLED' | 'TRIAL';
+    status: 'PAID' | 'SCHEDULED' | 'PENDING' | 'FAILED' | 'EXPIRED' | 'CANCELLED' | 'TRIAL' | 'FREE_TIER';
     isTrial: boolean;
+    isFreeTier: boolean;
+    billingCategory: SubscriptionBillingCategory;
+    ledgerEntryId?: string | null;
+    ledgerImmutable?: boolean;
     createdAt: string;
     paidAt: string | null;
     expiresAt: string | null;
@@ -422,6 +431,7 @@ export class AdminFinanceService implements OnModuleInit {
         private readonly exchangeRateService: ExchangeRateService,
         private readonly subscriptionService: SubscriptionService,
         @Optional() private readonly adminAuditService?: AdminAuditService,
+        @Optional() private readonly financialLedgerService?: FinancialLedgerService,
     ) {}
 
     async onModuleInit() {
@@ -498,18 +508,7 @@ export class AdminFinanceService implements OnModuleInit {
     }
 
     private inferPaymentGateway(sub: Subscription, method: string): string {
-        const explicit = String(sub.paymentGateway || '').trim().toLowerCase();
-        if (explicit) return explicit;
-        const m = String(method || '').trim().toLowerCase();
-        if (m === 'mpesa' || m === 'emola') return 'epay';
-        if (
-            ['card', 'pix', 'mb_way', 'satispay', 'bancontact', 'eps', 'amazon_pay'].includes(m)
-        ) {
-            return 'stripe';
-        }
-        if (m === 'payfast') return 'debitopay';
-        if (m === 'crypto') return 'nowpayments';
-        return 'internal';
+        return resolveAuthoritativeGateway(sub, method);
     }
 
     private formatGatewayLabel(gateway: string): string {
@@ -517,7 +516,8 @@ export class AdminFinanceService implements OnModuleInit {
             stripe: 'Stripe',
             epay: 'ePay (Moçambique)',
             nowpayments: 'NOWPayments (Crypto)',
-            debitopay: 'DebitoPay (PayFast)',
+            debitopay: 'DebitoPay',
+            hubbly: 'Hubbly (PIX Legado)',
             internal: 'Interno / Manual',
             legacy: 'Legado',
         };
@@ -529,13 +529,24 @@ export class AdminFinanceService implements OnModuleInit {
         return isTrialSubscription(sub);
     }
 
+    private isFreeTierSubscription(sub: Subscription): boolean {
+        return isManualOrFreeTierSubscription(sub);
+    }
+
     private isNonPaidRevenue(sub: Subscription): boolean {
         return isNonPaidRevenueSubscription(sub);
     }
 
-    private mapSubscriptionStatus(status: SubscriptionStatus, isTrial: boolean): UnifiedTransactionRow['status'] {
+    private mapSubscriptionStatus(
+        status: SubscriptionStatus,
+        isTrial: boolean,
+        isFreeTier = false,
+    ): UnifiedTransactionRow['status'] {
         if (isTrial && (status === SubscriptionStatus.ACTIVE || status === SubscriptionStatus.APPROVED)) {
             return 'TRIAL';
+        }
+        if (isFreeTier && (status === SubscriptionStatus.ACTIVE || status === SubscriptionStatus.APPROVED)) {
+            return 'FREE_TIER';
         }
         if (status === SubscriptionStatus.ACTIVE || status === SubscriptionStatus.APPROVED) {
             return 'PAID';
@@ -596,7 +607,7 @@ export class AdminFinanceService implements OnModuleInit {
         rates: Record<string, number>;
     }> {
         const rates = ratesMap || (await this.exchangeRateService.getRatesMap());
-        const [subscriptions, invoices, legacyPayments, cryptoSessions, pixSessions] =
+        const [subscriptions, invoices, legacyPayments, cryptoSessions, pixSessions, frozenLedgerMap] =
             await Promise.all([
                 this.subscriptionRepo.find({
                     relations: ['user', 'planConfig'],
@@ -610,6 +621,9 @@ export class AdminFinanceService implements OnModuleInit {
                 }),
                 this.cryptoSessionRepo.find(),
                 this.pixSessionRepo.find(),
+                this.financialLedgerService
+                    ? this.financialLedgerService.getFrozenSnapshotsBySubscriptionIds().catch(() => null)
+                    : Promise.resolve(null),
             ]);
 
         const usersMap = new Map<string, UserEntity>();
@@ -659,13 +673,18 @@ export class AdminFinanceService implements OnModuleInit {
                     txTypeMap.set(s.id, 'TRIAL');
                     continue;
                 }
+                if (this.isFreeTierSubscription(s)) {
+                    txTypeMap.set(s.id, 'FREE_TIER');
+                    continue;
+                }
                 const rank = tierRank[String(s.planConfig?.tier || 'BASIC').toUpperCase()] ?? 1;
                 if (!seenPaid) {
                     txTypeMap.set(s.id, 'NEW');
                     if (
-                        s.status === SubscriptionStatus.ACTIVE ||
-                        s.status === SubscriptionStatus.APPROVED ||
-                        s.status === SubscriptionStatus.EXPIRED
+                        !this.isNonPaidRevenue(s) &&
+                        (s.status === SubscriptionStatus.ACTIVE ||
+                            s.status === SubscriptionStatus.APPROVED ||
+                            s.status === SubscriptionStatus.EXPIRED)
                     ) {
                         seenPaid = true;
                         maxRank = Math.max(maxRank, rank);
@@ -687,17 +706,18 @@ export class AdminFinanceService implements OnModuleInit {
             if (s.externalTransactionId) knownRefs.add(s.externalTransactionId.trim().toLowerCase());
 
             const isTrial = this.isTrialSubscription(s);
-            const isRefunded = Boolean((s.gatewayMetadata as any)?.refund?.refunded);
+            const isFreeTier = !isTrial && this.isFreeTierSubscription(s);
+            const billingCategory = getSubscriptionBillingCategory(s);
             const isNonPaid = this.isNonPaidRevenue(s);
+            const frozen = frozenLedgerMap?.get(s.id) || null;
             const method = isTrial ? 'trial' : this.inferPaymentMethod(s);
             const gateway =
-                isTrial || (isNonPaid && !isRefunded)
-                    ? 'internal'
-                    : this.inferPaymentGateway(s, method);
+                frozen?.paymentGateway ||
+                resolveAuthoritativeGateway(s, method);
             const crypto = cryptoBySub.get(s.id);
             const pix = pixBySub.get(s.id);
             const amountUsd =
-                isTrial || isNonPaid
+                isTrial || isFreeTier || isNonPaid
                     ? 0
                     : this.getSubAmountUsd(s) > 0
                       ? this.getSubAmountUsd(s)
@@ -707,12 +727,15 @@ export class AdminFinanceService implements OnModuleInit {
                           ? Number(pix.amountUsd || 0)
                           : 0;
             const months = this.getCycleMonths(s.cycle);
-            const monthlyEq = !isTrial && !isNonPaid && amountUsd > 0 ? round2(amountUsd / months) : 0;
+            const monthlyEq =
+                !isTrial && !isFreeTier && !isNonPaid && amountUsd > 0
+                    ? round2(amountUsd / months)
+                    : 0;
 
             let localAmount: number | null = null;
             let localCurrency: string | null = null;
             let fxRate: number | null = null;
-            if (!isTrial && !isNonPaid && amountUsd > 0) {
+            if (!isTrial && !isFreeTier && !isNonPaid && amountUsd > 0) {
                 if (s.chargedAmount != null && s.chargedCurrency) {
                     localAmount = Number(s.chargedAmount);
                     localCurrency = s.chargedCurrency;
@@ -740,11 +763,12 @@ export class AdminFinanceService implements OnModuleInit {
                 }
             }
 
-            const mappedStatus = this.mapSubscriptionStatus(s.status, isTrial);
+            const mappedStatus = this.mapSubscriptionStatus(s.status, isTrial, isFreeTier);
             const isPaidOrEnded =
                 mappedStatus === 'PAID' ||
                 mappedStatus === 'SCHEDULED' ||
                 mappedStatus === 'TRIAL' ||
+                mappedStatus === 'FREE_TIER' ||
                 mappedStatus === 'EXPIRED';
 
             const mergedMeta: Record<string, any> | null =
@@ -778,7 +802,7 @@ export class AdminFinanceService implements OnModuleInit {
                 customerWhatsapp: s.user?.whatsapp || null,
                 tier: s.planConfig?.tier || 'BASIC',
                 cycle: s.cycle,
-                transactionType: txTypeMap.get(s.id) || 'NEW',
+                transactionType: txTypeMap.get(s.id) || (isFreeTier ? 'FREE_TIER' : 'NEW'),
                 amountUsd: round2(amountUsd),
                 monthlyEquivalentUsd: monthlyEq,
                 localAmount,
@@ -790,8 +814,12 @@ export class AdminFinanceService implements OnModuleInit {
                 externalTransactionId: s.externalTransactionId || null,
                 status: mappedStatus,
                 isTrial,
+                isFreeTier,
+                billingCategory,
+                ledgerEntryId: frozen?.ledgerEntryId || null,
+                ledgerImmutable: Boolean(frozen),
                 createdAt: new Date(s.createdAt).toISOString(),
-                paidAt: isPaidOrEnded ? new Date(s.createdAt).toISOString() : null,
+                paidAt: !isTrial && !isFreeTier && !isNonPaid && isPaidOrEnded ? new Date(s.createdAt).toISOString() : null,
                 expiresAt: s.currentPeriodEnd ? new Date(s.currentPeriodEnd).toISOString() : null,
                 metadata: mergedMeta,
             });
@@ -830,6 +858,9 @@ export class AdminFinanceService implements OnModuleInit {
                 externalTransactionId: null,
                 status: statusMap[inv.status] || 'PENDING',
                 isTrial: false,
+                isFreeTier: false,
+                billingCategory: 'PAID',
+                ledgerImmutable: false,
                 createdAt: new Date(inv.createdAt).toISOString(),
                 paidAt: null,
                 expiresAt: inv.dueDate ? new Date(inv.dueDate).toISOString() : null,
@@ -879,6 +910,9 @@ export class AdminFinanceService implements OnModuleInit {
                 externalTransactionId: null,
                 status,
                 isTrial: false,
+                isFreeTier: false,
+                billingCategory: 'PAID',
+                ledgerImmutable: false,
                 createdAt: new Date(p.dataHora || p.createdAt).toISOString(),
                 paidAt: isPaid ? new Date(p.dataHora || p.createdAt).toISOString() : null,
                 expiresAt: null,
@@ -948,6 +982,7 @@ export class AdminFinanceService implements OnModuleInit {
             expenses,
             members,
             payouts,
+            ledgerSummary,
         ] = await Promise.all([
             this.buildUnifiedLedger(),
             this.userRepo.count(),
@@ -956,6 +991,9 @@ export class AdminFinanceService implements OnModuleInit {
             this.expenseRepo.find({ where: { isActive: true } }),
             this.memberRepo.find({ where: { isActive: true } }),
             this.payoutRepo.find(),
+            this.financialLedgerService
+                ? this.financialLedgerService.getSummary().catch(() => null)
+                : Promise.resolve(null),
         ]);
 
         const gatewayFeePercent = Number(
@@ -968,6 +1006,7 @@ export class AdminFinanceService implements OnModuleInit {
         let mrrUsd = 0;
         let activePaidSubscribers = 0;
         let activeTrialSubscribers = 0;
+        let activeFreeTierSubscribers = 0;
         const revenueByTierMap = new Map<
             string,
             { tier: string; activeCount: number; totalCount: number; revenueUsd: number; mrrUsd: number }
@@ -985,7 +1024,10 @@ export class AdminFinanceService implements OnModuleInit {
                 });
             }
             const tEntry = revenueByTierMap.get(tier)!;
-            const isTrialOrZero = this.isTrialSubscription(s) || this.isNonPaidRevenue(s);
+            const isTrialOrZero =
+                this.isTrialSubscription(s) ||
+                this.isFreeTierSubscription(s) ||
+                this.isNonPaidRevenue(s);
             if (!isTrialOrZero) {
                 tEntry.totalCount += 1;
             }
@@ -997,6 +1039,8 @@ export class AdminFinanceService implements OnModuleInit {
             if (isActive) {
                 if (this.isTrialSubscription(s)) {
                     activeTrialSubscribers += 1;
+                } else if (this.isFreeTierSubscription(s)) {
+                    activeFreeTierSubscribers += 1;
                 } else if (!this.isNonPaidRevenue(s)) {
                     activePaidSubscribers += 1;
                     const amountUsd = this.getSubAmountUsd(s);
@@ -1051,7 +1095,7 @@ export class AdminFinanceService implements OnModuleInit {
         };
 
         for (const row of ledger.rows) {
-            if (row.isTrial) continue;
+            if (row.isTrial || row.isFreeTier) continue;
             if (row.sourceType === 'SUBSCRIPTION' && row.amountUsd <= 0) continue;
 
             const isSucceeded =
@@ -1142,6 +1186,7 @@ export class AdminFinanceService implements OnModuleInit {
                 .filter(
                     (s) =>
                         !this.isTrialSubscription(s) &&
+                        !this.isNonPaidRevenue(s) &&
                         (s.status === SubscriptionStatus.ACTIVE ||
                             s.status === SubscriptionStatus.APPROVED) &&
                         (!s.currentPeriodEnd ||
@@ -1260,8 +1305,10 @@ export class AdminFinanceService implements OnModuleInit {
                 realizedRevenueUsd: kpis.succeededPaymentsUsd,
                 activePaidSubscribers,
                 activeTrialSubscribers,
+                activeFreeTierSubscribers,
                 totalUsers,
             },
+            ledgerIntegrity: ledgerSummary?.chainIntegrity || null,
             statuses: {
                 succeeded: periodSucceededCount,
                 pending: periodPendingCount,
@@ -1339,8 +1386,17 @@ export class AdminFinanceService implements OnModuleInit {
         let paidCount = 0;
         let pendingCount = 0;
         let failedCount = 0;
+        let freeTierCount = 0;
+        let trialCount = 0;
         for (const r of filtered) {
-            if (r.isTrial) continue;
+            if (r.isTrial) {
+                trialCount += 1;
+                continue;
+            }
+            if (r.isFreeTier) {
+                freeTierCount += 1;
+                continue;
+            }
             if (
                 r.status === 'PAID' ||
                 r.status === 'SCHEDULED' ||
@@ -1377,6 +1433,8 @@ export class AdminFinanceService implements OnModuleInit {
                 paidCount,
                 pendingCount,
                 failedCount,
+                freeTierCount,
+                trialCount,
             },
             exchangeRates: ledger.rates,
         };
@@ -1416,9 +1474,14 @@ export class AdminFinanceService implements OnModuleInit {
             return { success: true, alreadyActive: true, subscription: sub };
         }
 
-        if (dto.paymentMethod) {
-            sub.paymentMethod = dto.paymentMethod;
-        }
+        // Preserve original gateway attribution cleanly if null, and NEVER overwrite an existing gateway
+        const originalGateway = resolveAuthoritativeGateway(
+            sub,
+            sub.paymentMethod || dto.paymentMethod,
+        );
+        const originalAttemptedAmountUsd =
+            sub.amountUsd != null ? round2(Number(sub.amountUsd)) : 0;
+
         const now = new Date();
         const expiry = new Date(now);
         if (sub.cycle === SubscriptionCycle.BIENNIAL) expiry.setFullYear(now.getFullYear() + 2);
@@ -1426,12 +1489,64 @@ export class AdminFinanceService implements OnModuleInit {
         else if (sub.cycle === SubscriptionCycle.QUARTERLY) expiry.setMonth(now.getMonth() + 3);
         else expiry.setMonth(now.getMonth() + 1);
 
+        if (!sub.paymentGateway) {
+            sub.paymentGateway = originalGateway;
+        }
         sub.status = SubscriptionStatus.ACTIVE;
         sub.currentPeriodEnd = expiry;
+        // Manual approval is recorded as Free Tier ($0.00) so finance metrics are never inflated
+        sub.amountUsd = 0;
+        sub.chargedAmount = 0;
+        sub.chargedCurrency = 'USD';
+        sub.gatewayMetadata = {
+            ...(sub.gatewayMetadata || {}),
+            originalGateway,
+            originalMethod: sub.paymentMethod || null,
+            originalAttemptedAmountUsd,
+            billingCategory: 'FREE_TIER',
+            manualApproval: true,
+            manualGrant: true,
+            reconciledManually: true,
+            declaredMethod: dto.paymentMethod || sub.paymentMethod || null,
+            approvedByAdmin: adminEmail || 'admin',
+            approvalReason: dto.reason || 'Aprovação manual administrativa (Free Tier)',
+            approvedAt: now.toISOString(),
+        };
         if (!sub.paymentReference) {
             sub.paymentReference = `ADMIN_REC_${Date.now().toString(36).toUpperCase()}`;
         }
         const saved = await this.subscriptionRepo.save(sub);
+
+        if (this.financialLedgerService) {
+            await this.financialLedgerService
+                .appendEntry({
+                    entryKey: `manual_approval:sub:${sub.id}`,
+                    eventType: 'MANUAL_APPROVAL',
+                    billingCategory: 'FREE_TIER',
+                    countsAsRevenue: false,
+                    sourceType: 'SUBSCRIPTION',
+                    subscriptionId: sub.id,
+                    userId: sub.userId,
+                    customerName: sub.user?.name || sub.user?.username || 'Cliente',
+                    customerEmail: sub.user?.email || '-',
+                    tier: sub.planConfig?.tier || 'BASIC',
+                    cycle: sub.cycle,
+                    paymentMethod: sub.paymentMethod || dto.paymentMethod || 'admin_manual',
+                    paymentGateway: originalGateway,
+                    paymentReference: saved.paymentReference,
+                    externalTransactionId: sub.externalTransactionId || null,
+                    nominalAmountUsd: originalAttemptedAmountUsd,
+                    recognizedRevenueUsd: 0,
+                    actorType: 'ADMIN',
+                    actorEmail: adminEmail || 'admin',
+                    notes: dto.reason || 'Aprovação manual administrativa (Free Tier · $0.00)',
+                    occurredAt: now,
+                })
+                .catch(() => {});
+        }
+
+        await this.subscriptionService.invalidateUserPlanCaches?.(sub.userId)?.catch?.(() => {});
+        await this.subscriptionService.invalidateFinancialStatsCache?.().catch?.(() => {});
 
         void this.adminAuditService?.record({
             adminEmail,
@@ -1443,11 +1558,14 @@ export class AdminFinanceService implements OnModuleInit {
                 userId: sub.userId,
                 tier: sub.planConfig?.tier,
                 paymentMethod: sub.paymentMethod,
+                originalGateway,
+                billingCategory: 'FREE_TIER',
+                recognizedRevenueUsd: 0,
                 reason: dto.reason || null,
             },
         });
 
-        return { success: true, subscription: saved };
+        return { success: true, billingCategory: 'FREE_TIER', subscription: saved };
     }
 
     async cancelSubscriptionTransaction(
@@ -1456,12 +1574,48 @@ export class AdminFinanceService implements OnModuleInit {
         adminEmail?: string,
         ip?: string | null,
     ) {
-        const sub = await this.subscriptionRepo.findOne({ where: { id: subscriptionId } });
+        const sub = await this.subscriptionRepo.findOne({
+            where: { id: subscriptionId },
+            relations: ['planConfig', 'user'],
+        });
         if (!sub) {
             throw new NotFoundException('Transação não encontrada.');
         }
+        const preservedGateway = resolveAuthoritativeGateway(sub, sub.paymentMethod);
+        if (!sub.paymentGateway) {
+            sub.paymentGateway = preservedGateway;
+        }
         sub.status = SubscriptionStatus.CANCELLED;
         const saved = await this.subscriptionRepo.save(sub);
+
+        if (this.financialLedgerService) {
+            await this.financialLedgerService
+                .appendEntry({
+                    entryKey: `cancel:sub:${sub.id}:${Date.now()}`,
+                    eventType: 'CANCELLATION',
+                    billingCategory: getSubscriptionBillingCategory(sub),
+                    countsAsRevenue: false,
+                    sourceType: 'SUBSCRIPTION',
+                    subscriptionId: sub.id,
+                    userId: sub.userId,
+                    customerName: sub.user?.name || sub.user?.username || 'Cliente',
+                    customerEmail: sub.user?.email || '-',
+                    tier: sub.planConfig?.tier || 'BASIC',
+                    cycle: sub.cycle,
+                    paymentMethod: sub.paymentMethod || 'card',
+                    paymentGateway: preservedGateway,
+                    paymentReference: sub.paymentReference || null,
+                    externalTransactionId: sub.externalTransactionId || null,
+                    nominalAmountUsd: Number(sub.amountUsd || 0),
+                    recognizedRevenueUsd: 0,
+                    actorType: 'ADMIN',
+                    actorEmail: adminEmail || 'admin',
+                    notes: reason || 'Transação cancelada pelo admin no ledger financeiro',
+                    occurredAt: new Date(),
+                })
+                .catch(() => {});
+        }
+        await this.subscriptionService.invalidateFinancialStatsCache?.().catch?.(() => {});
 
         void this.adminAuditService?.record({
             adminEmail,
@@ -1529,7 +1683,7 @@ export class AdminFinanceService implements OnModuleInit {
         const expensesItemsByDate = new Map<string, CalendarDayBucket['expensesItems']>();
 
         for (const row of ledger.rows) {
-            if (row.isTrial || row.amountUsd <= 0) continue;
+            if (row.isTrial || row.isFreeTier || row.amountUsd <= 0) continue;
             const isRealized =
                 row.sourceType === 'SUBSCRIPTION'
                     ? row.status === 'PAID' || row.status === 'SCHEDULED' || row.status === 'EXPIRED'
@@ -1555,7 +1709,7 @@ export class AdminFinanceService implements OnModuleInit {
         const usersById = new Map<string, UserEntity>();
         for (const s of ledger.subscriptions) {
             if (s.user) usersById.set(s.userId, s.user);
-            if (this.isTrialSubscription(s)) continue;
+            if (this.isTrialSubscription(s) || this.isFreeTierSubscription(s) || this.isNonPaidRevenue(s)) continue;
             if (s.status !== SubscriptionStatus.ACTIVE && s.status !== SubscriptionStatus.APPROVED) {
                 continue;
             }
@@ -1812,25 +1966,59 @@ export class AdminFinanceService implements OnModuleInit {
     }
 
     async sanitizeTrialAndFinancialData(adminEmail?: string, ip?: string | null) {
+        // 1. Normalize Trial subscriptions to $0.00 (without overwriting non-null payment_gateway)
         const trialUpdateResult = await this.subscriptionRepo.manager.query(
             `UPDATE "subscriptions"
              SET "amount_usd" = 0,
                  "charged_amount" = 0,
                  "charged_currency" = 'USD',
-                 "payment_gateway" = 'internal'
+                 "payment_gateway" = COALESCE("payment_gateway", 'internal')
              WHERE (
                  LOWER(COALESCE("paymentMethod", '')) LIKE '%trial%'
                  OR LOWER(COALESCE("paymentReference", '')) LIKE 'trial%'
-                 OR LOWER(COALESCE("paymentMethod", '')) = 'referral_credits'
              )
              AND (
                  COALESCE("amount_usd", -1) <> 0
                  OR COALESCE("charged_amount", -1) <> 0
-                 OR COALESCE("payment_gateway", '') <> 'internal'
+                 OR "payment_gateway" IS NULL
              )`,
         );
 
-        const normalizedCount = Number(trialUpdateResult?.[1] ?? 0);
+        // 2. Normalize Free Tier / Manual Grants & Manual Approvals to $0.00 (NEVER changing an existing payment_gateway!)
+        const freeTierUpdateResult = await this.subscriptionRepo.manager.query(
+            `UPDATE "subscriptions"
+             SET "amount_usd" = 0,
+                 "charged_amount" = 0,
+                 "charged_currency" = 'USD',
+                 "payment_gateway" = COALESCE("payment_gateway", 'internal')
+             WHERE (
+                 LOWER(COALESCE("paymentMethod", '')) IN ('admin_manual', 'manual', 'manual_approval', 'free_tier', 'free', 'complimentary', 'cortesia', 'comp', 'referral_credits', 'bonus')
+                 OR LOWER(COALESCE("paymentReference", '')) LIKE 'admin_%'
+                 OR LOWER(COALESCE("paymentReference", '')) LIKE 'crm_paid_%'
+                 OR LOWER(COALESCE("paymentReference", '')) LIKE 'free_%'
+                 OR LOWER(COALESCE("paymentReference", '')) LIKE 'comp_%'
+                 OR LOWER(COALESCE("paymentReference", '')) LIKE 'manual_%'
+                 OR LOWER(COALESCE("paymentReference", '')) LIKE 'bonus_%'
+                 OR LOWER(COALESCE("paymentReference", '')) LIKE 'ref_%'
+                 OR ("gateway_metadata"->>'manualApproval') = 'true'
+                 OR ("gateway_metadata"->>'manualGrant') = 'true'
+                 OR ("gateway_metadata"->>'reconciledManually') = 'true'
+                 OR UPPER(COALESCE("gateway_metadata"->>'billingCategory', '')) = 'FREE_TIER'
+             )
+             AND (
+                 COALESCE("amount_usd", -1) <> 0
+                 OR COALESCE("charged_amount", -1) <> 0
+                 OR "payment_gateway" IS NULL
+             )`,
+        );
+
+        // 3. Backfill missing historical gateway stamps (ONLY WHERE NULL) and append missing immutable ledger entries
+        const backfillRes = this.financialLedgerService
+            ? await this.financialLedgerService.backfillMissingEntries()
+            : { stampedLegacyGateways: 0, backfilledEntries: 0 };
+
+        const normalizedTrialCount = Number(trialUpdateResult?.[1] ?? 0);
+        const normalizedFreeTierCount = Number(freeTierUpdateResult?.[1] ?? 0);
         await this.subscriptionService.invalidateFinancialStatsCache?.().catch?.(() => {});
         const overview = await this.getOverview({ range: 'this_month' });
 
@@ -1838,22 +2026,60 @@ export class AdminFinanceService implements OnModuleInit {
             adminEmail,
             action: 'SANITIZE_TRIAL_FINANCE_DATA',
             targetType: 'finance_ledger',
-            targetId: 'TRIAL_EXCLUSION',
+            targetId: 'TRIAL_FREE_TIER_EXCLUSION',
             ip: ip || null,
             details: {
-                normalizedTrialCount: normalizedCount,
+                normalizedTrialCount,
+                normalizedFreeTierCount,
+                stampedLegacyGateways: backfillRes.stampedLegacyGateways,
+                backfilledLedgerCount: backfillRes.backfilledEntries,
                 cleanMrrUsd: overview.kpis.mrrUsd,
                 activePaidSubscribers: overview.kpis.activePaidSubscribers,
                 activeTrialSubscribers: overview.kpis.activeTrialSubscribers,
+                activeFreeTierSubscribers: overview.kpis.activeFreeTierSubscribers,
             },
         });
 
         return {
             success: true,
-            normalizedTrialCount: normalizedCount,
+            normalizedTrialCount,
+            normalizedFreeTierCount,
+            stampedLegacyGateways: backfillRes.stampedLegacyGateways,
+            backfilledLedgerCount: backfillRes.backfilledEntries,
             activePaidSubscribers: overview.kpis.activePaidSubscribers,
             activeTrialSubscribers: overview.kpis.activeTrialSubscribers,
+            activeFreeTierSubscribers: overview.kpis.activeFreeTierSubscribers,
             cleanMrrUsd: overview.kpis.mrrUsd,
         };
+    }
+
+    async listImmutableLedger(query: {
+        page?: number;
+        limit?: number;
+        search?: string;
+        eventType?: string;
+        billingCategory?: string;
+        gateway?: string;
+        startDate?: string;
+        endDate?: string;
+    }) {
+        if (!this.financialLedgerService) {
+            return {
+                items: [],
+                total: 0,
+                page: 1,
+                limit: 25,
+                totalPages: 1,
+                summary: {
+                    totalEntries: 0,
+                    paidRevenueUsd: 0,
+                    refundedUsd: 0,
+                    freeTierEvents: 0,
+                    trialEvents: 0,
+                },
+                chainIntegrity: { valid: true, checked: 0 },
+            };
+        }
+        return this.financialLedgerService.listEntries(query);
     }
 }

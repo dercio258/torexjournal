@@ -28,6 +28,7 @@ import { SubscriptionRenewalInvoice } from '../payment/subscription-renewal-invo
 import { PaymentEntity } from '../payment/payment.entity';
 import { CryptoPaymentSession } from '../payment/crypto-payment-session.entity';
 import { PixPaymentSession } from '../payment/pix-payment-session.entity';
+import { FinancialLedgerEntryEntity } from '../payment/financial-ledger-entry.entity';
 import { UserEntity } from '../users/user.entity';
 import { FinanceMonthlySettingEntity } from './entities/finance-monthly-setting.entity';
 import { AdminCrmActivityEntity } from './entities/admin-crm-activity.entity';
@@ -48,6 +49,7 @@ import { AdminAccountEntity } from './entities/admin-account.entity';
             PaymentEntity,
             CryptoPaymentSession,
             PixPaymentSession,
+            FinancialLedgerEntryEntity,
             UserEntity,
             FinanceMonthlySettingEntity,
             AdminCrmActivityEntity,

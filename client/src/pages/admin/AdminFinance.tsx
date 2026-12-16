@@ -11,6 +11,7 @@ import {
     Flame,
     Globe,
     ListFilter,
+    Lock,
     PieChart,
     RefreshCw,
     Settings,
@@ -48,6 +49,7 @@ import {
 import { getAdminSession } from '../../lib/adminAuth';
 import { TransactionsLedger } from './finance/TransactionsLedger';
 import { EarningsCalendar } from './finance/EarningsCalendar';
+import { ImmutableLedgerView } from './finance/ImmutableLedgerView';
 import { formatLocalFromUsd, formatUsd } from '../../lib/adminFinanceFormat';
 import { cn } from '../../lib/cn';
 
@@ -64,7 +66,7 @@ ChartJS.register(
     Filler,
 );
 
-type FinanceTab = 'overview' | 'transactions' | 'calendar';
+type FinanceTab = 'overview' | 'transactions' | 'ledger' | 'calendar';
 type DateRange = 'this_month' | 'last_30d' | 'last_90d' | 'this_year' | 'all_time';
 
 export const AdminFinance = () => {
@@ -144,7 +146,7 @@ export const AdminFinance = () => {
             const { data } = await api.post('/admin/finance/sanitize-trials');
             setBanner({
                 tone: 'success',
-                message: `Limpeza concluída: ${data.normalizedTrialCount ?? 0} trial(s) normalizados para $0.00. MRR pago real: ${formatUsd(data.cleanMrrUsd ?? 0)}.`,
+                message: `Normalização concluída: ${data.normalizedTrialCount ?? 0} trial(s) e ${data.normalizedFreeTierCount ?? 0} free tier(s) em $0.00 · ${data.stampedLegacyGateways ?? 0} gateway(s) legados preservados · ${data.backfilledLedgerCount ?? 0} selados no ledger. MRR pago real: ${formatUsd(data.cleanMrrUsd ?? 0)}.`,
             });
             await fetchOverview();
         } catch (err: any) {
@@ -322,7 +324,7 @@ export const AdminFinance = () => {
                                 onClick={() => void handleSanitizeTrials()}
                                 icon={<CheckCircle2 className="h-3.5 w-3.5" />}
                             >
-                                Limpar Trials ($0)
+                                Normalizar &amp; Auditar ($0)
                             </Button>
                         )}
                         <Button
@@ -361,6 +363,7 @@ export const AdminFinance = () => {
                     tabs={[
                         { id: 'overview', label: 'Painel CFO', icon: <Activity className="h-3.5 w-3.5" /> },
                         { id: 'transactions', label: 'Transações', icon: <ListFilter className="h-3.5 w-3.5" /> },
+                        { id: 'ledger', label: 'Ledger Imutável', icon: <Lock className="h-3.5 w-3.5" /> },
                         { id: 'calendar', label: 'Calendário', icon: <Calendar className="h-3.5 w-3.5" /> },
                     ]}
                 />
@@ -447,9 +450,9 @@ export const AdminFinance = () => {
                                             </div>
                                         </div>
                                         <div>
-                                            <div className="text-fg-subtle">Pagos / Trials</div>
+                                            <div className="text-fg-subtle">Pagos / Free / Trial</div>
                                             <div className="font-mono font-bold text-accent-fg">
-                                                {kpis.activePaidSubscribers} / {kpis.activeTrialSubscribers}
+                                                {kpis.activePaidSubscribers} / {kpis.activeFreeTierSubscribers ?? 0} / {kpis.activeTrialSubscribers}
                                             </div>
                                         </div>
                                     </div>
@@ -817,6 +820,7 @@ export const AdminFinance = () => {
             )}
 
             {activeTab === 'transactions' && <TransactionsLedger />}
+            {activeTab === 'ledger' && <ImmutableLedgerView />}
             {activeTab === 'calendar' && <EarningsCalendar />}
 
             {/* Treasury & Finance Settings Modal */}

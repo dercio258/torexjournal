@@ -143,7 +143,11 @@ function serializeCookie(
     const parts = [`${name}=${encodeURIComponent(value)}`];
     parts.push(`Path=${opts.path || '/'}`);
     if (opts.maxAgeSeconds !== undefined) {
-        parts.push(`Max-Age=${Math.max(0, Math.floor(opts.maxAgeSeconds))}`);
+        const clampedMaxAge = Math.max(0, Math.floor(opts.maxAgeSeconds));
+        parts.push(`Max-Age=${clampedMaxAge}`);
+        if (clampedMaxAge === 0) {
+            parts.push('Expires=Thu, 01 Jan 1970 00:00:00 GMT');
+        }
     }
     if (opts.httpOnly !== false) parts.push('HttpOnly');
     if (opts.secure) parts.push('Secure');
@@ -223,7 +227,6 @@ export function clearUserSessionCookies(reply: FastifyReply, req: any): void {
         USER_REFRESH_COOKIE_HTTP,
     ]) {
         const isHostPrefixed = name.startsWith('__Host-');
-        if (isHostPrefixed && !secure) continue;
         appendSetCookie(
             reply,
             serializeCookie(name, '', {

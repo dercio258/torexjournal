@@ -13,6 +13,8 @@ import { CryptoPaymentSession } from './crypto-payment-session.entity';
 import { PixPaymentSession } from './pix-payment-session.entity';
 import { SubscriptionRenewalInvoice } from './subscription-renewal-invoice.entity';
 import { FinanceExchangeRateEntity } from './finance-exchange-rate.entity';
+import { FinancialLedgerEntryEntity } from './financial-ledger-entry.entity';
+import { FinancialLedgerService } from './financial-ledger.service';
 import { ExchangeRateService } from './exchange-rate.service';
 import { NowPaymentsService } from './paymentgateways/nowpayment';
 import { EPayService } from './paymentgateways/epay.service';
@@ -44,6 +46,7 @@ import { PlanGuard } from './plan.guard';
             PixPaymentSession,
             SubscriptionRenewalInvoice,
             FinanceExchangeRateEntity,
+            FinancialLedgerEntryEntity,
             UserEntity,
         ]),
         BullModule.registerQueue(
@@ -71,6 +74,7 @@ import { PlanGuard } from './plan.guard';
         DebitoPayService,
         CheckoutGeoIpService,
         ExchangeRateService,
+        FinancialLedgerService,
         SubscriptionService,
         PlanPermissionService,
         ...(process.env.MT5_DEDICATED_SERVER === 'true' ? [] : [SubscriptionProcessor]),
@@ -87,6 +91,7 @@ import { PlanGuard } from './plan.guard';
         DebitoPayService,
         CheckoutGeoIpService,
         ExchangeRateService,
+        FinancialLedgerService,
     ],
 })
 export class PaymentModule { }

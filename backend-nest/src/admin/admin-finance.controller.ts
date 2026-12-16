@@ -59,6 +59,29 @@ export class AdminFinanceController {
         });
     }
 
+    @Get('ledger')
+    listImmutableLedger(
+        @Query('page') page?: string,
+        @Query('limit') limit?: string,
+        @Query('search') search?: string,
+        @Query('eventType') eventType?: string,
+        @Query('billingCategory') billingCategory?: string,
+        @Query('gateway') gateway?: string,
+        @Query('startDate') startDate?: string,
+        @Query('endDate') endDate?: string,
+    ) {
+        return this.financeService.listImmutableLedger({
+            page: page ? Number(page) : undefined,
+            limit: limit ? Number(limit) : undefined,
+            search,
+            eventType,
+            billingCategory,
+            gateway,
+            startDate,
+            endDate,
+        });
+    }
+
     @Post('transactions/:subscriptionId/verify')
     verifyTransaction(@Param('subscriptionId') subscriptionId: string) {
         return this.financeService.verifySubscriptionTransaction(subscriptionId);

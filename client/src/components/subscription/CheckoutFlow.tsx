@@ -164,39 +164,33 @@ export const CHECKOUT_LOCATIONS: CheckoutLocationOption[] = [
         methods: ['payfast', 'card', 'crypto'],
         defaultMethod: 'payfast',
     },
-    {
-        code: 'INTL',
-        flag: '🌍',
-        label: 'Global',
-        shortLabel: 'Global',
-        locale: 'en',
-        methods: ['card', 'amazon_pay', 'crypto'],
-        defaultMethod: 'card',
-    },
 ];
 
 export function resolveLocationOption(
     countryCode?: string | null,
     isEn = false,
-): CheckoutLocationOption {
+): CheckoutLocationOption | null {
     const cc = String(countryCode || '').trim().toUpperCase();
+    if (!cc || cc === 'INTL' || cc === 'GLOBAL' || !/^[A-Z]{2}$/.test(cc)) {
+        return null;
+    }
+
     const preset = CHECKOUT_LOCATIONS.find((loc) => loc.code === cc);
     if (preset) {
-        if (preset.code === 'INTL') return preset;
         return {
             ...preset,
-            label: getLocalizedCountryName(preset.code, isEn),
+            label: getLocalizedCountryName(preset.code, isEn) || preset.label,
         };
     }
 
-    const catalogMatch = /^[A-Z]{2}$/.test(cc) ? findCountry(cc) : undefined;
+    const catalogMatch = findCountry(cc);
     if (catalogMatch) {
         return {
             code: catalogMatch.iso2,
             flag: catalogMatch.iso2,
             flagUrl: catalogMatch.flagUrl,
             dialCode: catalogMatch.dialCode,
-            label: getLocalizedCountryName(catalogMatch.iso2, isEn),
+            label: getLocalizedCountryName(catalogMatch.iso2, isEn) || catalogMatch.name,
             shortLabel: catalogMatch.iso2,
             locale: LUSOPHONE_ISO2.has(catalogMatch.iso2) ? 'pt' : 'en',
             methods: ['card', 'amazon_pay', 'crypto'],
@@ -204,7 +198,7 @@ export function resolveLocationOption(
         };
     }
 
-    return CHECKOUT_LOCATIONS[CHECKOUT_LOCATIONS.length - 1];
+    return null;
 }
 
 export function getPaymentMethodGridClass(count: number): string {
@@ -691,11 +685,14 @@ const CoinAvatar = ({ iconUrl, shortName }: { iconUrl?: string | null; shortName
 
 // --- Location Flag Dropdown (Synced with Contact Field) ---
 
-const getLocalMethodHint = (code: string, isEn: boolean): string | null => {
+const getLocalMethodHint = (code: string): string | null => {
     if (code === 'MZ') return 'M-Pesa · e-Mola';
     if (code === 'BR') return 'PIX';
     if (code === 'ZA') return 'PayFast';
-    if (code === 'INTL') return isEn ? 'Card · Crypto' : 'Cartão · Cripto';
+    if (code === 'PT') return 'MB WAY';
+    if (code === 'IT') return 'Satispay';
+    if (code === 'BE') return 'Bancontact';
+    if (code === 'AT') return 'EPS';
     return null;
 };
 
@@ -704,7 +701,7 @@ export const CheckoutLocationSwitcher = ({
     onSelectLocation,
     isEn = false,
 }: {
-    currentCode: string;
+    currentCode: string | null;
     onSelectLocation: (loc: CheckoutLocationOption) => void;
     isEn?: boolean;
 }) => {
@@ -713,7 +710,7 @@ export const CheckoutLocationSwitcher = ({
     const rootRef = useRef<HTMLDivElement>(null);
 
     const activeLoc = useMemo(
-        () => resolveLocationOption(currentCode, isEn),
+        () => (currentCode ? resolveLocationOption(currentCode, isEn) : null),
         [currentCode, isEn],
     );
 
@@ -735,21 +732,20 @@ export const CheckoutLocationSwitcher = ({
         };
     }, [open]);
 
-    const filteredAll = useMemo(() => {
-        const list = filterCountries(query).map((c) => resolveLocationOption(c.iso2, isEn));
-        const q = query.trim().toLowerCase();
-        if (!q || 'global'.includes(q) || 'internacional'.includes(q) || 'intl'.includes(q)) {
-            list.push(resolveLocationOption('INTL', isEn));
-        }
-        return list;
-    }, [query, isEn]);
+    const filteredAll = useMemo(
+        () =>
+            filterCountries(query)
+                .map((c) => resolveLocationOption(c.iso2, isEn))
+                .filter((x): x is CheckoutLocationOption => Boolean(x)),
+        [query, isEn],
+    );
 
     const priorityCountries = useMemo(() => {
         if (query.trim()) return [];
         const prioritySet = new Set(PRIORITY_CHECKOUT_ISO2);
-        return PRIORITY_CHECKOUT_ISO2.filter((code) => prioritySet.has(code)).map((code) =>
-            resolveLocationOption(code, isEn),
-        );
+        return PRIORITY_CHECKOUT_ISO2.filter((code) => prioritySet.has(code))
+            .map((code) => resolveLocationOption(code, isEn))
+            .filter((x): x is CheckoutLocationOption => Boolean(x));
     }, [query, isEn]);
 
     const restCountries = useMemo(() => {
@@ -765,8 +761,8 @@ export const CheckoutLocationSwitcher = ({
     };
 
     const renderRow = (loc: CheckoutLocationOption) => {
-        const isSelected = loc.code === activeLoc.code;
-        const hint = getLocalMethodHint(loc.code, isEn);
+        const isSelected = Boolean(activeLoc && loc.code === activeLoc.code);
+        const hint = getLocalMethodHint(loc.code);
         return (
             <button
                 key={loc.code}
@@ -811,13 +807,17 @@ export const CheckoutLocationSwitcher = ({
                 aria-haspopup="listbox"
                 aria-expanded={open}
                 aria-label={
-                    isEn
-                        ? `Country: ${activeLoc.label}. Change country`
-                        : `País: ${activeLoc.label}. Alterar país`
+                    activeLoc
+                        ? isEn
+                            ? `Country: ${activeLoc.label}. Change country`
+                            : `País: ${activeLoc.label}. Alterar país`
+                        : isEn
+                          ? 'Select country or region'
+                          : 'Selecionar país ou região'
                 }
                 className="inline-flex items-center gap-2 px-3 py-2 rounded-xl bg-white border border-slate-200 hover:border-slate-300 shadow-sm text-slate-800 transition-all cursor-pointer"
             >
-                {activeLoc.flagUrl ? (
+                {activeLoc?.flagUrl ? (
                     <img
                         src={activeLoc.flagUrl}
                         alt={activeLoc.code}
@@ -827,9 +827,9 @@ export const CheckoutLocationSwitcher = ({
                     <Globe size={16} className="text-indigo-600 shrink-0" />
                 )}
                 <span className="text-xs font-bold text-slate-800 max-w-[130px] sm:max-w-[170px] truncate">
-                    {activeLoc.label}
+                    {activeLoc ? activeLoc.label : isEn ? 'Select region' : 'Selecionar região'}
                 </span>
-                {activeLoc.dialCode && (
+                {activeLoc?.dialCode && (
                     <span className="hidden sm:inline text-[11px] font-mono font-semibold text-slate-500">
                         {activeLoc.dialCode}
                     </span>
@@ -897,6 +897,144 @@ export const CheckoutLocationSwitcher = ({
                             restCountries.map(renderRow)
                         )}
                     </div>
+                </div>
+            )}
+        </div>
+    );
+};
+
+export const CheckoutRegionPrompt = ({
+    isEn = false,
+    detecting = false,
+    onSelectLocation,
+    onRetryDetect,
+}: {
+    isEn?: boolean;
+    detecting?: boolean;
+    onSelectLocation: (loc: CheckoutLocationOption) => void;
+    onRetryDetect?: () => void;
+}) => {
+    const [query, setQuery] = useState('');
+
+    const visibleCountries = useMemo(() => {
+        const cleanQuery = query.trim();
+        if (cleanQuery) {
+            return filterCountries(cleanQuery)
+                .map((c) => resolveLocationOption(c.iso2, isEn))
+                .filter((x): x is CheckoutLocationOption => Boolean(x))
+                .slice(0, 24);
+        }
+        return PRIORITY_CHECKOUT_ISO2.map((code) => resolveLocationOption(code, isEn)).filter(
+            (x): x is CheckoutLocationOption => Boolean(x),
+        );
+    }, [query, isEn]);
+
+    if (detecting) {
+        return (
+            <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-6 sm:p-8 text-center space-y-3">
+                <Loader2 className="w-7 h-7 text-indigo-600 animate-spin mx-auto" />
+                <div className="text-sm sm:text-base font-bold text-slate-900">
+                    {isEn ? 'Detecting your region...' : 'Detectando sua região...'}
+                </div>
+                <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                    {isEn
+                        ? 'Loading the payment methods available in your country.'
+                        : 'Carregando os métodos de pagamento disponíveis no seu país.'}
+                </p>
+            </div>
+        );
+    }
+
+    return (
+        <div className="rounded-2xl border border-slate-200 bg-slate-50/60 p-4 sm:p-6 space-y-4">
+            <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="space-y-1">
+                    <div className="inline-flex items-center gap-1.5 text-[11px] font-black uppercase tracking-wider text-indigo-600">
+                        <Globe size={13} />
+                        <span>{isEn ? 'Payment Region' : 'Região de Pagamento'}</span>
+                    </div>
+                    <h3 className="text-base sm:text-lg font-black text-slate-900">
+                        {isEn ? 'Where are you paying from?' : 'De qual país ou região você está pagando?'}
+                    </h3>
+                    <p className="text-xs text-slate-600">
+                        {isEn
+                            ? 'Select your country to unlock local and international payment methods available in your region.'
+                            : 'Selecione o seu país para carregar os métodos de pagamento disponíveis na sua região.'}
+                    </p>
+                </div>
+                {onRetryDetect && (
+                    <button
+                        type="button"
+                        onClick={onRetryDetect}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-xs font-semibold text-slate-700 transition-colors cursor-pointer shrink-0"
+                    >
+                        <RefreshCw size={12} />
+                        <span>{isEn ? 'Detect automatically' : 'Detectar automaticamente'}</span>
+                    </button>
+                )}
+            </div>
+
+            <div className="relative">
+                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
+                <input
+                    type="text"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder={isEn ? 'Search your country or code...' : 'Pesquisar país ou código...'}
+                    className="w-full pl-9 pr-8 py-2 text-sm bg-white border border-slate-200 rounded-xl outline-none focus:border-indigo-500 text-slate-900 placeholder:text-slate-400"
+                />
+                {query && (
+                    <button
+                        type="button"
+                        onClick={() => setQuery('')}
+                        aria-label={isEn ? 'Clear search' : 'Limpar pesquisa'}
+                        className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                    >
+                        <X size={13} />
+                    </button>
+                )}
+            </div>
+
+            {visibleCountries.length === 0 ? (
+                <div className="py-6 text-center text-xs text-slate-500">
+                    {isEn ? 'No country found matching your search.' : 'Nenhum país encontrado para a pesquisa.'}
+                </div>
+            ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-72 overflow-y-auto pr-0.5">
+                    {visibleCountries.map((loc) => {
+                        const hint = getLocalMethodHint(loc.code);
+                        return (
+                            <button
+                                key={loc.code}
+                                type="button"
+                                onClick={() => onSelectLocation(loc)}
+                                className="flex items-center gap-2.5 px-3 py-2.5 rounded-xl bg-white border border-slate-200 hover:border-indigo-400 hover:bg-indigo-50/40 text-left transition-all cursor-pointer"
+                            >
+                                {loc.flagUrl ? (
+                                    <img
+                                        src={loc.flagUrl}
+                                        alt={loc.code}
+                                        className="w-5 h-3.5 rounded-[2px] object-cover shadow-xs shrink-0"
+                                    />
+                                ) : (
+                                    <Globe size={15} className="text-indigo-600 shrink-0" />
+                                )}
+                                <div className="flex-1 min-w-0">
+                                    <div className="text-xs sm:text-sm font-bold text-slate-900 truncate">
+                                        {loc.label}
+                                    </div>
+                                    <div className="text-[10px] text-slate-500 truncate">
+                                        {hint
+                                            ? `${hint} · ${isEn ? 'Card · Crypto' : 'Cartão · Cripto'}`
+                                            : isEn
+                                              ? 'Card · Amazon Pay · Crypto'
+                                              : 'Cartão · Amazon Pay · Cripto'}
+                                    </div>
+                                </div>
+                                <ChevronRight size={14} className="text-slate-400 shrink-0" />
+                            </button>
+                        );
+                    })}
                 </div>
             )}
         </div>

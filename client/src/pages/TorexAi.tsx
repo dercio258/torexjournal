@@ -14,7 +14,6 @@ import {
     PanelLeftClose,
     PanelLeftOpen,
     Plus,
-    RotateCcw,
     Search,
     SendHorizontal,
     Sparkles,
@@ -36,8 +35,6 @@ import {
     ClientAiMessage,
     ClientAiMetricCard,
     ClientAiSession,
-    TOREX_AI_SUPPORT_FALLBACK,
-    TOREX_AI_SUPPORT_FALLBACK_EN,
     isGreetingPrompt,
 } from '../components/ai/torexAiFallback';
 
@@ -133,12 +130,33 @@ function extractTranscriberSignals(
  */
 const POLL_GIVE_UP_MS = 450_000;
 
-/** Mensagens de aviso criadas só no cliente; são descartadas quando a resposta real chega. */
+/** Mensagens de aviso/fallback legadas ou criadas só no cliente; nunca devem ser exibidas. */
 const isClientOnlyFallbackId = (id: string) =>
     id.startsWith('net-fb-') ||
     id.startsWith('fb-job-') ||
     id.startsWith('support-') ||
     id.startsWith('err-ai-');
+
+function isSupportFallbackMessage(
+    msg: ClientAiMessage | null | undefined
+): boolean {
+    if (!msg || msg.role !== 'assistant') return false;
+    const intent = String(msg.intent || '').trim().toLowerCase();
+    const provider = String(msg.provider || '').trim().toLowerCase();
+    const content = String(msg.content || '').trim().toLowerCase();
+    return (
+        intent === 'support_fallback' ||
+        provider === 'support_fallback' ||
+        provider === 'system_error' ||
+        provider === 'system_timeout_guard' ||
+        provider === 'system_recovery' ||
+        isClientOnlyFallbackId(String(msg.id || '')) ||
+        content.includes('não consigo ajudar-lhe') ||
+        content.includes('nao consigo ajudar-lhe') ||
+        content.includes('unable to assist at the moment') ||
+        content.includes('unable to assist you at the moment')
+    );
+}
 
 function formatElapsedDuration(ms: number): string {
     const totalSec = Math.max(0, Math.floor(ms / 1000));
@@ -146,18 +164,6 @@ function formatElapsedDuration(ms: number): string {
     const mins = Math.floor(totalSec / 60);
     const secs = totalSec % 60;
     return `${mins}m ${String(secs).padStart(2, '0')}s`;
-}
-
-function findPreviousUserPrompt(
-    messages: ClientAiMessage[],
-    assistantIdx: number
-): string | null {
-    for (let i = assistantIdx - 1; i >= 0; i--) {
-        if (messages[i]?.role === 'user' && messages[i]?.content?.trim()) {
-            return messages[i].content.trim();
-        }
-    }
-    return null;
 }
 
 interface PendingSessionJob {
@@ -288,9 +294,6 @@ function resolveAssistantBadge(
         .trim()
         .toUpperCase();
 
-    if (intent === 'SUPPORT_FALLBACK' || msg.provider === 'support_fallback') {
-        return isEn ? 'Connection Notice' : 'Aviso de Conexão';
-    }
     if (
         domain === 'PLATFORM_GUIDE' ||
         intent === 'PLATFORM_SUPPORT' ||
@@ -326,15 +329,12 @@ function mergeUniqueMessages(
     incoming: ClientAiMessage[]
 ): ClientAiMessage[] {
     const map = new Map<string, ClientAiMessage>();
-    const hasRealAssistant = incoming.some(
-        (m) => m.role === 'assistant' && !isClientOnlyFallbackId(String(m.id))
-    );
     for (const m of existing) {
-        // A resposta real substitui qualquer aviso provisório gerado no cliente
-        if (hasRealAssistant && isClientOnlyFallbackId(String(m.id))) continue;
+        if (isSupportFallbackMessage(m)) continue;
         map.set(m.id, m);
     }
     for (const m of incoming) {
+        if (isSupportFallbackMessage(m)) continue;
         map.set(m.id, m);
     }
     return Array.from(map.values()).sort((a, b) => {
@@ -603,7 +603,6 @@ function renderFormattedText(
 export const TorexAi: React.FC = () => {
     const { locale } = useLocale();
     const isEn = locale === 'en';
-    const supportFallback = isEn ? TOREX_AI_SUPPORT_FALLBACK_EN : TOREX_AI_SUPPORT_FALLBACK;
     const quickPrompts = isEn ? DEFAULT_QUICK_PROMPTS_EN : DEFAULT_QUICK_PROMPTS_PT;
     const processingStages = isEn ? PROCESSING_STAGES_EN : PROCESSING_STAGES_PT;
 
@@ -1138,7 +1137,6 @@ export const TorexAi: React.FC = () => {
         persistLastActiveSessionId,
         readLastActiveSessionId,
         registerPendingJob,
-        supportFallback,
         navigate,
     ]);
 
@@ -1238,31 +1236,33 @@ export const TorexAi: React.FC = () => {
 
                             const targetFailedSessionId: string =
                                 res.data?.sessionId || job.sessionId;
-                            const failedMsg: ClientAiMessage = res.data?.assistantMessage || {
-                                id: `err-ai-${Date.now()}`,
-                                role: 'assistant',
-                                intent: 'support_fallback',
-                                provider: 'system_error',
-                                content: res.data?.errorMessage || supportFallback,
-                                createdAt: new Date().toISOString(),
-                            };
-                            setMessagesBySession((prev) => ({
-                                ...prev,
-                                [targetFailedSessionId]: mergeUniqueMessages(
-                                    prev[targetFailedSessionId] || [],
-                                    [failedMsg]
-                                ),
-                            }));
+                            const realFailedAssistant =
+                                res.data?.assistantMessage &&
+                                !isSupportFallbackMessage(res.data.assistantMessage)
+                                    ? (res.data.assistantMessage as ClientAiMessage)
+                                    : null;
+                            if (realFailedAssistant) {
+                                setMessagesBySession((prev) => ({
+                                    ...prev,
+                                    [targetFailedSessionId]: mergeUniqueMessages(
+                                        prev[targetFailedSessionId] || [],
+                                        [realFailedAssistant]
+                                    ),
+                                }));
+                            }
                             setPendingJobsBySession((prev) => {
                                 const clone = { ...prev };
                                 delete clone[targetFailedSessionId];
                                 return clone;
                             });
-                            if (activeSessionIdRef.current === targetFailedSessionId) {
+                            if (
+                                realFailedAssistant &&
+                                activeSessionIdRef.current === targetFailedSessionId
+                            ) {
                                 startTypewriterForSession(
                                     targetFailedSessionId,
-                                    failedMsg.id,
-                                    failedMsg.content
+                                    realFailedAssistant.id,
+                                    realFailedAssistant.content
                                 );
                             }
                             return;
@@ -1271,7 +1271,10 @@ export const TorexAi: React.FC = () => {
                         const targetSessionId: string =
                             res.data?.sessionId || job.sessionId;
                         let resolvedAssistant: ClientAiMessage | null =
-                            res.data?.assistantMessage || null;
+                            res.data?.assistantMessage &&
+                            !isSupportFallbackMessage(res.data.assistantMessage)
+                                ? (res.data.assistantMessage as ClientAiMessage)
+                                : null;
                         if (!resolvedAssistant) {
                             try {
                                 const sessProbe = await api.get(`/ai/chat/sessions/${targetSessionId}`);
@@ -1280,7 +1283,7 @@ export const TorexAi: React.FC = () => {
                                     : [];
                                 const lastAssistant = [...sessMsgs]
                                     .reverse()
-                                    .find((m) => m.role === 'assistant' && !isClientOnlyFallbackId(m.id));
+                                    .find((m) => m.role === 'assistant' && !isSupportFallbackMessage(m));
                                 if (lastAssistant) resolvedAssistant = lastAssistant;
                             } catch {
                                 // ignore recovery lookup errors
@@ -1300,14 +1303,6 @@ export const TorexAi: React.FC = () => {
                         }
                         if (!isMountedRef.current) return;
 
-                        const assistantMsg: ClientAiMessage = resolvedAssistant || {
-                            id: `err-ai-${Date.now()}`,
-                            role: 'assistant',
-                            intent: 'support_fallback',
-                            content: supportFallback,
-                            createdAt: new Date().toISOString(),
-                        };
-
                         if (res.data?.credits) {
                             setCredits(res.data.credits as ClientAiCreditStatus);
                         }
@@ -1320,32 +1315,34 @@ export const TorexAi: React.FC = () => {
                             ]);
                         }
 
-                        // Persiste a resposta exatamente no chat de origem (targetSessionId)
-                        setMessagesBySession((prev) => ({
-                            ...prev,
-                            [targetSessionId]: mergeUniqueMessages(
-                                prev[targetSessionId] || [],
-                                [assistantMsg]
-                            ),
-                        }));
-
                         setPendingJobsBySession((prev) => {
                             const clone = { ...prev };
                             delete clone[targetSessionId];
                             return clone;
                         });
 
-                        if (activeSessionIdRef.current === targetSessionId) {
-                            startTypewriterForSession(
-                                targetSessionId,
-                                assistantMsg.id,
-                                assistantMsg.content
-                            );
-                        } else {
-                            setUnreadReadySessions((prev) => ({
+                        if (resolvedAssistant) {
+                            // Persiste a resposta real exatamente no chat de origem (targetSessionId)
+                            setMessagesBySession((prev) => ({
                                 ...prev,
-                                [targetSessionId]: true,
+                                [targetSessionId]: mergeUniqueMessages(
+                                    prev[targetSessionId] || [],
+                                    [resolvedAssistant!]
+                                ),
                             }));
+
+                            if (activeSessionIdRef.current === targetSessionId) {
+                                startTypewriterForSession(
+                                    targetSessionId,
+                                    resolvedAssistant.id,
+                                    resolvedAssistant.content
+                                );
+                            } else {
+                                setUnreadReadySessions((prev) => ({
+                                    ...prev,
+                                    [targetSessionId]: true,
+                                }));
+                            }
                         }
                     } catch (err: any) {
                         if (!isMountedRef.current) return;
@@ -1377,7 +1374,7 @@ export const TorexAi: React.FC = () => {
                                     : [];
                                 const recovered = [...fetchedMsgs]
                                     .reverse()
-                                    .find((m) => m.role === 'assistant' && !isClientOnlyFallbackId(m.id));
+                                    .find((m) => m.role === 'assistant' && !isSupportFallbackMessage(m));
                                 if (recovered) {
                                     delete poll404CountRef.current[job.jobId];
                                     delete pollErrorCountRef.current[job.jobId];
@@ -1396,37 +1393,16 @@ export const TorexAi: React.FC = () => {
                                     return;
                                 }
                             } catch {
-                                // prossegue para aviso apenas após erro confirmado ou timeout >= 450s
+                                // prossegue para limpeza do spinner sem injetar fallback
                             }
 
                             delete poll404CountRef.current[job.jobId];
                             delete pollErrorCountRef.current[job.jobId];
-                            const fallbackMsg: ClientAiMessage = {
-                                id: `err-ai-${Date.now()}`,
-                                role: 'assistant',
-                                intent: 'support_fallback',
-                                content: supportFallback,
-                                createdAt: new Date().toISOString(),
-                            };
-                            setMessagesBySession((prev) => ({
-                                ...prev,
-                                [job.sessionId]: mergeUniqueMessages(
-                                    prev[job.sessionId] || [],
-                                    [fallbackMsg]
-                                ),
-                            }));
                             setPendingJobsBySession((prev) => {
                                 const clone = { ...prev };
                                 delete clone[job.sessionId];
                                 return clone;
                             });
-                            if (activeSessionIdRef.current === job.sessionId) {
-                                startTypewriterForSession(
-                                    job.sessionId,
-                                    fallbackMsg.id,
-                                    fallbackMsg.content
-                                );
-                            }
                         }
                     } finally {
                         pollingInFlightRef.current.delete(job.jobId);
@@ -2030,7 +2006,7 @@ export const TorexAi: React.FC = () => {
                             .find(
                                 (m) =>
                                     m.role === 'assistant' &&
-                                    !isClientOnlyFallbackId(String(m.id))
+                                    !isSupportFallbackMessage(m)
                             );
                         if (realAssistant) {
                             inFlightCreationIdsRef.current.delete(targetInitialId);
@@ -2070,38 +2046,13 @@ export const TorexAi: React.FC = () => {
                 localUnsyncedIdsRef.current.add(targetInitialId);
             }
 
-            const serverMsg = String(err?.response?.data?.message || '').trim();
-            const isConfirmedTimeout = Date.now() - sendStartedAt >= POLL_GIVE_UP_MS;
-            const errorContent = isConfirmedTimeout
-                ? isEn
-                    ? `The Torex AI response timed out after ${Math.round(POLL_GIVE_UP_MS / 1000)}s. Please try again.`
-                    : `A resposta da Torex AI atingiu o tempo limite após ${Math.round(POLL_GIVE_UP_MS / 1000)}s. Tente novamente.`
-                : serverMsg || supportFallback;
-
-            const fallbackAssistantMsg: ClientAiMessage = {
-                id: `err-ai-${Date.now()}`,
-                role: 'assistant',
-                intent: 'support_fallback',
-                provider: 'system_error',
-                content: errorContent,
-                createdAt: new Date().toISOString(),
-            };
-
             setMessagesBySession((prev) => ({
                 ...prev,
-                [targetInitialId]: mergeUniqueMessages(
-                    prev[targetInitialId] || [],
-                    [optimisticUserMsg, fallbackAssistantMsg]
+                [targetInitialId]: (prev[targetInitialId] || []).filter(
+                    (m) => m.id !== optimisticUserMsg.id
                 ),
             }));
-
-            if (activeSessionIdRef.current === targetInitialId) {
-                startTypewriterForSession(
-                    targetInitialId,
-                    fallbackAssistantMsg.id,
-                    fallbackAssistantMsg.content
-                );
-            }
+            setInputText(text);
         } finally {
             setIsSubmittingSend(false);
         }
@@ -3032,20 +2983,8 @@ export const TorexAi: React.FC = () => {
                                         const assistantBadge =
                                             resolveAssistantBadge(msg, isEn);
 
-                                        const isErrorOrFallback =
-                                            msg.intent === 'support_fallback' ||
-                                            msg.provider === 'support_fallback' ||
-                                            msg.provider === 'system_error' ||
-                                            msg.provider === 'system_timeout_guard' ||
-                                            isClientOnlyFallbackId(msg.id);
-
-                                        const previousUserPrompt = isErrorOrFallback
-                                            ? findPreviousUserPrompt(activeMessages, idx)
-                                            : null;
-
                                         const canRateMessage =
                                             !isCurrentlyTyping &&
-                                            !isErrorOrFallback &&
                                             isPersistedMessageUuid(msg.id);
                                         const currentFeedback =
                                             msg.metadata?.userFeedback || null;
@@ -3264,18 +3203,6 @@ export const TorexAi: React.FC = () => {
                                                                     </>
                                                                 )}
                                                             </button>
-
-                                                            {isErrorOrFallback && previousUserPrompt && (
-                                                                <button
-                                                                    type="button"
-                                                                    disabled={!isOnline || isCurrentSessionBusy}
-                                                                    onClick={() => void handleSendPrompt(previousUserPrompt)}
-                                                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold text-accent-fg bg-accent/10 hover:bg-accent/20 border border-accent/30 transition-colors cursor-pointer disabled:opacity-50"
-                                                                >
-                                                                    <RotateCcw className="w-3 h-3" />
-                                                                    <span>{isEn ? 'Retry' : 'Tentar novamente'}</span>
-                                                                </button>
-                                                            )}
 
                                                             {canRateMessage && (
                                                                 <>

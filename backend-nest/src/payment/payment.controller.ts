@@ -41,24 +41,26 @@ export class PaymentController {
     async getCheckoutContext(@Req() req: any, @Query('country') requestedCountry?: string) {
         if (!this.checkoutGeoIpService) {
             return {
-                countryCode: 'INTL',
-                countryName: 'Internacional',
-                source: 'fallback',
-                availableMethods: ['card', 'amazon_pay', 'crypto'],
-                defaultMethod: 'card',
+                countryCode: null,
+                countryName: null,
+                source: 'unresolved',
+                requiresCountrySelection: true,
+                availableMethods: [],
+                defaultMethod: null,
             };
         }
 
         const override = String(requestedCountry || '')
             .trim()
             .toUpperCase();
-        if (/^[A-Z]{2}$/.test(override) || override === 'INTL') {
+        if (/^[A-Z]{2}$/.test(override)) {
             const { availableMethods, defaultMethod } =
                 this.checkoutGeoIpService.buildMethodsForCountry(override);
             return {
                 countryCode: override,
                 countryName: override,
                 source: 'manual',
+                requiresCountrySelection: availableMethods.length === 0,
                 availableMethods,
                 defaultMethod,
             };
@@ -108,11 +110,12 @@ export class PaymentController {
         const geo = this.checkoutGeoIpService
             ? await this.checkoutGeoIpService.resolveFromRequest(req)
             : {
-                  countryCode: 'INTL',
-                  countryName: 'Internacional',
-                  source: 'fallback' as const,
-                  availableMethods: ['card', 'crypto'] as ('card' | 'crypto')[],
-                  defaultMethod: 'card' as const,
+                  countryCode: null,
+                  countryName: null,
+                  source: 'unresolved' as const,
+                  requiresCountrySelection: true,
+                  availableMethods: [],
+                  defaultMethod: null,
               };
         return this.subscriptionService.getPublicRenewalInvoice(token, geo);
     }

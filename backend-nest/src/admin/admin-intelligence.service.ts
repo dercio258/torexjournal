@@ -4,6 +4,7 @@ import { DataSource } from 'typeorm';
 import { UserEntity } from '../users/user.entity';
 import { Subscription, SubscriptionCycle, SubscriptionStatus } from '../payment/subscription.entity';
 import {
+    isManualOrFreeTierSubscription,
     isNonPaidRevenueSubscription,
     isTrialOrFreeLegacyPayment,
     isTrialSubscription,
@@ -36,13 +37,14 @@ export interface ClassifiedOrigin {
     utmSummary: string | null;
 }
 
-export type AdminPlanStatus = 'ACTIVE' | 'TRIAL' | 'EXPIRED' | 'PENDING' | 'FREE';
+export type AdminPlanStatus = 'ACTIVE' | 'TRIAL' | 'FREE_TIER' | 'EXPIRED' | 'PENDING' | 'FREE';
 
 export interface PlanClassification {
     planStatus: AdminPlanStatus;
     statusLabel: string;
     isActivePlan: boolean;
     isTrialPlan: boolean;
+    isFreeTierPlan?: boolean;
     isExpiredPlan: boolean;
     hasEverConverted: boolean;
     planTier: string | null;
@@ -324,8 +326,11 @@ export function classifySubscriptionStatus(
     const nowMs = now.getTime();
     const DAY_MS = 24 * 60 * 60 * 1000;
 
-    const paidSubs = subs.filter((s) => !isTrialSubscription(s));
     const trialSubs = subs.filter((s) => isTrialSubscription(s));
+    const freeTierSubs = subs.filter((s) => isManualOrFreeTierSubscription(s));
+    const paidSubs = subs.filter(
+        (s) => !isTrialSubscription(s) && !isManualOrFreeTierSubscription(s),
+    );
 
     const hasPaidHistory =
         approvedPaymentsCount > 0 ||
@@ -339,6 +344,7 @@ export function classifySubscriptionStatus(
         );
 
     const activeCandidates = paidSubs.filter((s) => {
+        if (isNonPaidRevenueSubscription(s)) return false;
         if (s.status !== SubscriptionStatus.ACTIVE && s.status !== SubscriptionStatus.APPROVED) {
             return false;
         }
@@ -361,6 +367,7 @@ export function classifySubscriptionStatus(
             statusLabel: 'ATIVO',
             isActivePlan: true,
             isTrialPlan: false,
+            isFreeTierPlan: false,
             isExpiredPlan: false,
             hasEverConverted: true,
             planTier: bestActive.planConfig?.tier || 'PRO',
@@ -370,6 +377,42 @@ export function classifySubscriptionStatus(
             cycle: bestActive.cycle || null,
             paymentMethod: bestActive.paymentMethod || null,
             latestSubscriptionId: bestActive.id || null,
+        };
+    }
+
+    const activeFreeTierCandidates = freeTierSubs.filter((s) => {
+        if (s.status !== SubscriptionStatus.ACTIVE && s.status !== SubscriptionStatus.APPROVED) {
+            return false;
+        }
+        if (!s.currentPeriodEnd) return true;
+        return new Date(s.currentPeriodEnd).getTime() > nowMs;
+    });
+
+    if (activeFreeTierCandidates.length > 0) {
+        const bestFreeTier = [...activeFreeTierCandidates].sort((a, b) => {
+            const endA = a.currentPeriodEnd ? new Date(a.currentPeriodEnd).getTime() : Number.MAX_SAFE_INTEGER;
+            const endB = b.currentPeriodEnd ? new Date(b.currentPeriodEnd).getTime() : Number.MAX_SAFE_INTEGER;
+            return endB - endA;
+        })[0];
+
+        const endDate = bestFreeTier.currentPeriodEnd ? new Date(bestFreeTier.currentPeriodEnd) : null;
+        const daysLeft = endDate ? Math.max(0, Math.ceil((endDate.getTime() - nowMs) / DAY_MS)) : null;
+
+        return {
+            planStatus: 'FREE_TIER',
+            statusLabel: 'FREE TIER (MANUAL)',
+            isActivePlan: false,
+            isTrialPlan: false,
+            isFreeTierPlan: true,
+            isExpiredPlan: false,
+            hasEverConverted: hasPaidHistory,
+            planTier: bestFreeTier.planConfig?.tier || 'PRO',
+            expiresAt: endDate ? endDate.toISOString() : null,
+            daysLeft,
+            expiredDaysAgo: null,
+            cycle: bestFreeTier.cycle || null,
+            paymentMethod: bestFreeTier.paymentMethod || 'ADMIN_MANUAL',
+            latestSubscriptionId: bestFreeTier.id || null,
         };
     }
 
@@ -396,6 +439,7 @@ export function classifySubscriptionStatus(
             statusLabel: 'TRIAL GRATUITO',
             isActivePlan: false,
             isTrialPlan: true,
+            isFreeTierPlan: false,
             isExpiredPlan: false,
             hasEverConverted: hasPaidHistory,
             planTier: bestTrial.planConfig?.tier || 'PRO',
@@ -440,6 +484,7 @@ export function classifySubscriptionStatus(
             statusLabel: 'JÁ EXPIRADO',
             isActivePlan: false,
             isTrialPlan: false,
+            isFreeTierPlan: false,
             isExpiredPlan: true,
             hasEverConverted: true,
             planTier: latestPast.planConfig?.tier || 'BASIC',
@@ -463,6 +508,7 @@ export function classifySubscriptionStatus(
             statusLabel: 'CHECKOUT PENDENTE',
             isActivePlan: false,
             isTrialPlan: false,
+            isFreeTierPlan: false,
             isExpiredPlan: false,
             hasEverConverted: hasPaidHistory,
             planTier: latestPending.planConfig?.tier || null,
@@ -480,6 +526,7 @@ export function classifySubscriptionStatus(
         statusLabel: 'SEM PLANO (FREE)',
         isActivePlan: false,
         isTrialPlan: false,
+        isFreeTierPlan: false,
         isExpiredPlan: false,
         hasEverConverted: hasPaidHistory,
         planTier: null,
@@ -527,6 +574,9 @@ export function computeJourneySummary(input: JourneySignalsInput): JourneySummar
     if (input.planStatus === 'ACTIVE') {
         funnelStage = 'PAYING';
         funnelLabel = 'Assinante Ativo';
+    } else if (input.planStatus === 'FREE_TIER') {
+        funnelStage = 'TRIAL';
+        funnelLabel = 'Free Tier (Atribuição Manual)';
     } else if (input.planStatus === 'TRIAL') {
         funnelStage = 'TRIAL';
         funnelLabel = 'Em Trial Gratuito';
@@ -548,6 +598,10 @@ export function computeJourneySummary(input: JourneySignalsInput): JourneySummar
     if (input.planStatus === 'EXPIRED') {
         recommendations.push(
             `Plano expirado há ${input.expiredDaysAgo ?? 0} dia(s) — enviar proposta de renovação via E-mail / Notificação Push.`,
+        );
+    } else if (input.planStatus === 'FREE_TIER') {
+        recommendations.push(
+            `Acesso manual Free Tier ($0 contabilizado)${input.daysLeft !== null ? ` (${input.daysLeft} dia(s) restantes)` : ''} — não soma na receita paga.`,
         );
     } else if (input.planStatus === 'TRIAL') {
         recommendations.push(
@@ -1153,6 +1207,7 @@ export class AdminIntelligenceService {
         const totalUsers = users.length;
         const activeSubscribers = users.filter((u) => u.plan.planStatus === 'ACTIVE').length;
         const trialUsers = users.filter((u) => u.plan.planStatus === 'TRIAL').length;
+        const freeTierUsers = users.filter((u) => u.plan.planStatus === 'FREE_TIER').length;
         const expiredSubscribers = users.filter((u) => u.plan.planStatus === 'EXPIRED').length;
         const pendingCheckouts = users.filter((u) => u.plan.planStatus === 'PENDING').length;
         const freeUsers = users.filter((u) => u.plan.planStatus === 'FREE').length;
@@ -1257,6 +1312,7 @@ export class AdminIntelligenceService {
                 verifiedUsers,
                 activeSubscribers,
                 trialUsers,
+                freeTierUsers,
                 expiredSubscribers,
                 pendingCheckouts,
                 freeUsers,
@@ -1523,6 +1579,7 @@ export class AdminIntelligenceService {
         ).length;
         const activeSubscribers = users.filter((u) => u.plan.planStatus === 'ACTIVE').length;
         const trialUsers = users.filter((u) => u.plan.planStatus === 'TRIAL').length;
+        const freeTierUsers = users.filter((u) => u.plan.planStatus === 'FREE_TIER').length;
         const expiredSubscribers = users.filter((u) => u.plan.planStatus === 'EXPIRED').length;
         const pendingCheckouts = users.filter((u) => u.plan.planStatus === 'PENDING').length;
         const convertedCount = users.filter((u) => u.plan.hasEverConverted).length;
@@ -1759,6 +1816,7 @@ export class AdminIntelligenceService {
                 newUsers7d,
                 activeSubscribers,
                 trialUsers,
+                freeTierUsers,
                 expiredSubscribers,
                 pendingCheckouts,
                 churnRatePct,

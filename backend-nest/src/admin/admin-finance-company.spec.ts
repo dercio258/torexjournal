@@ -5,11 +5,18 @@ import {
 } from './admin-finance.service';
 import { computeCompanyWaterfallAndSplits } from './admin-company.service';
 import {
+    getSubscriptionBillingCategory,
+    isManualOrFreeTierSubscription,
     isNonPaidRevenueSubscription,
     isTrialOrFreeLegacyPayment,
     isTrialSubscription,
+    resolveAuthoritativeGateway,
     resolveSubscriptionPaidAmountUsd,
 } from '../payment/subscription-revenue.util';
+import {
+    computeFinancialLedgerEntryHash,
+    verifyLedgerChain,
+} from '../payment/financial-ledger.service';
 import { SubscriptionCycle } from '../payment/subscription.entity';
 
 describe('Admin Finance, FX, CFO Health & Company Governance Math', () => {
@@ -302,6 +309,179 @@ describe('Admin Finance, FX, CFO Health & Company Governance Math', () => {
             expect(isTrialOrFreeLegacyPayment({ produto: 'Trial Gratuito PRO', preco: 99 })).toBe(true);
             expect(isTrialOrFreeLegacyPayment({ produto: 'Plano PRO', preco: 0 })).toBe(true);
             expect(isTrialOrFreeLegacyPayment({ produto: 'Plano PRO Mensal', preco: 19.99 })).toBe(false);
+        });
+
+        it('forces FREE_TIER and $0.00 recognized revenue on manual grants & manual approvals even with non-zero amountUsd', () => {
+            const adminManualSub = {
+                paymentMethod: 'ADMIN_MANUAL',
+                paymentReference: 'ADMIN_PRO_1790000',
+                amountUsd: 19.99,
+                cycle: SubscriptionCycle.MONTHLY,
+                planConfig: { monthlyPrice: 19.99 },
+            };
+            expect(isManualOrFreeTierSubscription(adminManualSub)).toBe(true);
+            expect(getSubscriptionBillingCategory(adminManualSub)).toBe('FREE_TIER');
+            expect(isNonPaidRevenueSubscription(adminManualSub)).toBe(true);
+            expect(resolveSubscriptionPaidAmountUsd(adminManualSub, () => 19.99)).toBe(0);
+
+            const manualApprovalSub = {
+                paymentMethod: 'mpesa',
+                paymentGateway: 'debitopay',
+                paymentReference: 'ADMIN_REC_999',
+                amountUsd: 39.99,
+                gatewayMetadata: { manualApproval: true, reconciledManually: true },
+                cycle: SubscriptionCycle.MONTHLY,
+                planConfig: { monthlyPrice: 39.99 },
+            };
+            expect(isManualOrFreeTierSubscription(manualApprovalSub)).toBe(true);
+            expect(getSubscriptionBillingCategory(manualApprovalSub)).toBe('FREE_TIER');
+            expect(resolveSubscriptionPaidAmountUsd(manualApprovalSub, () => 39.99)).toBe(0);
+
+            const crmPaidSub = {
+                paymentMethod: 'mpesa',
+                paymentReference: 'CRM_PAID_ABC123',
+                amountUsd: 29.99,
+                gatewayMetadata: { manualGrant: true },
+            };
+            expect(isManualOrFreeTierSubscription(crmPaidSub)).toBe(true);
+            expect(getSubscriptionBillingCategory(crmPaidSub)).toBe('FREE_TIER');
+            expect(resolveSubscriptionPaidAmountUsd(crmPaidSub)).toBe(0);
+        });
+    });
+
+    describe('resolveAuthoritativeGateway (immutable legacy gateway resolution)', () => {
+        it('maps legacy M-Pesa, e-Mola, Card, and PayFast with NULL paymentGateway to debitopay (never epay or stripe)', () => {
+            expect(resolveAuthoritativeGateway({ paymentMethod: 'mpesa', paymentGateway: null })).toBe('debitopay');
+            expect(resolveAuthoritativeGateway({ paymentMethod: 'emola', paymentGateway: null })).toBe('debitopay');
+            expect(resolveAuthoritativeGateway({ paymentMethod: 'card', paymentGateway: null })).toBe('debitopay');
+            expect(resolveAuthoritativeGateway({ paymentMethod: 'payfast', paymentGateway: null })).toBe('debitopay');
+        });
+
+        it('maps legacy PIX with NULL paymentGateway to hubbly', () => {
+            expect(resolveAuthoritativeGateway({ paymentMethod: 'pix', paymentGateway: null })).toBe('hubbly');
+        });
+
+        it('preserves explicit paymentGateway verbatim without overwriting', () => {
+            expect(resolveAuthoritativeGateway({ paymentMethod: 'mpesa', paymentGateway: 'epay' })).toBe('epay');
+            expect(resolveAuthoritativeGateway({ paymentMethod: 'mpesa', paymentGateway: 'debitopay' })).toBe('debitopay');
+            expect(resolveAuthoritativeGateway({ paymentMethod: 'card', paymentGateway: 'stripe' })).toBe('stripe');
+        });
+
+        it('detects Stripe from externalTransactionId prefixes and ePay from epayTransactionId metadata when gateway was null', () => {
+            expect(
+                resolveAuthoritativeGateway({
+                    paymentMethod: 'card',
+                    paymentGateway: null,
+                    externalTransactionId: 'cs_test_abc123',
+                }),
+            ).toBe('stripe');
+            expect(
+                resolveAuthoritativeGateway({
+                    paymentMethod: 'pix',
+                    paymentGateway: null,
+                    externalTransactionId: 'pi_3Abc123',
+                }),
+            ).toBe('stripe');
+            expect(
+                resolveAuthoritativeGateway({
+                    paymentMethod: 'mpesa',
+                    paymentGateway: null,
+                    gatewayMetadata: { epayTransactionId: 'epay_123' },
+                }),
+            ).toBe('epay');
+        });
+    });
+
+    describe('Immutable Financial Ledger hash-chain verification', () => {
+        it('validates intact SHA-256 chain and detects tampering in paymentGateway or recognizedRevenueUsd', () => {
+            const genesis = '0'.repeat(64);
+            const t1 = '2026-12-01T10:00:00.000Z';
+            const h1 = computeFinancialLedgerEntryHash({
+                prevHash: genesis,
+                occurredAt: t1,
+                eventType: 'CHECKOUT_INITIATED',
+                billingCategory: 'PAID',
+                sourceType: 'SUBSCRIPTION',
+                subscriptionId: 'sub-1',
+                userId: 'user-1',
+                paymentMethod: 'mpesa',
+                paymentGateway: 'debitopay',
+                paymentReference: 'TOREX1',
+                nominalAmountUsd: 19.99,
+                recognizedRevenueUsd: 0,
+            });
+            const t2 = '2026-12-01T10:05:00.000Z';
+            const h2 = computeFinancialLedgerEntryHash({
+                prevHash: h1,
+                occurredAt: t2,
+                eventType: 'MANUAL_APPROVAL',
+                billingCategory: 'FREE_TIER',
+                sourceType: 'SUBSCRIPTION',
+                subscriptionId: 'sub-1',
+                userId: 'user-1',
+                paymentMethod: 'mpesa',
+                paymentGateway: 'debitopay',
+                paymentReference: 'TOREX1',
+                nominalAmountUsd: 19.99,
+                recognizedRevenueUsd: 0,
+            });
+
+            const entries = [
+                {
+                    id: 'e1',
+                    prevHash: genesis,
+                    entryHash: h1,
+                    occurredAt: t1,
+                    createdAt: t1,
+                    eventType: 'CHECKOUT_INITIATED',
+                    billingCategory: 'PAID',
+                    sourceType: 'SUBSCRIPTION',
+                    subscriptionId: 'sub-1',
+                    userId: 'user-1',
+                    paymentMethod: 'mpesa',
+                    paymentGateway: 'debitopay',
+                    paymentReference: 'TOREX1',
+                    nominalAmountUsd: 19.99,
+                    recognizedRevenueUsd: 0,
+                },
+                {
+                    id: 'e2',
+                    prevHash: h1,
+                    entryHash: h2,
+                    occurredAt: t2,
+                    createdAt: t2,
+                    eventType: 'MANUAL_APPROVAL',
+                    billingCategory: 'FREE_TIER',
+                    sourceType: 'SUBSCRIPTION',
+                    subscriptionId: 'sub-1',
+                    userId: 'user-1',
+                    paymentMethod: 'mpesa',
+                    paymentGateway: 'debitopay',
+                    paymentReference: 'TOREX1',
+                    nominalAmountUsd: 19.99,
+                    recognizedRevenueUsd: 0,
+                },
+            ];
+
+            expect(verifyLedgerChain(entries)).toEqual({ valid: true, checked: 2 });
+
+            const tamperedGateway = entries.map((e, idx) =>
+                idx === 0 ? { ...e, paymentGateway: 'epay' } : e,
+            );
+            expect(verifyLedgerChain(tamperedGateway)).toEqual({
+                valid: false,
+                checked: 2,
+                brokenAtId: 'e1',
+            });
+
+            const tamperedRevenue = entries.map((e, idx) =>
+                idx === 1 ? { ...e, recognizedRevenueUsd: 19.99 } : e,
+            );
+            expect(verifyLedgerChain(tamperedRevenue)).toEqual({
+                valid: false,
+                checked: 2,
+                brokenAtId: 'e2',
+            });
         });
     });
 });

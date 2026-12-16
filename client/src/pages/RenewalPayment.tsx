@@ -16,6 +16,7 @@ import {
     CardPaymentView,
     CheckoutLocationOption,
     CheckoutLocationSwitcher,
+    CheckoutRegionPrompt,
     CheckoutMethodId,
     CryptoCurrencyOption,
     CryptoMethodIcon,
@@ -92,8 +93,9 @@ export const RenewalPayment = () => {
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
 
-    const [countryCode, setCountryCode] = useState<CheckoutLocationOption['code']>('INTL');
-    const [availableMethods, setAvailableMethods] = useState<CheckoutMethodId[]>(['card', 'crypto']);
+    const [countryCode, setCountryCode] = useState<string | null>(null);
+    const [availableMethods, setAvailableMethods] = useState<CheckoutMethodId[]>([]);
+    const [detectingLocation, setDetectingLocation] = useState<boolean>(true);
     const [paymentMethod, setPaymentMethod] = useState<CheckoutMethodId>('card');
 
     const [phoneNumber, setPhoneNumber] = useState('');
@@ -172,23 +174,40 @@ export const RenewalPayment = () => {
                     setSelectedCycle(normalizeBillingCycle(data.cycle, 'MONTHLY'));
                     const savedCountry = (() => {
                         try {
-                            return sessionStorage.getItem('torex_checkout_country_manual');
+                            const v = String(
+                                sessionStorage.getItem('torex_checkout_country_manual') || '',
+                            )
+                                .trim()
+                                .toUpperCase();
+                            if (v === 'INTL' || v === 'GLOBAL') {
+                                sessionStorage.removeItem('torex_checkout_country_manual');
+                                return null;
+                            }
+                            return /^[A-Z]{2}$/.test(v) ? v : null;
                         } catch {
                             return null;
                         }
                     })();
                     const loc = resolveLocationOption(savedCountry || data.geo?.countryCode, isEn);
-                    const methods =
-                        !savedCountry && Array.isArray(data.geo?.availableMethods)
-                            ? data.geo!.availableMethods!
-                            : loc.methods;
-                    setCountryCode(loc.code);
-                    setAvailableMethods(methods);
-                    setPaymentMethod(
-                        !savedCountry && data.geo?.defaultMethod
-                            ? data.geo.defaultMethod
-                            : loc.defaultMethod,
-                    );
+                    if (loc) {
+                        const methods =
+                            !savedCountry &&
+                            Array.isArray(data.geo?.availableMethods) &&
+                            data.geo!.availableMethods!.length > 0
+                                ? data.geo!.availableMethods!
+                                : loc.methods;
+                        setCountryCode(loc.code);
+                        setAvailableMethods(methods);
+                        setPaymentMethod(
+                            !savedCountry && data.geo?.defaultMethod
+                                ? data.geo.defaultMethod
+                                : loc.defaultMethod,
+                        );
+                    } else {
+                        setCountryCode(null);
+                        setAvailableMethods([]);
+                    }
+                    setDetectingLocation(false);
                 } else {
                     setError(
                         isEn
@@ -381,12 +400,16 @@ export const RenewalPayment = () => {
         }
         setCountryCode(loc.code);
         setAvailableMethods(loc.methods);
+        setDetectingLocation(false);
         setPayError(null);
         setPaymentMethod((prev) => (loc.methods.includes(prev) ? prev : loc.defaultMethod));
     };
 
     const handlePhoneCountrySync = (iso2: string) => {
-        handleSelectLocation(resolveLocationOption(iso2, isEn));
+        const loc = resolveLocationOption(iso2, isEn);
+        if (loc) {
+            handleSelectLocation(loc);
+        }
     };
 
     const submitRenewal = async (method: CheckoutMethodId) => {
@@ -686,200 +709,210 @@ export const RenewalPayment = () => {
                         </div>
                     )}
 
-                    <div className={`grid ${methodGridClass}`}>
-                        {availableMethods.map((m) => (
-                            <PaymentMethodBadge
-                                key={m}
-                                id={m}
-                                label={
-                                    m === 'mpesa'
-                                        ? 'M-Pesa'
-                                        : m === 'emola'
-                                          ? 'e-Mola'
-                                          : m === 'pix'
-                                            ? 'PIX'
-                                            : m === 'payfast'
-                                              ? 'PayFast'
-                                              : m === 'mb_way'
-                                                ? 'MB WAY'
-                                                : m === 'satispay'
-                                                  ? 'Satispay'
-                                                  : m === 'bancontact'
-                                                    ? 'Bancontact'
-                                                    : m === 'eps'
-                                                      ? 'EPS'
-                                                      : m === 'amazon_pay'
-                                                        ? 'Amazon Pay'
-                                                        : m === 'crypto'
-                                                          ? isEn
-                                                              ? 'Cryptocurrency'
-                                                              : 'Criptomoeda'
-                                                          : 'Visa / Mastercard'
-                                }
-                                mobileLabel={
-                                    m === 'card'
-                                        ? isEn
-                                            ? 'Card'
-                                            : 'Cartão'
-                                        : m === 'crypto'
-                                          ? isEn
-                                              ? 'Crypto'
-                                              : 'Cripto'
-                                          : m === 'amazon_pay'
-                                            ? 'Amazon'
-                                            : undefined
-                                }
-                                icon={
-                                    m === 'mpesa'
-                                        ? MpesaIcon
-                                        : m === 'emola'
-                                          ? EmolaIcon
-                                          : m === 'pix'
-                                            ? PixIcon
-                                            : m === 'payfast'
-                                              ? PayFastIcon
-                                              : m === 'mb_way'
-                                                ? MbWayIcon
-                                                : m === 'satispay'
-                                                  ? SatispayIcon
-                                                  : m === 'bancontact'
-                                                    ? BancontactIcon
-                                                    : m === 'eps'
-                                                      ? EpsIcon
-                                                      : m === 'amazon_pay'
-                                                        ? AmazonPayIcon
-                                                        : m === 'crypto'
-                                                          ? CryptoMethodIcon
-                                                          : CardBrandsIcon
-                                }
-                                active={paymentMethod === m}
-                                onClick={() => {
-                                    setPaymentMethod(m);
-                                    setPayError(null);
-                                }}
-                            />
-                        ))}
-                    </div>
+                    {!countryCode && !activeCrypto && !activePix ? (
+                        <CheckoutRegionPrompt
+                            isEn={isEn}
+                            detecting={detectingLocation}
+                            onSelectLocation={handleSelectLocation}
+                        />
+                    ) : (
+                        <>
+                            <div className={`grid ${methodGridClass}`}>
+                                {availableMethods.map((m) => (
+                                    <PaymentMethodBadge
+                                        key={m}
+                                        id={m}
+                                        label={
+                                            m === 'mpesa'
+                                                ? 'M-Pesa'
+                                                : m === 'emola'
+                                                  ? 'e-Mola'
+                                                  : m === 'pix'
+                                                    ? 'PIX'
+                                                    : m === 'payfast'
+                                                      ? 'PayFast'
+                                                      : m === 'mb_way'
+                                                        ? 'MB WAY'
+                                                        : m === 'satispay'
+                                                          ? 'Satispay'
+                                                          : m === 'bancontact'
+                                                            ? 'Bancontact'
+                                                            : m === 'eps'
+                                                              ? 'EPS'
+                                                              : m === 'amazon_pay'
+                                                                ? 'Amazon Pay'
+                                                                : m === 'crypto'
+                                                                  ? isEn
+                                                                      ? 'Cryptocurrency'
+                                                                      : 'Criptomoeda'
+                                                                  : 'Visa / Mastercard'
+                                        }
+                                        mobileLabel={
+                                            m === 'card'
+                                                ? isEn
+                                                    ? 'Card'
+                                                    : 'Cartão'
+                                                : m === 'crypto'
+                                                  ? isEn
+                                                      ? 'Crypto'
+                                                      : 'Cripto'
+                                                  : m === 'amazon_pay'
+                                                    ? 'Amazon'
+                                                    : undefined
+                                        }
+                                        icon={
+                                            m === 'mpesa'
+                                                ? MpesaIcon
+                                                : m === 'emola'
+                                                  ? EmolaIcon
+                                                  : m === 'pix'
+                                                    ? PixIcon
+                                                    : m === 'payfast'
+                                                      ? PayFastIcon
+                                                      : m === 'mb_way'
+                                                        ? MbWayIcon
+                                                        : m === 'satispay'
+                                                          ? SatispayIcon
+                                                          : m === 'bancontact'
+                                                            ? BancontactIcon
+                                                            : m === 'eps'
+                                                              ? EpsIcon
+                                                              : m === 'amazon_pay'
+                                                                ? AmazonPayIcon
+                                                                : m === 'crypto'
+                                                                  ? CryptoMethodIcon
+                                                                  : CardBrandsIcon
+                                        }
+                                        active={paymentMethod === m}
+                                        onClick={() => {
+                                            setPaymentMethod(m);
+                                            setPayError(null);
+                                        }}
+                                    />
+                                ))}
+                            </div>
 
-                    <div>
-                        {(paymentMethod === 'mpesa' || paymentMethod === 'emola') && (
-                            <MobileMoneyForm
-                                method={paymentMethod}
-                                phoneNumber={phoneNumber}
-                                setPhoneNumber={setPhoneNumber}
-                                selectedIso2={countryCode}
-                                onCountryChange={handlePhoneCountrySync}
-                                savePreference={false}
-                                setSavePreference={() => {}}
-                                onSubmit={() => void submitRenewal(paymentMethod)}
-                                processing={processing}
-                                payableTotalUSD={dynamicAmountUsd}
-                                errorMessage={payError}
-                                isEn={isEn}
-                            />
-                        )}
-                        {paymentMethod === 'card' && (
-                            <CardPaymentView
-                                onSubmit={() => void submitRenewal('card')}
-                                processing={processing}
-                                onPhoneChange={setCardPhoneNumber}
-                                nationalPhone={phoneNumber}
-                                onNationalPhoneChange={setPhoneNumber}
-                                selectedIso2={countryCode}
-                                onCountryChange={handlePhoneCountrySync}
-                                payableTotalUSD={dynamicAmountUsd}
-                                errorMessage={payError}
-                                isEn={isEn}
-                            />
-                        )}
-                        {paymentMethod === 'payfast' && (
-                            <PayFastPaymentView
-                                phoneNumber={phoneNumber}
-                                setPhoneNumber={setPhoneNumber}
-                                selectedIso2={countryCode}
-                                onCountryChange={handlePhoneCountrySync}
-                                onSubmit={() => void submitRenewal('payfast')}
-                                processing={processing}
-                                payableTotalUSD={dynamicAmountUsd}
-                                errorMessage={payError}
-                                isEn={isEn}
-                            />
-                        )}
-                        {paymentMethod === 'mb_way' && (
-                            <MbWayPaymentForm
-                                phoneNumber={phoneNumber}
-                                setPhoneNumber={setPhoneNumber}
-                                selectedIso2={countryCode}
-                                onCountryChange={handlePhoneCountrySync}
-                                onSubmit={() => void submitRenewal('mb_way')}
-                                processing={processing}
-                                payableTotalUSD={dynamicAmountUsd}
-                                eurRate={stripeEurRate}
-                                errorMessage={payError}
-                                isEn={isEn}
-                            />
-                        )}
-                        {(paymentMethod === 'satispay' ||
-                            paymentMethod === 'bancontact' ||
-                            paymentMethod === 'eps' ||
-                            paymentMethod === 'amazon_pay') && (
-                            <StripeRedirectMethodView
-                                method={paymentMethod}
-                                epsBank={selectedEpsBank}
-                                setEpsBank={setSelectedEpsBank}
-                                epsBanks={epsBanks}
-                                eurRate={stripeEurRate}
-                                onSubmit={() => void submitRenewal(paymentMethod)}
-                                processing={processing}
-                                payableTotalUSD={dynamicAmountUsd}
-                                errorMessage={payError}
-                                isEn={isEn}
-                            />
-                        )}
-                        {paymentMethod === 'pix' && (
-                            <PixPaymentView
-                                payerDocument={pixDocument}
-                                setPayerDocument={setPixDocument}
-                                activePixPayment={activePix}
-                                payableTotalUSD={dynamicAmountUsd}
-                                processing={processing}
-                                checkingStatus={checkingStatus}
-                                cancelling={false}
-                                errorMessage={payError}
-                                onGeneratePix={() => void submitRenewal('pix')}
-                                onCheckStatus={() =>
-                                    void checkRenewalStatusOnce(activePix?.reference, true)
-                                }
-                                onResetPix={() => {
-                                    setActivePix(null);
-                                    setPendingRef(null);
-                                }}
-                                isEn={isEn}
-                            />
-                        )}
-                        {paymentMethod === 'crypto' && (
-                            <CryptoPaymentView
-                                currencies={cryptoCurrencies}
-                                selectedCrypto={selectedCrypto}
-                                setSelectedCrypto={setSelectedCrypto}
-                                activePayment={activeCrypto}
-                                payableTotalUSD={dynamicAmountUsd}
-                                processing={processing}
-                                checkingStatus={checkingStatus}
-                                cancelling={false}
-                                errorMessage={payError}
-                                onGenerateWallet={() => void submitRenewal('crypto')}
-                                onCheckStatus={() =>
-                                    void checkRenewalStatusOnce(activeCrypto?.reference, true)
-                                }
-                                onChangeCoin={() => {
-                                    setActiveCrypto(null);
-                                    setPendingRef(null);
-                                }}
-                                isEn={isEn}
-                            />
-                        )}
-                    </div>
+                            <div>
+                                {(paymentMethod === 'mpesa' || paymentMethod === 'emola') && (
+                                    <MobileMoneyForm
+                                        method={paymentMethod}
+                                        phoneNumber={phoneNumber}
+                                        setPhoneNumber={setPhoneNumber}
+                                        selectedIso2={countryCode || undefined}
+                                        onCountryChange={handlePhoneCountrySync}
+                                        savePreference={false}
+                                        setSavePreference={() => {}}
+                                        onSubmit={() => void submitRenewal(paymentMethod)}
+                                        processing={processing}
+                                        payableTotalUSD={dynamicAmountUsd}
+                                        errorMessage={payError}
+                                        isEn={isEn}
+                                    />
+                                )}
+                                {paymentMethod === 'card' && (
+                                    <CardPaymentView
+                                        onSubmit={() => void submitRenewal('card')}
+                                        processing={processing}
+                                        onPhoneChange={setCardPhoneNumber}
+                                        nationalPhone={phoneNumber}
+                                        onNationalPhoneChange={setPhoneNumber}
+                                        selectedIso2={countryCode || undefined}
+                                        onCountryChange={handlePhoneCountrySync}
+                                        payableTotalUSD={dynamicAmountUsd}
+                                        errorMessage={payError}
+                                        isEn={isEn}
+                                    />
+                                )}
+                                {paymentMethod === 'payfast' && (
+                                    <PayFastPaymentView
+                                        phoneNumber={phoneNumber}
+                                        setPhoneNumber={setPhoneNumber}
+                                        selectedIso2={countryCode || undefined}
+                                        onCountryChange={handlePhoneCountrySync}
+                                        onSubmit={() => void submitRenewal('payfast')}
+                                        processing={processing}
+                                        payableTotalUSD={dynamicAmountUsd}
+                                        errorMessage={payError}
+                                        isEn={isEn}
+                                    />
+                                )}
+                                {paymentMethod === 'mb_way' && (
+                                    <MbWayPaymentForm
+                                        phoneNumber={phoneNumber}
+                                        setPhoneNumber={setPhoneNumber}
+                                        selectedIso2={countryCode || undefined}
+                                        onCountryChange={handlePhoneCountrySync}
+                                        onSubmit={() => void submitRenewal('mb_way')}
+                                        processing={processing}
+                                        payableTotalUSD={dynamicAmountUsd}
+                                        eurRate={stripeEurRate}
+                                        errorMessage={payError}
+                                        isEn={isEn}
+                                    />
+                                )}
+                                {(paymentMethod === 'satispay' ||
+                                    paymentMethod === 'bancontact' ||
+                                    paymentMethod === 'eps' ||
+                                    paymentMethod === 'amazon_pay') && (
+                                    <StripeRedirectMethodView
+                                        method={paymentMethod}
+                                        epsBank={selectedEpsBank}
+                                        setEpsBank={setSelectedEpsBank}
+                                        epsBanks={epsBanks}
+                                        eurRate={stripeEurRate}
+                                        onSubmit={() => void submitRenewal(paymentMethod)}
+                                        processing={processing}
+                                        payableTotalUSD={dynamicAmountUsd}
+                                        errorMessage={payError}
+                                        isEn={isEn}
+                                    />
+                                )}
+                                {paymentMethod === 'pix' && (
+                                    <PixPaymentView
+                                        payerDocument={pixDocument}
+                                        setPayerDocument={setPixDocument}
+                                        activePixPayment={activePix}
+                                        payableTotalUSD={dynamicAmountUsd}
+                                        processing={processing}
+                                        checkingStatus={checkingStatus}
+                                        cancelling={false}
+                                        errorMessage={payError}
+                                        onGeneratePix={() => void submitRenewal('pix')}
+                                        onCheckStatus={() =>
+                                            void checkRenewalStatusOnce(activePix?.reference, true)
+                                        }
+                                        onResetPix={() => {
+                                            setActivePix(null);
+                                            setPendingRef(null);
+                                        }}
+                                        isEn={isEn}
+                                    />
+                                )}
+                                {paymentMethod === 'crypto' && (
+                                    <CryptoPaymentView
+                                        currencies={cryptoCurrencies}
+                                        selectedCrypto={selectedCrypto}
+                                        setSelectedCrypto={setSelectedCrypto}
+                                        activePayment={activeCrypto}
+                                        payableTotalUSD={dynamicAmountUsd}
+                                        processing={processing}
+                                        checkingStatus={checkingStatus}
+                                        cancelling={false}
+                                        errorMessage={payError}
+                                        onGenerateWallet={() => void submitRenewal('crypto')}
+                                        onCheckStatus={() =>
+                                            void checkRenewalStatusOnce(activeCrypto?.reference, true)
+                                        }
+                                        onChangeCoin={() => {
+                                            setActiveCrypto(null);
+                                            setPendingRef(null);
+                                        }}
+                                        isEn={isEn}
+                                    />
+                                )}
+                            </div>
+                        </>
+                    )}
 
                     <div className="pt-4 border-t border-slate-200 flex flex-wrap items-center justify-between gap-4 text-[11px] font-semibold text-slate-500">
                         <Link

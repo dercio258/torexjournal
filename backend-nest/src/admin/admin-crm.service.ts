@@ -29,10 +29,12 @@ import { AdminCrmActivityEntity } from './entities/admin-crm-activity.entity';
 import { CompanyMemberEntity } from './entities/company-member.entity';
 import { AdminAuditService } from './admin-audit.service';
 import {
+    isManualOrFreeTierSubscription,
     isNonPaidRevenueSubscription,
     isTrialSubscription,
     resolveSubscriptionPaidAmountUsd,
 } from '../payment/subscription-revenue.util';
+import { FinancialLedgerService } from '../payment/financial-ledger.service';
 import {
     CreateCrmActivityDto,
     CreateManualInvoiceDto,
@@ -64,6 +66,7 @@ export class AdminCrmService implements OnModuleInit {
         private readonly emailProducer: EmailProducerService,
         @Optional() private readonly notificationsService?: NotificationsService,
         @Optional() private readonly adminAuditService?: AdminAuditService,
+        @Optional() private readonly financialLedgerService?: FinancialLedgerService,
     ) {}
 
     async onModuleInit() {
@@ -260,6 +263,7 @@ export class AdminCrmService implements OnModuleInit {
 
             if (activeSub) {
                 isTrial = this.isTrialSubscription(activeSub);
+                const isFreeTier = isManualOrFreeTierSubscription(activeSub);
                 planTier = activeSub.planConfig?.tier || 'BASIC';
                 cycle = activeSub.cycle;
                 expiresAt = activeSub.currentPeriodEnd
@@ -278,7 +282,7 @@ export class AdminCrmService implements OnModuleInit {
                 if (isTrial) {
                     counts.trialConversion += 1;
                     pipelineBucket = 'TRIAL_CONVERSION';
-                } else {
+                } else if (!isFreeTier && !isNonPaidRevenueSubscription(activeSub)) {
                     counts.activePaid += 1;
                     if (daysLeft !== null && daysLeft <= 7) {
                         counts.expiringSoon += 1;
@@ -811,11 +815,12 @@ export class AdminCrmService implements OnModuleInit {
         if (!user) throw new NotFoundException('Usuário não encontrado.');
 
         const now = new Date();
-        const method = dto.paymentMethod || 'admin_manual';
+        const declaredMethod = dto.paymentMethod || 'admin_manual';
         const ref =
             dto.paymentReference || `CRM_PAID_${Date.now().toString(36).toUpperCase()}`;
+        const nominalInvoiceAmountUsd = round2(Number(inv.amountUsd || 0));
 
-        // Create and activate a dedicated subscription record or extend existing
+        // Create and activate a dedicated Free Tier / manual approval subscription record ($0.00 recognized cash inflow)
         const cycle = (inv.cycle || SubscriptionCycle.MONTHLY) as SubscriptionCycle;
         const expiry = new Date(now);
         if (cycle === SubscriptionCycle.BIENNIAL) expiry.setFullYear(now.getFullYear() + 2);
@@ -839,18 +844,62 @@ export class AdminCrmService implements OnModuleInit {
             cycle,
             status: SubscriptionStatus.ACTIVE,
             currentPeriodEnd: expiry,
-            paymentMethod: method,
+            paymentMethod: 'ADMIN_MANUAL',
+            paymentGateway: 'internal',
+            amountUsd: 0,
+            chargedAmount: 0,
+            chargedCurrency: 'USD',
             paymentReference: ref,
+            gatewayMetadata: {
+                billingCategory: 'FREE_TIER',
+                manualApproval: true,
+                manualGrant: true,
+                crmInvoiceId: inv.id,
+                nominalInvoiceAmountUsd,
+                declaredMethod,
+                approvedByAdmin: adminEmail || 'admin',
+                approvedAt: now.toISOString(),
+            },
         });
         const savedSub = await this.subscriptionRepo.save(newSub);
 
         inv.status = RenewalInvoiceStatus.PAID;
         inv.paidAt = now;
         inv.paidSubscriptionId = savedSub.id;
-        inv.paymentMethod = method;
+        inv.paymentMethod = 'admin_manual';
         inv.paymentReference = ref;
         if (dto.notes) inv.notes = [inv.notes, dto.notes].filter(Boolean).join('\n');
         await this.renewalInvoiceRepo.save(inv);
+
+        if (this.financialLedgerService) {
+            await this.financialLedgerService
+                .appendEntry({
+                    entryKey: `manual_approval:sub:${savedSub.id}`,
+                    eventType: 'MANUAL_APPROVAL',
+                    billingCategory: 'FREE_TIER',
+                    countsAsRevenue: false,
+                    sourceType: 'INVOICE',
+                    subscriptionId: savedSub.id,
+                    invoiceId: inv.id,
+                    userId: user.id,
+                    customerName: user.name || user.username || 'Cliente',
+                    customerEmail: user.email || '-',
+                    tier: inv.tier,
+                    cycle,
+                    paymentMethod: 'admin_manual',
+                    paymentGateway: 'internal',
+                    paymentReference: ref,
+                    nominalAmountUsd: nominalInvoiceAmountUsd,
+                    recognizedRevenueUsd: 0,
+                    actorType: 'ADMIN',
+                    actorEmail: adminEmail || 'admin',
+                    notes: dto.notes || `Fatura CRM liquidada manualmente (Free Tier · método declarado: ${declaredMethod})`,
+                    occurredAt: now,
+                })
+                .catch(() => {});
+        }
+        await this.subscriptionService.invalidateUserPlanCaches?.(user.id)?.catch?.(() => {});
+        await this.subscriptionService.invalidateFinancialStatsCache?.().catch?.(() => {});
 
         if (user.email) {
             await this.emailProducer
@@ -873,7 +922,7 @@ export class AdminCrmService implements OnModuleInit {
                 subscriptionId: savedSub.id,
                 activityType: 'PAYMENT_CONFIRMED',
                 crmStage: 'RECOVERED',
-                summary: `Fatura liquidada ($${Number(inv.amountUsd).toFixed(2)} USD via ${method})`,
+                summary: `Fatura aprovada manualmente (Free Tier · método declarado: ${declaredMethod})`,
                 details: dto.notes || `Ref: ${ref}`,
                 adminEmail: adminEmail || 'admin',
             }),
@@ -888,8 +937,11 @@ export class AdminCrmService implements OnModuleInit {
             details: {
                 userId: user.id,
                 subscriptionId: savedSub.id,
-                amountUsd: Number(inv.amountUsd),
-                paymentMethod: method,
+                nominalAmountUsd: nominalInvoiceAmountUsd,
+                recognizedRevenueUsd: 0,
+                billingCategory: 'FREE_TIER',
+                paymentMethod: 'admin_manual',
+                declaredMethod,
                 reference: ref,
             },
         });
@@ -1005,15 +1057,15 @@ export class AdminCrmService implements OnModuleInit {
 
         let ltvUsd = 0;
         for (const s of subscriptions) {
-            if (this.isTrialSubscription(s)) continue;
+            if (isNonPaidRevenueSubscription(s)) continue;
             if (
                 s.status === SubscriptionStatus.ACTIVE ||
                 s.status === SubscriptionStatus.APPROVED ||
                 s.status === SubscriptionStatus.EXPIRED
             ) {
-                if (s.planConfig) {
-                    ltvUsd += this.subscriptionService.getAmountUsd(s.planConfig, s.cycle);
-                }
+                ltvUsd += resolveSubscriptionPaidAmountUsd(s, (cfg, c) =>
+                    this.subscriptionService.getAmountUsd(cfg, c),
+                );
             }
         }
 
@@ -1029,27 +1081,25 @@ export class AdminCrmService implements OnModuleInit {
                 createdAt: user.createdAt,
             },
             ltvUsd: round2(ltvUsd),
-            subscriptions: subscriptions.map((s) => ({
-                id: s.id,
-                tier: s.planConfig?.tier || 'BASIC',
-                cycle: s.cycle,
-                status: s.status,
-                amountUsd:
-                    !this.isTrialSubscription(s) && s.planConfig
-                        ? this.subscriptionService.getAmountUsd(s.planConfig, s.cycle)
-                        : 0,
-                monthlyEquivalentUsd:
-                    !this.isTrialSubscription(s) && s.planConfig
-                        ? round2(
-                              this.subscriptionService.getAmountUsd(s.planConfig, s.cycle) /
-                                  this.getCycleMonths(s.cycle),
-                          )
-                        : 0,
-                paymentMethod: s.paymentMethod,
-                paymentReference: s.paymentReference,
-                currentPeriodEnd: s.currentPeriodEnd,
-                createdAt: s.createdAt,
-            })),
+            subscriptions: subscriptions.map((s) => {
+                const paidUsd = resolveSubscriptionPaidAmountUsd(s, (cfg, c) =>
+                    this.subscriptionService.getAmountUsd(cfg, c),
+                );
+                return {
+                    id: s.id,
+                    tier: s.planConfig?.tier || 'BASIC',
+                    cycle: s.cycle,
+                    status: s.status,
+                    amountUsd: paidUsd,
+                    monthlyEquivalentUsd:
+                        paidUsd > 0 ? round2(paidUsd / this.getCycleMonths(s.cycle)) : 0,
+                    paymentMethod: s.paymentMethod,
+                    paymentGateway: s.paymentGateway || null,
+                    paymentReference: s.paymentReference,
+                    currentPeriodEnd: s.currentPeriodEnd,
+                    createdAt: s.createdAt,
+                };
+            }),
             invoices: invoices.map((inv) => ({
                 ...inv,
                 amountUsd: Number(inv.amountUsd || 0),

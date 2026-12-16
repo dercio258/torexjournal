@@ -1050,7 +1050,7 @@ export class AuthService implements OnModuleInit {
         this.eventEmitter?.emit('security.revoke_user', { userId, reason });
     }
 
-    async logout(token: string, userId?: string) {
+    async logout(token: string, userId?: string, refreshToken?: string) {
         let resolvedUserId = userId;
         if (token) {
             if (!resolvedUserId) {
@@ -1059,6 +1059,16 @@ export class AuthService implements OnModuleInit {
                     select: ['id', 'userId'],
                 });
                 resolvedUserId = session?.userId;
+                if (!resolvedUserId) {
+                    try {
+                        const decoded: any = this.jwtService.decode(token);
+                        if (decoded && (decoded.sub || decoded.id)) {
+                            resolvedUserId = String(decoded.sub || decoded.id);
+                        }
+                    } catch {
+                        // ignore invalid jwt decode
+                    }
+                }
             }
             await this.sessionRepository.update(
                 { token },
@@ -1070,6 +1080,42 @@ export class AuthService implements OnModuleInit {
                 this.revokeJwtJtiIfPresent(token),
             ]);
         }
+
+        if (refreshToken) {
+            const rtHash = this.sha256(refreshToken);
+            await this.redisSecurity
+                .setValue(`rt_revoked:${rtHash}`, resolvedUserId || '1', 30 * 24 * 60 * 60 * 1000)
+                .catch(() => {});
+
+            const sessionByRt = await this.sessionRepository.findOne({
+                where: { refreshTokenHash: rtHash },
+            });
+            if (sessionByRt) {
+                if (!resolvedUserId) {
+                    resolvedUserId = sessionByRt.userId;
+                }
+                sessionByRt.isActive = false;
+                await this.sessionRepository.save(sessionByRt);
+                if (sessionByRt.token) {
+                    await Promise.all([
+                        this.cacheManager.del(buildSessionCacheKey(sessionByRt.token)).catch(() => {}),
+                        this.cacheManager.del(`user_session:${sessionByRt.token}`).catch(() => {}),
+                        this.revokeJwtJtiIfPresent(sessionByRt.token),
+                    ]);
+                }
+            }
+
+            const legacyUser = await this.usersService
+                .findOneByRefreshToken(refreshToken)
+                .catch(() => null);
+            if (legacyUser) {
+                if (!resolvedUserId) {
+                    resolvedUserId = legacyUser.id;
+                }
+                await this.usersService.updateRefreshToken(legacyUser.id, null);
+            }
+        }
+
         if (resolvedUserId) {
             const remainingActiveCount =
                 typeof this.sessionRepository.count === 'function'
@@ -1101,6 +1147,11 @@ export class AuthService implements OnModuleInit {
         }
 
         const rtHash = this.sha256(refreshToken);
+        const revokedLogout = await this.redisSecurity.getValue(`rt_revoked:${rtHash}`);
+        if (revokedLogout) {
+            throw new UnauthorizedException('Sessão encerrada. Faça login novamente.');
+        }
+
         const usedOwnerId = await this.redisSecurity.getValue(`rt_used:${rtHash}`);
         if (usedOwnerId) {
             // Refresh token replay/reuse detected: immediately revoke ALL sessions for this user!

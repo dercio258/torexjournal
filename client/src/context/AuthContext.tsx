@@ -1,5 +1,11 @@
 import { createContext, useContext, useState, useEffect, useRef, useCallback, ReactNode } from 'react';
-import api, { trySilentSessionRefresh } from '../api';
+import axios from 'axios';
+import api, {
+    clearExplicitLogout,
+    isExplicitLogoutActive,
+    markExplicitLogout,
+    trySilentSessionRefresh,
+} from '../api';
 import { identifyUserOnTracker } from '../lib/tracking';
 import {
     isKnownSessionFlagSet,
@@ -244,7 +250,11 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                     return;
                 }
             }
-            if (isDeviceOffline() || (!isStandalonePwaClient() && !isKnownSessionFlagSet())) {
+            if (
+                isExplicitLogoutActive() ||
+                isDeviceOffline() ||
+                (!isStandalonePwaClient() && !isKnownSessionFlagSet())
+            ) {
                 setIsLoading(false);
                 setIsRestoringSession(false);
                 return;
@@ -306,6 +316,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
 
     useEffect(() => {
         const handleBackOnline = () => {
+            if (isExplicitLogoutActive()) return;
             const currentToken = localStorage.getItem('token');
             if (currentToken) {
                 if (isJwtExpiringSoon(currentToken)) {
@@ -373,17 +384,10 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }, []);
 
     const logout = useCallback(() => {
+        markExplicitLogout();
         const activeToken = localStorage.getItem('token');
-        if (activeToken) {
-            void api
-                .post(
-                    '/auth/logout',
-                    {},
-                    { headers: { Authorization: `Bearer ${activeToken}` } },
-                )
-                .catch(() => {});
-        }
         performLocalLogoutCleanup();
+        setIsRestoringSession(false);
         try {
             if (typeof BroadcastChannel !== 'undefined') {
                 const bc = new BroadcastChannel('torex_auth_channel');
@@ -393,6 +397,35 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         } catch {
             // ignore BroadcastChannel errors
         }
+
+        const isEn =
+            (typeof localStorage !== 'undefined' &&
+                localStorage.getItem('torex_locale') === 'en') ||
+            (typeof window !== 'undefined' &&
+                window.location.pathname.startsWith('/en'));
+        const loginUrl = isEn ? '/en/login' : '/login';
+
+        void (async () => {
+            try {
+                await axios.post(
+                    '/api/auth/logout',
+                    {},
+                    {
+                        withCredentials: true,
+                        timeout: 1500,
+                        headers: activeToken
+                            ? { Authorization: `Bearer ${activeToken}` }
+                            : undefined,
+                    },
+                );
+            } catch {
+                // ignore backend logout network errors; local state is already wiped
+            } finally {
+                if (typeof window !== 'undefined') {
+                    window.location.replace(loginUrl);
+                }
+            }
+        })();
     }, [performLocalLogoutCleanup]);
 
     useEffect(() => {
@@ -409,6 +442,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         };
 
         const handleTokenRefreshed = (evt: Event) => {
+            if (isExplicitLogoutActive()) return;
             const detailToken = (evt as CustomEvent<{ token?: string }>)?.detail?.token;
             if (typeof detailToken === 'string' && detailToken) {
                 setTokenObj(detailToken);
@@ -424,7 +458,15 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
                 bc = new BroadcastChannel('torex_auth_channel');
                 bc.onmessage = (evt) => {
                     if (evt?.data?.type === 'TOREX_LOGOUT') {
+                        markExplicitLogout();
                         performLocalLogoutCleanup();
+                        setIsRestoringSession(false);
+                        if (typeof window !== 'undefined') {
+                            const isEn =
+                                localStorage.getItem('torex_locale') === 'en' ||
+                                window.location.pathname.startsWith('/en');
+                            window.location.replace(isEn ? '/en/login' : '/login');
+                        }
                     }
                 };
             }
@@ -440,6 +482,7 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
     }, [performLocalLogoutCleanup]);
 
     const login = useCallback((newToken: string, email?: string) => {
+        clearExplicitLogout();
         const previousToken = localStorage.getItem('token');
         const previousCachedUser = readCachedUser();
         const nextSubject = decodeJwtSubject(newToken);

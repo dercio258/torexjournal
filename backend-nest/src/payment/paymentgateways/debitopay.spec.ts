@@ -109,6 +109,31 @@ describe('DebitoPayService & CheckoutGeoIpService', () => {
             'amazon_pay',
             'crypto',
         ]);
+        expect(geo.buildMethodsForCountry('INTL')).toEqual({
+            availableMethods: [],
+            defaultMethod: null,
+        });
+        expect(geo.buildMethodsForCountry('')).toEqual({
+            availableMethods: [],
+            defaultMethod: null,
+        });
+    });
+
+    it('returns unresolved and requiresCountrySelection=true when GeoIP cannot detect a country in production', async () => {
+        const configService = {
+            get: jest.fn((k: string) => (k === 'NODE_ENV' ? 'production' : undefined)),
+        } as unknown as ConfigService;
+        const geo = new CheckoutGeoIpService(configService);
+
+        const res = await geo.resolveFromRequest({ headers: {} });
+        expect(res).toEqual({
+            countryCode: null,
+            countryName: null,
+            source: 'unresolved',
+            requiresCountrySelection: true,
+            availableMethods: [],
+            defaultMethod: null,
+        });
     });
 
     it('resolves checkout GeoIP from trusted CDN headers without relying on user profile', async () => {
