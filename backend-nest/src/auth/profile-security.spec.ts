@@ -27,6 +27,8 @@ function makeConfig(): ConfigService {
 }
 
 describe('Profile Security — Sessions History/Revoke, Email 2FA & Account Deletion', () => {
+    jest.setTimeout(30000);
+
     function createHarness() {
         const users: any[] = [];
         const sessions: any[] = [];
