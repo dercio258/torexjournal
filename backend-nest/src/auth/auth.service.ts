@@ -3238,7 +3238,10 @@ export class AuthService implements OnModuleInit {
         });
         const currentRefreshHash = currentRefreshToken ? this.sha256(currentRefreshToken) : null;
 
+        const nowMs = Date.now();
         const targets = activeSessions.filter((s) => {
+            const expiresMs = s.expiresAt ? new Date(s.expiresAt).getTime() : 0;
+            if (expiresMs > 0 && expiresMs <= nowMs) return false;
             const matchesAccess = Boolean(currentAccessToken && s.token === currentAccessToken);
             const matchesRefresh = Boolean(
                 currentRefreshHash && s.refreshTokenHash === currentRefreshHash,
