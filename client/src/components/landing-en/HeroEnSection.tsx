@@ -1,6 +1,6 @@
 import { lazy, Suspense, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
-import { ArrowRight } from 'lucide-react';
+import { ArrowRight, LogIn, UserPlus } from 'lucide-react';
 import gsap from 'gsap';
 import { buttonVariants } from '../ui/Button';
 import { EN_HERO } from './contentEn';
@@ -67,7 +67,7 @@ export const HeroEnSection = () => {
                     {EN_HERO.subheadline}
                 </h2>
 
-                <div data-hero-reveal className="flex items-center justify-center">
+                <div data-hero-reveal className="flex flex-col items-center justify-center gap-3.5 sm:flex-row">
                     <Link
                         to={buildTaggedUrl(EN_HERO.ctaHref, { ctaTag: 'lp_en_hero_cta', intent: 'free_trial' })}
                         data-cta-tag="lp_en_hero_cta"
@@ -76,9 +76,10 @@ export const HeroEnSection = () => {
                             variant: 'brand',
                             size: 'lg',
                             pill: true,
-                            className: 'h-14 px-9 text-base font-bold shadow-glow',
+                            className: 'h-14 w-full px-8 text-base font-bold shadow-glow sm:w-auto',
                         })}
                     >
+                        <UserPlus size={18} strokeWidth={2.4} aria-hidden />
                         <span>{EN_HERO.ctaLabel}</span>
                         <ArrowRight
                             size={18}
@@ -86,6 +87,21 @@ export const HeroEnSection = () => {
                             aria-hidden
                             className="transition-transform duration-300 group-hover:translate-x-0.5"
                         />
+                    </Link>
+                    <Link
+                        to={buildTaggedUrl('/login', { ctaTag: 'lp_en_hero_login', intent: 'login' })}
+                        data-cta-tag="lp_en_hero_login"
+                        data-intent="login"
+                        className={buttonVariants({
+                            variant: 'outline',
+                            size: 'lg',
+                            pill: true,
+                            className:
+                                'h-14 w-full border-white/15 bg-white/[0.04] px-7 text-base font-bold text-white hover:border-emerald-400/50 hover:bg-white/10 sm:w-auto',
+                        })}
+                    >
+                        <LogIn size={17} strokeWidth={2.2} aria-hidden />
+                        <span>Log In</span>
                     </Link>
                 </div>
             </div>

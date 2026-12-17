@@ -1,5 +1,5 @@
 import type { LucideIcon } from 'lucide-react';
-import { BarChart3, Calendar, FileText, Layers, ListFilter, ShieldCheck, Sliders, Smile, TrendingUp } from 'lucide-react';
+import { BarChart3, Calendar, FileText, History, Layers, ListFilter, ShieldCheck, Sliders, Smile, Sparkles, TrendingUp } from 'lucide-react';
 
 /**
  * Landing page copy and assets for Portuguese (`/` and `/pt`) and English (`/en`).
@@ -137,15 +137,15 @@ export const LANDING_CONTENT: Record<LandingLocale, LandingCopy> = {
             langSwitchAria: 'Selecionar idioma',
         },
         hero: {
-            eyebrow: 'Métricas que revelam a verdade do seu trading',
-            title: 'Pare de operar no achismo.',
-            titleAccent: 'Comece a operar com dados.',
+            eyebrow: 'Diário de Trading com IA · MT5, Deriv & Prop Firms',
+            title: 'Domine o seu Trading.',
+            titleAccent: 'Comande o seu Edge com Dados e IA.',
             description:
-                'Acompanhe as métricas que realmente importam para entender sua performance e evoluir com consistência. Mais dados. Mais clareza. Melhores decisões.',
-            primaryCta: 'Começar agora',
-            secondaryCta: 'Ver a plataforma',
+                'Sincronize automaticamente as suas operações do MT5 e da Deriv, descubra os seus padrões ocultos com a Torex AI, valide setups em Backtesting com Replay e proteja o seu capital com métricas institucionais.',
+            primaryCta: 'Criar Conta Grátis',
+            secondaryCta: 'Explorar a plataforma',
             secondaryHref: '#plataforma',
-            mockupAlt: 'Dashboard do Torex Journal com métricas de performance',
+            mockupAlt: 'Dashboard institucional do Torex Journal com métricas de performance, Torex AI e calendário P&L',
         },
         chartLabels: {
             upperWick: 'PAVIO SUPERIOR • WIN RATE 68.5%',
@@ -194,77 +194,79 @@ export const LANDING_CONTENT: Record<LandingLocale, LandingCopy> = {
         },
         featuresSection: {
             sectionId: 'recursos',
-            eyebrow: 'Recursos completos',
-            title: 'Tudo o que você precisa para operar melhor.',
-            description: 'Ferramentas projetadas para traders ativos de futuros, forex e opções.',
+            eyebrow: 'Suite Institucional Completa',
+            title: 'Tudo o que precisa para escalar com consistência.',
+            description: 'Construído para traders de Forex, Ouro (XAUUSD), Índices, Cripto, Deriv e Mesas Proprietárias.',
             items: [
                 {
-                    title: 'Performance Dashboard',
+                    title: 'Sincronização MT5 & Deriv',
                     description:
-                        'P&L em tempo real, taxa de acerto (win rate), fator de lucro e índice Sharpe. Enxergue sua vantagem operacional num piscar de olhos.',
-                    tag: 'Tempo real • Métricas avançadas',
-                    icon: TrendingUp,
+                        'Conecte +500 servidores MetaTrader 5 (Cloud ou Expert Advisor), Deriv API ou importe CSV sem planilhas manuais.',
+                    tag: 'Auto-Sync • Tempo real',
+                    icon: Layers,
                     tone: 'emerald',
                 },
                 {
-                    title: 'Trading Calendar',
+                    title: 'Torex AI — Copiloto & Anti-Tilt',
                     description:
-                        'Visualizações por ano, mês e semana com dias de P&L codificados por cores intuitivas para rastrear seus ciclos de lucros e perdas.',
-                    tag: 'Visão anual, mensal e semanal',
-                    icon: Calendar,
-                    tone: 'blue',
-                },
-                {
-                    title: 'Deep Analytics',
-                    description:
-                        'Mais de 10 gráficos aprofundados: curva de capital, sequências, performance por horário, impacto emocional, múltiplos de R e mais.',
-                    tag: '10+ gráficos quantitativos',
-                    icon: BarChart3,
+                        'Insights automáticos após cada importação, auditoria do Diário e alertas inteligentes contra overtrading e tilt emocional.',
+                    tag: 'IA Comportamental • 24/7',
+                    icon: Sparkles,
                     tone: 'violet',
                 },
                 {
-                    title: 'Options Spreads',
+                    title: 'Backtesting & Market Replay',
                     description:
-                        'Suporte completo a múltiplas pontas operacionais — travas verticais, condors, straddles, borboletas e estruturas personalizadas.',
-                    tag: 'Multi-leg • Opções & derivativos',
-                    icon: Layers,
+                        'Teste estratégias em dados históricos vela a vela com controlo de velocidade, ordens pendentes, SL/TP e estatísticas automáticas.',
+                    tag: 'Simulador histórico • Multi-timeframe',
+                    icon: History,
+                    tone: 'blue',
+                },
+                {
+                    title: 'Diário & Calendário P&L',
+                    description:
+                        'Calendário operacional com notas diárias, tags de setup, capturas de ecrã e avaliação psicológica correlacionada ao lucro.',
+                    tag: 'Consistência • Psicologia',
+                    icon: Calendar,
                     tone: 'amber',
                 },
                 {
-                    title: 'Profit Simulator',
-                    description: 'Diagramas interativos de payoff de opções com visualização dinâmica de P&L através de controle deslizante.',
-                    tag: 'Simulação visual interativa',
-                    icon: Sliders,
+                    title: 'Analytics Quantitativo',
+                    description:
+                        'Win Rate, Profit Factor, Payoff, MFE/MAE, drawdown, desempenho por sessão (Londres/NY/Ásia) e ranking por ativo.',
+                    tag: 'Métricas institucionais • MFE/MAE',
+                    icon: BarChart3,
                     tone: 'teal',
                 },
                 {
-                    title: 'Position Sizer',
+                    title: 'Gestão de Risco & Prop Firms',
                     description:
-                        'Calculadora de risco/retorno integrada para dimensionar o tamanho ideal de lotes e posições em qualquer ativo com rigor financeiro.',
-                    tag: 'Gestão de risco precisa',
+                        'Acompanhe limites de perda diária, drawdown máximo, metas de mesas proprietárias e calculadora exata de lote.',
+                    tag: 'Proteção de capital • Prop Sync',
                     icon: ShieldCheck,
                     tone: 'rose',
                 },
             ],
         },
         checklist: {
-            eyebrow: 'Construído para traders sérios',
-            title: 'Todas as funcionalidades que precisas',
-            titleAccent: 'em um único sítio.',
-            subtitle: 'Começa agora grátis, sem cartão de crédito',
-            ctaLabel: 'Começar grátis agora',
+            eyebrow: 'Feito para traders consistentes',
+            title: 'Todas as ferramentas que precisa',
+            titleAccent: 'num único ecossistema.',
+            subtitle: 'Comece gratuitamente hoje — sem cartão de crédito obrigatório',
+            ctaLabel: 'Criar Conta Grátis',
             items: [
-                'Futuros, opções e spreads',
-                'Importação CSV de múltiplas corretoras',
-                'Simulador de lucros em opções',
-                'Calculadora de tamanho de posição',
-                'Relatórios de performance em PDF',
-                'Rastreamento de regras operacionais e playbook',
-                'Modelos de trades e templates operacionais',
-                'Perfil público de estatísticas',
-                'Filtragem avançada por estratégia',
-                'Detecção de operações duplicadas',
-                'Calendário econômico ao vivo',
+                'Sincronização automática MT5 (Cloud & EA)',
+                'Integração nativa com a Deriv API',
+                'Torex AI com insights pós-importação',
+                'Backtesting & Market Replay vela a vela',
+                'Calendário P&L e Diário de Trading',
+                'Métricas MFE/MAE, Payoff e Drawdown',
+                'Gestão de contas múltiplas e Prop Firms',
+                'Deteção automática de Tilt e Overtrading',
+                'Importação CSV de +80 corretoras',
+                'Calendário Económico em tempo real',
+                'App instalável (PWA) com modo offline',
+                'Universidade Torex e calculadoras grátis',
             ],
         },
         awards: {

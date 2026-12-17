@@ -76,6 +76,8 @@ export interface AuthUser {
     preferredLocale?: 'pt' | 'en';
     timezone?: string | null;
     twoFactorEnabled?: boolean;
+    twoFactorMethod?: 'NONE' | 'EMAIL' | 'TOTP';
+    hasPassword?: boolean;
     notificationPreferences?: Record<string, boolean>;
     subscription?: {
         expiresAt: string;

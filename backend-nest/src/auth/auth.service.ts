@@ -59,6 +59,7 @@ import { resolveAcquisitionFields, sanitizeAttributionPayload } from '../users/u
 import { ReferralService } from '../users/referral.service';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { RegisterInitiateDto } from './dto/auth.dto';
+import { maskEmailAddress } from '../common/security/payload-envelope.util';
 import {
     assertAllowedRegistrationEmail,
     assertStrongPassword,
@@ -3048,6 +3049,494 @@ export class AuthService implements OnModuleInit {
         }
 
         return { success: true, enabled: user.twoFactorEnabled };
+    }
+
+    private parseSessionUserAgent(ua?: string | null): {
+        browser: string;
+        os: string;
+        deviceType: 'mobile' | 'tablet' | 'desktop';
+        label: string;
+    } {
+        const s = String(ua || '').trim();
+        const isTablet = /ipad|tablet/i.test(s);
+        const isMobile = !isTablet && /mobile|iphone|android|ipod/i.test(s);
+        const deviceType: 'mobile' | 'tablet' | 'desktop' = isTablet
+            ? 'tablet'
+            : isMobile
+              ? 'mobile'
+              : 'desktop';
+
+        let os = 'Outro';
+        if (/windows/i.test(s)) os = 'Windows';
+        else if (/iphone|ipad|ipod/i.test(s)) os = 'iOS';
+        else if (/mac os x|macintosh/i.test(s)) os = 'macOS';
+        else if (/android/i.test(s)) os = 'Android';
+        else if (/linux/i.test(s)) os = 'Linux';
+
+        let browser = 'Navegador Web';
+        if (/edg\//i.test(s)) browser = 'Microsoft Edge';
+        else if (/opr\//i.test(s) || /opera/i.test(s)) browser = 'Opera';
+        else if (/chrome|crios/i.test(s)) browser = 'Chrome';
+        else if (/firefox|fxios/i.test(s)) browser = 'Firefox';
+        else if (/safari/i.test(s)) browser = 'Safari';
+
+        return {
+            browser,
+            os,
+            deviceType,
+            label: `${browser} · ${os}`,
+        };
+    }
+
+    async listUserSessions(
+        userId: string,
+        currentAccessToken?: string | null,
+        currentRefreshToken?: string | null,
+        currentDeviceToken?: string | null,
+    ) {
+        const nowMs = Date.now();
+        const sessions = await this.sessionRepository.find({
+            where: { userId },
+            order: { updatedAt: 'DESC' },
+            take: 40,
+        });
+        const devices = this.userDeviceRepository
+            ? await this.userDeviceRepository.find({ where: { userId } })
+            : [];
+        const deviceMap = new Map(devices.map((d) => [d.id, d]));
+
+        const cleanDeviceToken = this.sanitizeDeviceTokenInput(currentDeviceToken);
+        const currentDeviceHash = cleanDeviceToken ? this.sha256(cleanDeviceToken) : null;
+        const currentRefreshHash = currentRefreshToken ? this.sha256(currentRefreshToken) : null;
+
+        let matchedCurrentByDevice = false;
+        const mapped = sessions.map((s) => {
+            const dev = s.deviceId ? deviceMap.get(s.deviceId) : undefined;
+            const parsed = this.parseSessionUserAgent(s.userAgent || dev?.userAgent);
+            const expiresMs = s.expiresAt ? new Date(s.expiresAt).getTime() : 0;
+            const isExpired = expiresMs > 0 && expiresMs <= nowMs;
+            const status: 'ACTIVE' | 'EXPIRED' | 'REVOKED' = !s.isActive
+                ? 'REVOKED'
+                : isExpired
+                  ? 'EXPIRED'
+                  : 'ACTIVE';
+
+            const exactTokenMatch = Boolean(currentAccessToken && s.token === currentAccessToken);
+            const exactRefreshMatch = Boolean(
+                currentRefreshHash && s.refreshTokenHash === currentRefreshHash,
+            );
+            let isCurrent = exactTokenMatch || exactRefreshMatch;
+            if (
+                !isCurrent &&
+                !matchedCurrentByDevice &&
+                status === 'ACTIVE' &&
+                currentDeviceHash &&
+                dev?.deviceKeyHash === currentDeviceHash
+            ) {
+                isCurrent = true;
+                matchedCurrentByDevice = true;
+            }
+
+            return {
+                id: s.id,
+                deviceId: s.deviceId || null,
+                deviceLabel: dev?.deviceLabel || parsed.label,
+                browser: parsed.browser,
+                os: parsed.os,
+                deviceType: parsed.deviceType,
+                isPwa: Boolean(dev?.isPwa),
+                ipAddress: s.ipAddress || dev?.lastIp || null,
+                trustLevel: dev?.trustLevel || s.trustLevel || 'NEW',
+                isActive: status === 'ACTIVE',
+                isCurrent,
+                status,
+                createdAt: s.createdAt,
+                lastActivityAt: s.updatedAt || s.createdAt,
+                expiresAt: s.expiresAt,
+            };
+        });
+
+        const activeSessions = mapped.filter((m) => m.status === 'ACTIVE');
+        const historySessions = mapped.filter((m) => m.status !== 'ACTIVE').slice(0, 25);
+        const trustedDevicesCount = devices.filter(
+            (d) => !d.isRevoked && d.trustLevel === 'TRUSTED',
+        ).length;
+
+        return {
+            activeSessions,
+            historySessions,
+            summary: {
+                activeCount: activeSessions.length,
+                historyCount: historySessions.length,
+                trustedDevicesCount,
+            },
+        };
+    }
+
+    async revokeUserSession(
+        userId: string,
+        sessionId: string,
+        currentAccessToken?: string | null,
+        currentRefreshToken?: string | null,
+    ) {
+        const session = await this.sessionRepository.findOne({
+            where: { id: sessionId, userId },
+        });
+        if (!session) {
+            throw new NotFoundException('Sessão não encontrada.');
+        }
+
+        const currentRefreshHash = currentRefreshToken ? this.sha256(currentRefreshToken) : null;
+        const revokedCurrent = Boolean(
+            (currentAccessToken && session.token === currentAccessToken) ||
+                (currentRefreshHash && session.refreshTokenHash === currentRefreshHash),
+        );
+
+        if (session.isActive) {
+            session.isActive = false;
+            await this.sessionRepository.save(session);
+        }
+
+        if (session.token) {
+            await Promise.all([
+                this.cacheManager.del(buildSessionCacheKey(session.token)).catch(() => {}),
+                this.cacheManager.del(`user_session:${session.token}`).catch(() => {}),
+                this.revokeJwtJtiIfPresent(session.token),
+            ]);
+        }
+
+        const remainingActiveCount =
+            typeof this.sessionRepository.count === 'function'
+                ? await this.sessionRepository.count({
+                      where: { userId, isActive: true },
+                  })
+                : 0;
+        if (remainingActiveCount === 0) {
+            await this.usersService.updateRefreshToken(userId, null);
+        }
+
+        await this.auditLogService.log(userId, 'SESSION_REVOKED', {
+            sessionId: session.id,
+            revokedCurrent,
+            ipAddress: session.ipAddress || null,
+        });
+
+        return {
+            success: true,
+            id: session.id,
+            revokedCurrent,
+        };
+    }
+
+    async revokeOtherUserSessions(
+        userId: string,
+        currentAccessToken?: string | null,
+        currentRefreshToken?: string | null,
+    ) {
+        const activeSessions = await this.sessionRepository.find({
+            where: { userId, isActive: true },
+        });
+        const currentRefreshHash = currentRefreshToken ? this.sha256(currentRefreshToken) : null;
+
+        const targets = activeSessions.filter((s) => {
+            const matchesAccess = Boolean(currentAccessToken && s.token === currentAccessToken);
+            const matchesRefresh = Boolean(
+                currentRefreshHash && s.refreshTokenHash === currentRefreshHash,
+            );
+            return !matchesAccess && !matchesRefresh;
+        });
+
+        for (const target of targets) {
+            target.isActive = false;
+            await this.sessionRepository.save(target);
+            if (target.token) {
+                await Promise.all([
+                    this.cacheManager.del(buildSessionCacheKey(target.token)).catch(() => {}),
+                    this.cacheManager.del(`user_session:${target.token}`).catch(() => {}),
+                    this.revokeJwtJtiIfPresent(target.token),
+                ]);
+            }
+        }
+
+        await this.auditLogService.log(userId, 'OTHER_SESSIONS_REVOKED', {
+            revokedCount: targets.length,
+        });
+
+        return {
+            success: true,
+            revokedCount: targets.length,
+        };
+    }
+
+    async sendEmailTwoFactorCode(userId: string, purpose: 'ENABLE' | 'DISABLE') {
+        const user = await this.usersService.findOneById(userId);
+        if (!user) throw new NotFoundException('Usuário não encontrado');
+        if (!user.email) {
+            throw new BadRequestException('Sua conta não possui um e-mail configurado.');
+        }
+
+        if (purpose === 'DISABLE' && !user.twoFactorEnabled) {
+            throw new BadRequestException('A autenticação em dois fatores já está desativada.');
+        }
+
+        const cooldownKey = `2fa_email_code_cooldown:${userId}:${purpose}`;
+        const cooldown = await this.redisSecurity.getValue(cooldownKey);
+        if (cooldown) {
+            throw new HttpException(
+                'Aguarde alguns segundos antes de solicitar outro código por e-mail.',
+                HttpStatus.TOO_MANY_REQUESTS,
+            );
+        }
+
+        const otp = this.generateOtp();
+        const redisKey = purpose === 'ENABLE' ? `2FA_EMAIL_SETUP:${userId}` : `2FA:${userId}`;
+        await this.redisSecurity.setValue(redisKey, otp, 600_000); // 10 minutes
+        await this.redisSecurity.setValue(cooldownKey, '1', 45_000); // 45s cooldown
+
+        const locale = normalizeEmailLocale(user.preferredLocale);
+        await this.emailProducer.enqueue(
+            user.email,
+            'OTP_CODE',
+            {
+                otp,
+                userName: user.name || undefined,
+                expiresInMinutes: 10,
+                purpose: purpose === 'ENABLE' ? 'TWO_FACTOR_SETUP' : 'TWO_FACTOR_DISABLE',
+                locale,
+            },
+            { locale },
+        );
+
+        return {
+            success: true,
+            maskedEmail: maskEmailAddress(user.email),
+            expiresInMinutes: 10,
+        };
+    }
+
+    async verifyEmailTwoFactorSetup(
+        userId: string,
+        code: string,
+        ip?: string,
+        userAgent?: string,
+    ) {
+        const user = await this.usersService.findOneById(userId);
+        if (!user) throw new NotFoundException('Usuário não encontrado');
+
+        const attemptsKey = `2fa_email_setup_attempts:${userId}`;
+        const rateCheck = await this.redisSecurity.incrementWithWindow(
+            attemptsKey,
+            15 * 60 * 1000,
+        );
+        if (rateCheck.count > 6) {
+            throw new HttpException(
+                'Muitas tentativas inválidas. Aguarde 15 minutos e tente novamente.',
+                HttpStatus.TOO_MANY_REQUESTS,
+            );
+        }
+
+        const cleanCode = String(code || '').trim();
+        const storedOtp = await this.redisSecurity.getValue(`2FA_EMAIL_SETUP:${userId}`);
+        let valid = Boolean(storedOtp && timingSafeEqualStr(storedOtp, cleanCode));
+        if (valid) {
+            const consumed = await this.redisSecurity.consumeOnce(`2FA_EMAIL_SETUP:${userId}`);
+            valid = Boolean(consumed && timingSafeEqualStr(consumed, cleanCode));
+        }
+
+        if (!valid) {
+            throw new BadRequestException('Código de verificação 2FA inválido ou expirado.');
+        }
+
+        user.twoFactorEnabled = true;
+        user.isTwoFactorConfirmed = false;
+        user.twoFactorSecret = null as any;
+        await this.usersService.update(user);
+        await this.usersService.invalidateAuthGuardCache(userId);
+
+        await this.auditLogService.log(
+            userId,
+            '2FA_SETUP_SUCCESS',
+            { type: 'EMAIL' },
+            ip,
+            userAgent,
+        );
+
+        const authRes = await this.generateAuthResponse(user, ip, userAgent, true, {
+            skipLoginAlert: true,
+        });
+
+        return {
+            success: true,
+            twoFactorEnabled: true,
+            twoFactorMethod: 'EMAIL' as const,
+            token: authRes.token,
+            refreshToken: authRes.refreshToken,
+        };
+    }
+
+    async initiateAccountDeletion(
+        userId: string,
+        password?: string,
+        reason?: string,
+        ip?: string,
+        userAgent?: string,
+    ) {
+        const user = await this.usersService.findOneById(userId);
+        if (!user) throw new NotFoundException('Usuário não encontrado');
+
+        if (user.passwordHash) {
+            const rawPassword = typeof password === 'string' ? password : '';
+            if (!rawPassword || !(await verifyPasswordSecure(rawPassword, user.passwordHash))) {
+                throw new BadRequestException('Senha atual incorreta.');
+            }
+        }
+
+        const cooldownKey = `account_delete_cooldown:${userId}`;
+        if (await this.redisSecurity.getValue(cooldownKey)) {
+            throw new HttpException(
+                'Um código de confirmação já foi enviado recentemente. Aguarde antes de reenviar.',
+                HttpStatus.TOO_MANY_REQUESTS,
+            );
+        }
+
+        const otp = this.generateOtp();
+        await this.redisSecurity.setValue(`account_delete_otp:${userId}`, otp, 600_000);
+        await this.redisSecurity.setValue(cooldownKey, '1', 45_000);
+        if (reason && reason.trim()) {
+            await this.redisSecurity.setValue(
+                `account_delete_reason:${userId}`,
+                reason.trim().slice(0, 300),
+                600_000,
+            );
+        }
+
+        if (user.email) {
+            const locale = normalizeEmailLocale(user.preferredLocale);
+            await this.emailProducer.enqueue(
+                user.email,
+                'OTP_CODE',
+                {
+                    otp,
+                    userName: user.name || undefined,
+                    expiresInMinutes: 10,
+                    purpose: 'ACCOUNT_DELETE',
+                    locale,
+                },
+                { locale },
+            );
+        }
+
+        await this.auditLogService.log(
+            userId,
+            'ACCOUNT_DELETE_INITIATED',
+            { reason: reason ? reason.trim().slice(0, 180) : null },
+            ip,
+            userAgent,
+        );
+
+        return {
+            success: true,
+            maskedEmail: maskEmailAddress(user.email),
+            expiresInMinutes: 10,
+        };
+    }
+
+    async confirmAccountDeletion(
+        userId: string,
+        input: {
+            otp: string;
+            confirmationText: string;
+            password?: string;
+            reason?: string;
+        },
+        ip?: string,
+        userAgent?: string,
+    ) {
+        const user = await this.usersService.findOneById(userId);
+        if (!user) throw new NotFoundException('Usuário não encontrado');
+
+        const attemptsKey = `account_delete_attempts:${userId}`;
+        const rateCheck = await this.redisSecurity.incrementWithWindow(
+            attemptsKey,
+            15 * 60 * 1000,
+        );
+        if (rateCheck.count > 5) {
+            throw new HttpException(
+                'Muitas tentativas de eliminação de conta. Aguarde 15 minutos.',
+                HttpStatus.TOO_MANY_REQUESTS,
+            );
+        }
+
+        const normalizedConfirm = String(input?.confirmationText || '').trim().toUpperCase();
+        if (normalizedConfirm !== 'ELIMINAR' && normalizedConfirm !== 'DELETE') {
+            throw new BadRequestException(
+                'Digite ELIMINAR (ou DELETE) para confirmar a exclusão permanente da conta.',
+            );
+        }
+
+        if (user.passwordHash) {
+            const rawPassword = typeof input?.password === 'string' ? input.password : '';
+            if (!rawPassword || !(await verifyPasswordSecure(rawPassword, user.passwordHash))) {
+                throw new BadRequestException('Senha atual incorreta.');
+            }
+        }
+
+        const cleanOtp = String(input?.otp || '').trim();
+        const storedOtp = await this.redisSecurity.getValue(`account_delete_otp:${userId}`);
+        let validOtp = Boolean(storedOtp && timingSafeEqualStr(storedOtp, cleanOtp));
+        if (validOtp) {
+            const consumed = await this.redisSecurity.consumeOnce(`account_delete_otp:${userId}`);
+            validOtp = Boolean(consumed && timingSafeEqualStr(consumed, cleanOtp));
+        }
+        if (!validOtp) {
+            throw new BadRequestException('Código de confirmação inválido ou expirado.');
+        }
+
+        const storedReason = await this.redisSecurity.getValue(`account_delete_reason:${userId}`);
+        const resolvedReason =
+            (input?.reason && input.reason.trim()) ||
+            (storedReason && storedReason.trim()) ||
+            undefined;
+
+        const originalEmail = user.email;
+        const originalName = user.name || user.username || undefined;
+        const locale = normalizeEmailLocale(user.preferredLocale);
+
+        await this.revokeAllUserSessions(userId, 'account_deleted');
+        await this.auditLogService.log(
+            userId,
+            'ACCOUNT_DELETED_BY_USER',
+            { reason: resolvedReason || null },
+            ip,
+            userAgent,
+        );
+        await this.usersService.anonymizeAndDeactivateAccount(userId, resolvedReason);
+
+        if (originalEmail) {
+            const isEn = locale === 'en';
+            await this.emailProducer
+                .enqueue(
+                    originalEmail,
+                    'GENERAL_NOTIFICATION',
+                    {
+                        userName: originalName,
+                        title: isEn
+                            ? 'Account permanently deleted'
+                            : 'Conta eliminada permanentemente',
+                        subtitle: isEn
+                            ? 'Confirmation of account closure'
+                            : 'Confirmação de encerramento de conta',
+                        message: isEn
+                            ? 'Your Torex Journal account has been permanently closed, all active sessions were revoked, and your personal identifiers have been removed.'
+                            : 'A sua conta no Torex Journal foi encerrada permanentemente, todas as sessões ativas foram revogadas e os seus identificadores pessoais foram removidos.',
+                        locale,
+                    },
+                    { locale },
+                )
+                .catch(() => {});
+        }
+
+        return { success: true };
     }
 
     private async createDefaultAccount(userId: string, forcedToken?: string) {

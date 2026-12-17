@@ -5,12 +5,14 @@ import { AdminController } from './admin.controller';
 import { AdminFinanceController } from './admin-finance.controller';
 import { AdminCrmController } from './admin-crm.controller';
 import { AdminCompanyController } from './admin-company.controller';
+import { AdminMailController, PublicContactController } from './admin-mail.controller';
 import { AdminIntelligenceService } from './admin-intelligence.service';
 import { AdminAuditService } from './admin-audit.service';
 import { AdminFinanceService } from './admin-finance.service';
 import { AdminCrmService } from './admin-crm.service';
 import { AdminCompanyService } from './admin-company.service';
 import { AdminAccountsService } from './admin-accounts.service';
+import { AdminMailService } from './admin-mail.service';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { UsersModule } from '../users/users.module';
 import { PaymentModule } from '../payment/payment.module';
@@ -38,6 +40,9 @@ import { CompanyExpenseEntity } from './entities/company-expense.entity';
 import { CompanyMonthlyPayoutEntity } from './entities/company-monthly-payout.entity';
 import { CompanyMonthlyLogEntity } from './entities/company-monthly-log.entity';
 import { AdminAccountEntity } from './entities/admin-account.entity';
+import { AdminInboundEmailEntity } from './entities/admin-inbound-email.entity';
+import { EmailTrackingLogEntity } from '../analytics/entities/email-tracking-log.entity';
+import { BroadcastNotificationEntity } from '../notifications/broadcast-notification.entity';
 
 @Module({
     imports: [
@@ -59,6 +64,9 @@ import { AdminAccountEntity } from './entities/admin-account.entity';
             CompanyMonthlyPayoutEntity,
             CompanyMonthlyLogEntity,
             AdminAccountEntity,
+            AdminInboundEmailEntity,
+            EmailTrackingLogEntity,
+            BroadcastNotificationEntity,
         ]),
         UsersModule,
         PaymentModule,
@@ -88,6 +96,8 @@ import { AdminAccountEntity } from './entities/admin-account.entity';
         AdminFinanceController,
         AdminCrmController,
         AdminCompanyController,
+        AdminMailController,
+        PublicContactController,
     ],
     providers: [
         AdminIntelligenceService,
@@ -96,6 +106,7 @@ import { AdminAccountEntity } from './entities/admin-account.entity';
         AdminCrmService,
         AdminCompanyService,
         AdminAccountsService,
+        AdminMailService,
     ],
     exports: [AdminAccountsService],
 })

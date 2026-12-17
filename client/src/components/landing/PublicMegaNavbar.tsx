@@ -15,10 +15,13 @@ import {
     Headphones,
     History,
     Layers,
+    LayoutDashboard,
+    LogIn,
     Menu,
     PlayCircle,
     Scale,
     Sparkles,
+    UserPlus,
     Users,
     X,
 } from 'lucide-react';
@@ -27,6 +30,7 @@ import { LanguageSwitcher } from '../ui/LanguageSwitcher';
 import { buttonVariants } from '../ui/Button';
 import { cn } from '../../lib/cn';
 import { buildTaggedUrl } from '../../lib/attribution';
+import { useAuth } from '../../context/AuthContext';
 
 export type MegaNavbarLocale = 'pt' | 'en';
 
@@ -47,6 +51,8 @@ interface NavColumn {
 
 export const PublicMegaNavbar = ({ locale = 'pt' }: { locale?: MegaNavbarLocale }) => {
     const isEn = locale === 'en';
+    const { isAuthenticated, isOfflineCachedSession } = useAuth();
+    const hasActiveSession = isAuthenticated || isOfflineCachedSession;
     const [scrolled, setScrolled] = useState(false);
     const [activeMenu, setActiveMenu] = useState<ActiveMenu>(null);
     const [mobileOpen, setMobileOpen] = useState(false);
@@ -487,39 +493,107 @@ export const PublicMegaNavbar = ({ locale = 'pt' }: { locale?: MegaNavbarLocale 
                 {/* Right CTAs */}
                 <div className="hidden items-center gap-2.5 lg:flex">
                     <LanguageSwitcher ariaLabel={isEn ? 'Switch language' : 'Mudar idioma'} />
-                    <Link
-                        to={buildTaggedUrl('/login', {
-                            ctaTag: isEn ? 'lp_en_nav_login' : 'lp_pt_nav_login',
-                            intent: 'login',
-                        })}
-                        onClick={closeAll}
-                        className={buttonVariants({
-                            variant: 'ghost',
-                            className:
-                                'font-semibold text-slate-200 hover:bg-white/5 hover:text-white',
-                        })}
-                    >
-                        {isEn ? 'Log In' : 'Entrar'}
-                    </Link>
-                    <Link
-                        to={buildTaggedUrl('/register', {
-                            ctaTag: isEn ? 'lp_en_nav_cta' : 'lp_pt_nav_cta',
-                            intent: 'signup',
-                        })}
-                        onClick={closeAll}
-                        className={buttonVariants({
-                            variant: 'brand',
-                            pill: true,
-                            className: 'px-5 text-xs font-extrabold tracking-wide',
-                        })}
-                    >
-                        {isEn ? 'Get Started' : 'Começar Agora'}
-                        <ChevronRight size={14} strokeWidth={2.5} aria-hidden />
-                    </Link>
+                    {hasActiveSession ? (
+                        <Link
+                            to="/dashboard"
+                            onClick={closeAll}
+                            className={buttonVariants({
+                                variant: 'brand',
+                                pill: true,
+                                className: 'px-5 text-xs font-extrabold tracking-wide',
+                            })}
+                        >
+                            <LayoutDashboard size={14} aria-hidden />
+                            {isEn ? 'Go to Dashboard' : 'Ir para Dashboard'}
+                            <ChevronRight size={14} strokeWidth={2.5} aria-hidden />
+                        </Link>
+                    ) : (
+                        <>
+                            <Link
+                                to={buildTaggedUrl('/login', {
+                                    ctaTag: isEn ? 'lp_en_nav_login' : 'lp_pt_nav_login',
+                                    intent: 'login',
+                                })}
+                                onClick={closeAll}
+                                className={buttonVariants({
+                                    variant: 'outline',
+                                    pill: true,
+                                    className:
+                                        'border-white/15 bg-white/[0.03] px-4 text-xs font-bold text-slate-100 hover:border-emerald-400/50 hover:bg-white/10 hover:text-white',
+                                })}
+                            >
+                                <LogIn size={13} aria-hidden />
+                                {isEn ? 'Log In' : 'Entrar'}
+                            </Link>
+                            <Link
+                                to={buildTaggedUrl('/register', {
+                                    ctaTag: isEn ? 'lp_en_nav_cta' : 'lp_pt_nav_cta',
+                                    intent: 'signup',
+                                })}
+                                onClick={closeAll}
+                                className={buttonVariants({
+                                    variant: 'brand',
+                                    pill: true,
+                                    className: 'px-5 text-xs font-extrabold tracking-wide',
+                                })}
+                            >
+                                <UserPlus size={13} aria-hidden />
+                                {isEn ? 'Register Free' : 'Criar Conta'}
+                                <ChevronRight size={14} strokeWidth={2.5} aria-hidden />
+                            </Link>
+                        </>
+                    )}
                 </div>
 
                 {/* Mobile Actions */}
-                <div className="flex items-center gap-2 lg:hidden">
+                <div className="flex items-center gap-1.5 sm:gap-2 lg:hidden">
+                    {hasActiveSession ? (
+                        <Link
+                            to="/dashboard"
+                            onClick={closeAll}
+                            className={buttonVariants({
+                                variant: 'brand',
+                                size: 'sm',
+                                pill: true,
+                                className: 'px-3 text-[11px] font-bold',
+                            })}
+                        >
+                            Dashboard
+                        </Link>
+                    ) : (
+                        <>
+                            <Link
+                                to={buildTaggedUrl('/login', {
+                                    ctaTag: isEn ? 'lp_en_mobile_bar_login' : 'lp_pt_mobile_bar_login',
+                                    intent: 'login',
+                                })}
+                                onClick={closeAll}
+                                className={buttonVariants({
+                                    variant: 'outline',
+                                    size: 'sm',
+                                    pill: true,
+                                    className: 'border-white/15 bg-white/5 px-2.5 text-[11px] font-bold text-white',
+                                })}
+                            >
+                                {isEn ? 'Log In' : 'Entrar'}
+                            </Link>
+                            <Link
+                                to={buildTaggedUrl('/register', {
+                                    ctaTag: isEn ? 'lp_en_mobile_bar_register' : 'lp_pt_mobile_bar_register',
+                                    intent: 'signup',
+                                })}
+                                onClick={closeAll}
+                                className={buttonVariants({
+                                    variant: 'brand',
+                                    size: 'sm',
+                                    pill: true,
+                                    className: 'hidden xs:inline-flex sm:inline-flex px-3 text-[11px] font-extrabold',
+                                })}
+                            >
+                                {isEn ? 'Register' : 'Criar Conta'}
+                            </Link>
+                        </>
+                    )}
                     <LanguageSwitcher
                         ariaLabel={isEn ? 'Switch language' : 'Mudar idioma'}
                         onSwitched={closeAll}
@@ -862,36 +936,55 @@ export const PublicMegaNavbar = ({ locale = 'pt' }: { locale?: MegaNavbarLocale 
                             )}
                         </div>
 
-                        <div className="grid grid-cols-2 gap-2.5 pt-2">
-                            <Link
-                                to={buildTaggedUrl('/login', {
-                                    ctaTag: isEn ? 'lp_en_mobile_login' : 'lp_pt_mobile_login',
-                                    intent: 'login',
-                                })}
-                                onClick={closeAll}
-                                className={buttonVariants({
-                                    variant: 'outline',
-                                    fullWidth: true,
-                                    className: 'font-semibold text-white',
-                                })}
-                            >
-                                {isEn ? 'Log In' : 'Entrar'}
-                            </Link>
-                            <Link
-                                to={buildTaggedUrl('/register', {
-                                    ctaTag: isEn ? 'lp_en_mobile_cta' : 'lp_pt_mobile_cta',
-                                    intent: 'signup',
-                                })}
-                                onClick={closeAll}
-                                className={buttonVariants({
-                                    variant: 'brand',
-                                    pill: true,
-                                    fullWidth: true,
-                                })}
-                            >
-                                {isEn ? 'Get Started' : 'Começar'}
-                            </Link>
-                        </div>
+                        {hasActiveSession ? (
+                            <div className="pt-2">
+                                <Link
+                                    to="/dashboard"
+                                    onClick={closeAll}
+                                    className={buttonVariants({
+                                        variant: 'brand',
+                                        pill: true,
+                                        fullWidth: true,
+                                    })}
+                                >
+                                    <LayoutDashboard size={15} aria-hidden />
+                                    {isEn ? 'Go to Dashboard' : 'Ir para Dashboard'}
+                                </Link>
+                            </div>
+                        ) : (
+                            <div className="grid grid-cols-2 gap-2.5 pt-2">
+                                <Link
+                                    to={buildTaggedUrl('/login', {
+                                        ctaTag: isEn ? 'lp_en_mobile_login' : 'lp_pt_mobile_login',
+                                        intent: 'login',
+                                    })}
+                                    onClick={closeAll}
+                                    className={buttonVariants({
+                                        variant: 'outline',
+                                        fullWidth: true,
+                                        className: 'font-semibold text-white',
+                                    })}
+                                >
+                                    <LogIn size={14} aria-hidden />
+                                    {isEn ? 'Log In' : 'Entrar'}
+                                </Link>
+                                <Link
+                                    to={buildTaggedUrl('/register', {
+                                        ctaTag: isEn ? 'lp_en_mobile_cta' : 'lp_pt_mobile_cta',
+                                        intent: 'signup',
+                                    })}
+                                    onClick={closeAll}
+                                    className={buttonVariants({
+                                        variant: 'brand',
+                                        pill: true,
+                                        fullWidth: true,
+                                    })}
+                                >
+                                    <UserPlus size={14} aria-hidden />
+                                    {isEn ? 'Register' : 'Criar Conta'}
+                                </Link>
+                            </div>
+                        )}
                     </div>
                 </div>
             )}

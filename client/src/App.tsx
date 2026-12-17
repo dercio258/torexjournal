@@ -73,6 +73,9 @@ const AdminDashboard = lazy(() => import('./pages/admin/AdminDashboard').then(m 
 const AdminErrors = lazy(() => import('./pages/admin/AdminErrors').then(m => ({ default: m.AdminErrors })));
 const AdminMt5Telemetry = lazy(() => import('./pages/admin/AdminMt5Telemetry').then(m => ({ default: m.AdminMt5Telemetry })));
 const AdminAnalytics = lazy(() => import('./pages/admin/AdminAnalytics').then(m => ({ default: m.AdminAnalytics })));
+const AdminMarketing = lazy(() => import('./pages/admin/AdminMarketing').then(m => ({ default: m.AdminMarketing })));
+const AdminMail = lazy(() => import('./pages/admin/AdminMail').then(m => ({ default: m.AdminMail })));
+const AdminEmailTemplates = lazy(() => import('./pages/admin/AdminEmailTemplates').then(m => ({ default: m.AdminEmailTemplates })));
 const AdminUsers = lazy(() => import('./pages/admin/AdminUsers').then(m => ({ default: m.AdminUsers })));
 const AdminFinance = lazy(() => import('./pages/admin/AdminFinance').then(m => ({ default: m.AdminFinance })));
 const AdminCrm = lazy(() => import('./pages/admin/AdminCrm').then(m => ({ default: m.AdminCrm })));
@@ -573,7 +576,10 @@ function App() {
                                 <Route path="/admin/dashboard" element={<AdminDashboard />} />
                                 <Route path="/admin/errors" element={<AdminErrors />} />
                                 <Route path="/admin/mt5-telemetry" element={<AdminMt5Telemetry />} />
+                                <Route path="/admin/marketing" element={<AdminMarketing />} />
                                 <Route path="/admin/analytics" element={<AdminAnalytics />} />
+                                <Route path="/admin/mail" element={<AdminMail />} />
+                                <Route path="/admin/email-templates" element={<AdminEmailTemplates />} />
                                 <Route path="/admin/lessons" element={<AdminLessons />} />
                                 <Route path="/admin/users" element={<AdminUsers />} />
                                 <Route path="/admin/crm" element={<AdminCrm />} />

@@ -10,11 +10,10 @@ import {
     X,
     Video,
     BarChart3,
-    ShieldCheck,
     Sun,
     Moon,
-    ExternalLink,
     ChevronRight,
+    ChevronLeft,
     Server,
     Bug,
     Receipt,
@@ -23,18 +22,21 @@ import {
     Shield,
     Eye,
     Lock,
-    PanelLeftClose,
-    PanelLeftOpen,
     Search,
     CornerDownLeft,
+    TrendingUp,
+    Mail,
+    FileCode2,
+    Bell,
+    Plus,
+    Zap,
 } from 'lucide-react';
-import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
 import { StandalonePageSkeleton } from '../../components/ui/Skeleton';
-import { useTheme } from '../../context/ThemeContext';
 import { cn } from '../../lib/cn';
 import { getAdminSession, isAdminApiUrl, isValidAdminToken } from '../../lib/adminAuth';
 import api from '../../api';
+import { AdminThemeProvider, useAdminTheme } from './components/adminTheme';
 
 interface NavDomain {
     domain: string;
@@ -43,17 +45,18 @@ interface NavDomain {
         label: string;
         keywords: string;
         icon: typeof LayoutDashboard;
+        badgeKey?: 'inboxUnread';
     }>;
 }
 
 const ADMIN_DOMAINS: NavDomain[] = [
     {
-        domain: 'Geral',
+        domain: 'Overview',
         items: [
             {
                 path: '/admin/dashboard',
-                label: 'Visão Geral',
-                keywords: 'overview executive kpi mrr resumo',
+                label: 'SaaS',
+                keywords: 'saas overview executive kpi mrr resumo',
                 icon: LayoutDashboard,
             },
             {
@@ -65,18 +68,18 @@ const ADMIN_DOMAINS: NavDomain[] = [
             {
                 path: '/admin/crm',
                 label: 'CRM & Cobranças',
-                keywords: 'pipeline faturas invoices templates cobranca',
+                keywords: 'pipeline faturas invoices cobranca',
                 icon: Receipt,
             },
         ],
     },
     {
-        domain: 'Financeiro',
+        domain: 'Finance',
         items: [
             {
                 path: '/admin/finance',
-                label: 'Financeiro (CFO)',
-                keywords: 'mrr caixa burn runway churn transacoes ledger',
+                label: 'Financeiro',
+                keywords: 'finance mrr caixa burn runway churn transacoes ledger',
                 icon: DollarSign,
             },
             {
@@ -94,29 +97,48 @@ const ADMIN_DOMAINS: NavDomain[] = [
         ],
     },
     {
-        domain: 'Crescimento',
+        domain: 'Growth & Apps',
         items: [
             {
+                path: '/admin/marketing',
+                label: 'Marketing',
+                keywords: 'utm coortes funil paginas cta push afiliados pixels',
+                icon: TrendingUp,
+            },
+            {
                 path: '/admin/analytics',
-                label: 'Marketing & Growth',
-                keywords: 'utms canais funil push referrals pixels ia',
+                label: 'Analytics',
+                keywords: 'erros trx emails entregas dispositivos ia',
                 icon: BarChart3,
             },
             {
+                path: '/admin/mail',
+                label: 'E-mails',
+                keywords: 'mail inbox caixa entrada enviados campanhas responder',
+                icon: Mail,
+                badgeKey: 'inboxUnread',
+            },
+            {
+                path: '/admin/email-templates',
+                label: 'Templates',
+                keywords: 'templates preview gatilhos html push crm',
+                icon: FileCode2,
+            },
+            {
                 path: '/admin/lessons',
-                label: 'Academia & Aulas',
+                label: 'Academia',
                 keywords: 'videos educacao aulas academy',
                 icon: Video,
             },
         ],
     },
     {
-        domain: 'Sistema',
+        domain: 'System',
         items: [
             {
                 path: '/admin/tech',
                 label: 'Infra & Filas',
-                keywords: 'servidor bullmq redis api latencia calendario',
+                keywords: 'servidor bullmq redis api latencia',
                 icon: Cpu,
             },
             {
@@ -143,10 +165,10 @@ const ADMIN_DOMAINS: NavDomain[] = [
 
 const SIDEBAR_STORAGE_KEY = 'torex_admin_sidebar_collapsed';
 
-export const AdminLayout = () => {
+const AdminShellContent = () => {
     const navigate = useNavigate();
     const location = useLocation();
-    const { theme, toggleTheme } = useTheme();
+    const { adminTheme, toggleAdminTheme } = useAdminTheme();
     const [isMobileOpen, setIsMobileOpen] = useState(false);
     const [isCollapsed, setIsCollapsed] = useState<boolean>(() => {
         try {
@@ -158,6 +180,7 @@ export const AdminLayout = () => {
     const [isCmdOpen, setIsCmdOpen] = useState(false);
     const [cmdQuery, setCmdQuery] = useState('');
     const [readOnlyToast, setReadOnlyToast] = useState<string | null>(null);
+    const [inboxUnread, setInboxUnread] = useState<number>(0);
 
     const adminSession = getAdminSession();
     const isAuditor = Boolean(adminSession?.isAuditor);
@@ -165,6 +188,18 @@ export const AdminLayout = () => {
     useEffect(() => {
         setIsMobileOpen(false);
         setIsCmdOpen(false);
+    }, [location.pathname]);
+
+    useEffect(() => {
+        let mounted = true;
+        api.get('/admin/mail/overview', { params: { days: 7 } })
+            .then((res) => {
+                if (mounted) setInboxUnread(Number(res.data?.inboxUnread || 0));
+            })
+            .catch(() => {});
+        return () => {
+            mounted = false;
+        };
     }, [location.pathname]);
 
     useEffect(() => {
@@ -223,21 +258,6 @@ export const AdminLayout = () => {
         );
     }, [cmdQuery, flatRoutes]);
 
-    const currentRouteMeta = useMemo(() => {
-        for (const group of ADMIN_DOMAINS) {
-            const match = group.items.find(
-                (i) =>
-                    location.pathname === i.path ||
-                    location.pathname.startsWith(`${i.path}/`),
-            );
-            if (match) return { domain: group.domain, item: match };
-        }
-        return {
-            domain: 'Geral',
-            item: ADMIN_DOMAINS[0].items[0],
-        };
-    }, [location.pathname]);
-
     if (!isValidAdminToken()) {
         return <Navigate to="/admin/login" replace />;
     }
@@ -275,11 +295,11 @@ export const AdminLayout = () => {
         .toUpperCase();
 
     const renderNavContent = (collapsed = false) => (
-        <div className="flex h-full flex-col">
+        <div className="flex h-full flex-col bg-[#09090b] text-zinc-300 select-none">
             {/* Brand Header */}
             <div
                 className={cn(
-                    'flex h-14 items-center border-b border-line/70 shrink-0',
+                    'flex h-16 items-center border-b border-zinc-800/80 shrink-0',
                     collapsed ? 'justify-center px-2' : 'justify-between px-4',
                 )}
             >
@@ -288,16 +308,16 @@ export const AdminLayout = () => {
                     className="flex items-center gap-2.5 min-w-0"
                     title="Torex Admin"
                 >
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-accent/15 border border-accent/25 text-accent-fg">
-                        <ShieldCheck className="h-4 w-4" />
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[#0d8a3f] text-white shadow-xs">
+                        <Zap className="h-4 w-4 fill-white" />
                     </div>
                     {!collapsed && (
-                        <div className="leading-tight min-w-0">
-                            <div className="text-sm font-bold text-fg tracking-tight truncate">
-                                Torex<span className="text-accent-fg">Admin</span>
+                        <div className="leading-none min-w-0">
+                            <div className="text-[15px] font-bold text-white tracking-tight truncate">
+                                Torex
                             </div>
-                            <div className="text-[10px] font-medium text-fg-subtle truncate">
-                                SaaS Console
+                            <div className="mt-0.5 text-[9px] font-semibold uppercase tracking-[0.14em] text-zinc-500 truncate">
+                                ADMIN
                             </div>
                         </div>
                     )}
@@ -305,23 +325,23 @@ export const AdminLayout = () => {
                 <button
                     type="button"
                     onClick={() => setIsMobileOpen(false)}
-                    className="lg:hidden rounded-lg p-1.5 text-fg-muted hover:bg-surface-2 hover:text-fg transition-colors"
+                    className="lg:hidden rounded-lg p-1.5 text-zinc-400 hover:bg-zinc-900 hover:text-white transition-colors"
                     aria-label="Fechar menu"
                 >
                     <X className="h-4 w-4" />
                 </button>
             </div>
 
-            {/* Grouped Navigation */}
-            <nav className="flex-1 overflow-y-auto px-2.5 py-4 space-y-5">
+            {/* Grouped Obsidian Navigation */}
+            <nav className="flex-1 overflow-y-auto px-3 py-4 space-y-5">
                 {ADMIN_DOMAINS.map((group) => (
                     <div key={group.domain} className="space-y-1">
                         {!collapsed ? (
-                            <div className="px-2.5 text-[10px] font-semibold uppercase tracking-wider text-fg-subtle mb-1">
+                            <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-zinc-500">
                                 {group.domain}
                             </div>
                         ) : (
-                            <div className="mx-2 my-1 border-t border-line/50 first:hidden" />
+                            <div className="mx-2 my-1 border-t border-zinc-800/80 first:hidden" />
                         )}
                         <div className="space-y-0.5">
                             {group.items.map((item) => {
@@ -329,32 +349,41 @@ export const AdminLayout = () => {
                                 const isActive =
                                     location.pathname === item.path ||
                                     location.pathname.startsWith(`${item.path}/`);
+                                const countBadge =
+                                    item.badgeKey === 'inboxUnread' && inboxUnread > 0
+                                        ? inboxUnread
+                                        : null;
                                 return (
                                     <Link
                                         key={item.path}
                                         to={item.path}
                                         title={collapsed ? item.label : undefined}
                                         className={cn(
-                                            'group flex items-center rounded-lg text-[13px] transition-colors border',
+                                            'group flex items-center rounded-lg text-[13px] transition-colors',
                                             collapsed
                                                 ? 'justify-center p-2.5'
                                                 : 'gap-2.5 px-2.5 py-2',
                                             isActive
-                                                ? 'border-line/90 bg-surface-2 text-fg font-semibold shadow-[0_1px_2px_rgba(0,0,0,0.03)]'
-                                                : 'border-transparent text-fg-muted hover:bg-surface-2/60 hover:text-fg font-medium',
+                                                ? 'bg-emerald-500/14 text-emerald-400 font-medium'
+                                                : 'text-zinc-400 hover:bg-zinc-900/90 hover:text-zinc-100',
                                         )}
                                     >
                                         <Icon
                                             className={cn(
                                                 'h-4 w-4 shrink-0 transition-colors',
                                                 isActive
-                                                    ? 'text-accent-fg'
-                                                    : 'text-fg-subtle group-hover:text-fg',
+                                                    ? 'text-emerald-400'
+                                                    : 'text-zinc-500 group-hover:text-zinc-200',
                                             )}
                                         />
                                         {!collapsed && (
                                             <span className="min-w-0 flex-1 truncate">
                                                 {item.label}
+                                            </span>
+                                        )}
+                                        {!collapsed && countBadge !== null && (
+                                            <span className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-300 tabular-nums">
+                                                {countBadge}
                                             </span>
                                         )}
                                     </Link>
@@ -365,31 +394,24 @@ export const AdminLayout = () => {
                 ))}
             </nav>
 
-            {/* Compact 1-Row Profile Footer */}
-            <div className="border-t border-line/70 p-2.5 shrink-0">
+            {/* Sticky Obsidian Footer */}
+            <div className="border-t border-zinc-800/80 p-3 shrink-0">
                 <div
                     className={cn(
-                        'flex items-center rounded-lg border border-line/70 bg-surface-2/40',
-                        collapsed ? 'justify-center p-1.5' : 'justify-between gap-2 px-2.5 py-2',
+                        'flex items-center rounded-lg',
+                        collapsed ? 'justify-center p-1' : 'justify-between gap-2 px-1.5 py-1',
                     )}
                 >
-                    <div className="flex items-center gap-2 min-w-0">
-                        <div className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-accent/15 text-[11px] font-bold text-accent-fg">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-emerald-600/25 text-[11px] font-bold text-emerald-400">
                             {adminInitials}
-                            <span
-                                className={cn(
-                                    'absolute -bottom-0.5 -right-0.5 h-2 w-2 rounded-full border border-surface',
-                                    isAuditor ? 'bg-amber-500' : 'bg-emerald-500',
-                                )}
-                                title={isAuditor ? 'Auditor' : 'Super Admin'}
-                            />
                         </div>
                         {!collapsed && (
                             <div className="min-w-0 leading-tight">
-                                <div className="truncate text-[11px] font-semibold text-fg">
+                                <div className="truncate text-xs font-semibold text-white">
                                     {isAuditor ? 'Auditor' : 'Super Admin'}
                                 </div>
-                                <div className="truncate text-[10px] font-mono text-fg-subtle">
+                                <div className="truncate text-[11px] text-zinc-500">
                                     {adminSession?.email || 'admin@torex'}
                                 </div>
                             </div>
@@ -402,7 +424,7 @@ export const AdminLayout = () => {
                             onClick={handleLogout}
                             title="Encerrar sessão"
                             aria-label="Encerrar sessão"
-                            className="rounded-md p-1.5 text-fg-muted hover:bg-surface hover:text-danger-fg transition-colors cursor-pointer"
+                            className="rounded-md p-1.5 text-zinc-500 hover:bg-zinc-900 hover:text-rose-400 transition-colors cursor-pointer"
                         >
                             <LogOut className="h-3.5 w-3.5" />
                         </button>
@@ -413,26 +435,44 @@ export const AdminLayout = () => {
     );
 
     return (
-        <div className="min-h-screen bg-canvas text-fg flex">
-            {/* Desktop Sidebar */}
+        <div
+            className={cn(
+                'min-h-screen flex bg-canvas text-fg',
+                adminTheme === 'light' ? 'theme-light' : 'theme-dark',
+            )}
+        >
+            {/* Desktop Obsidian Sidebar + Floating Edge Collapse Button */}
             <aside
                 className={cn(
-                    'hidden lg:flex lg:shrink-0 lg:flex-col lg:sticky lg:top-0 lg:h-screen bg-surface border-r border-line/80 transition-[width] duration-200',
+                    'relative hidden lg:flex lg:shrink-0 lg:flex-col lg:sticky lg:top-0 lg:h-screen bg-[#09090b] border-r border-zinc-800/80 transition-[width] duration-200 z-40',
                     isCollapsed ? 'lg:w-[68px]' : 'lg:w-[244px]',
                 )}
             >
                 {renderNavContent(isCollapsed)}
+                <button
+                    type="button"
+                    onClick={toggleSidebarCollapse}
+                    title={isCollapsed ? 'Expandir barra lateral' : 'Recolher barra lateral'}
+                    aria-label="Alternar barra lateral"
+                    className="hidden lg:flex h-7 w-7 items-center justify-center rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-700 dark:text-zinc-200 shadow-sm hover:border-emerald-500 hover:text-emerald-600 transition-colors cursor-pointer absolute -right-3.5 top-5 z-50"
+                >
+                    {isCollapsed ? (
+                        <ChevronRight className="h-3.5 w-3.5" />
+                    ) : (
+                        <ChevronLeft className="h-3.5 w-3.5" />
+                    )}
+                </button>
             </aside>
 
             {/* Mobile Drawer */}
             {isMobileOpen && (
                 <div className="fixed inset-0 z-50 flex lg:hidden">
                     <div
-                        className="fixed inset-0 bg-black/60 backdrop-blur-sm"
+                        className="fixed inset-0 bg-black/60 backdrop-blur-xs"
                         onClick={() => setIsMobileOpen(false)}
                         aria-hidden
                     />
-                    <aside className="relative z-10 w-64 max-w-[85vw] bg-surface border-r border-line shadow-panel h-full">
+                    <aside className="relative z-10 w-64 max-w-[85vw] bg-[#09090b] border-r border-zinc-800 shadow-xl h-full">
                         {renderNavContent(false)}
                     </aside>
                 </div>
@@ -440,106 +480,106 @@ export const AdminLayout = () => {
 
             {/* Main Content */}
             <div className="flex-1 min-w-0 flex flex-col">
-                <header className="sticky top-0 z-30 h-14 border-b border-line/70 bg-surface/90 backdrop-blur-md">
-                    <div className="mx-auto flex h-full max-w-[1440px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-8">
-                        <div className="flex items-center gap-2.5 min-w-0">
+                <header className="sticky top-0 z-30 h-16 border-b border-line/12 bg-surface">
+                    <div className="mx-auto flex h-full max-w-[1460px] items-center justify-between gap-3 px-4 sm:px-6 lg:px-7">
+                        <div className="flex items-center gap-3 min-w-0">
                             <button
                                 type="button"
                                 onClick={() => setIsMobileOpen(true)}
-                                className="lg:hidden rounded-lg border border-line bg-surface-2 p-1.5 text-fg hover:bg-surface-3 transition-colors"
+                                className="lg:hidden rounded-lg border border-line/20 bg-canvas p-2 text-fg hover:bg-surface-2 transition-colors"
                                 aria-label="Abrir navegação"
                             >
                                 <Menu className="h-4 w-4" />
                             </button>
-                            <button
-                                type="button"
-                                onClick={toggleSidebarCollapse}
-                                className="hidden lg:inline-flex rounded-lg border border-transparent p-1.5 text-fg-muted hover:border-line hover:bg-surface-2 hover:text-fg transition-colors cursor-pointer"
-                                title={isCollapsed ? 'Expandir barra lateral' : 'Recolher barra lateral'}
-                                aria-label="Alternar barra lateral"
-                            >
-                                {isCollapsed ? (
-                                    <PanelLeftOpen className="h-4 w-4" />
-                                ) : (
-                                    <PanelLeftClose className="h-4 w-4" />
-                                )}
-                            </button>
-                            <div className="flex items-center gap-1.5 text-xs text-fg-muted min-w-0">
-                                <span className="hidden sm:inline font-medium text-fg-subtle truncate">
-                                    {currentRouteMeta.domain}
-                                </span>
-                                <ChevronRight className="hidden sm:inline h-3.5 w-3.5 text-fg-subtle shrink-0" />
-                                <span className="font-semibold text-fg truncate">
-                                    {currentRouteMeta.item.label}
-                                </span>
-                            </div>
-                        </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
                             <button
                                 type="button"
                                 onClick={() => {
                                     setCmdQuery('');
                                     setIsCmdOpen(true);
                                 }}
-                                className="inline-flex items-center gap-2 rounded-lg border border-line/80 bg-surface-2/60 px-2.5 py-1.5 text-xs text-fg-muted hover:border-line-strong hover:text-fg transition-colors cursor-pointer"
+                                className="inline-flex items-center justify-between gap-4 sm:w-64 rounded-xl border border-line/15 bg-canvas px-3 py-2 text-xs text-fg-muted hover:border-line/30 hover:text-fg transition-colors cursor-pointer"
                             >
-                                <Search className="h-3.5 w-3.5" />
-                                <span className="hidden sm:inline">Buscar...</span>
-                                <kbd className="hidden md:inline-flex items-center rounded border border-line bg-surface px-1.5 py-0.5 text-[10px] font-mono text-fg-subtle">
-                                    Ctrl K
+                                <span className="flex items-center gap-2 truncate">
+                                    <Search className="h-3.5 w-3.5 text-fg-subtle shrink-0" />
+                                    <span className="truncate">Pesquisar...</span>
+                                </span>
+                                <kbd className="hidden sm:inline-flex items-center rounded border border-line/20 bg-surface px-1.5 py-0.5 text-[10px] font-mono text-fg-subtle shrink-0">
+                                    ⌘K
                                 </kbd>
                             </button>
+                        </div>
 
+                        <div className="flex items-center gap-2.5 shrink-0">
                             {isAuditor && (
-                                <span className="hidden md:inline-flex items-center gap-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-500">
+                                <span className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-amber-500/30 bg-amber-500/10 px-2.5 py-1 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
                                     <Eye className="h-3 w-3" />
-                                    Auditor · Leitura
+                                    Auditor
                                 </span>
                             )}
 
                             <Link
-                                to="/dashboard"
-                                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg border border-line/80 bg-surface-2/60 px-2.5 py-1.5 text-xs font-medium text-fg-muted hover:text-fg hover:border-line-strong transition-colors"
+                                to="/admin/mail"
+                                className="hidden sm:inline-flex items-center gap-1.5 rounded-lg bg-[#0d7a3e] hover:bg-[#0b6633] px-3.5 py-2 text-xs font-medium text-white shadow-xs transition-colors"
                             >
-                                Plataforma
-                                <ExternalLink className="h-3 w-3" />
+                                <Plus className="h-3.5 w-3.5" />
+                                Nova Campanha
                             </Link>
+
+                            <div className="hidden sm:block h-5 w-px bg-line/15 mx-0.5" />
 
                             <button
                                 type="button"
-                                onClick={toggleTheme}
-                                className="inline-flex items-center justify-center rounded-lg border border-line/80 bg-surface-2/60 p-1.5 text-fg-muted hover:text-fg hover:border-line-strong transition-colors cursor-pointer"
-                                title={theme === 'dark' ? 'Modo claro' : 'Modo escuro'}
-                                aria-label="Alternar tema"
+                                onClick={toggleAdminTheme}
+                                className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-fg-muted hover:bg-surface-2 hover:text-fg transition-colors cursor-pointer"
+                                title={adminTheme === 'light' ? 'Modo escuro' : 'Modo claro'}
+                                aria-label="Alternar tema admin"
                             >
-                                {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+                                {adminTheme === 'light' ? (
+                                    <Moon className="h-4 w-4" />
+                                ) : (
+                                    <Sun className="h-4 w-4" />
+                                )}
                             </button>
 
-                            <Button
-                                variant="ghost"
-                                size="sm"
-                                onClick={handleLogout}
-                                className="lg:hidden"
-                                icon={<LogOut className="h-4 w-4" />}
-                                aria-label="Sair"
-                            />
+                            <Link
+                                to="/admin/mail"
+                                className="relative inline-flex h-9 w-9 items-center justify-center rounded-lg text-fg-muted hover:bg-surface-2 hover:text-fg transition-colors"
+                                title="Caixa de Entrada"
+                                aria-label="Caixa de Entrada"
+                            >
+                                <Bell className="h-4 w-4" />
+                                {inboxUnread > 0 && (
+                                    <span className="absolute right-2 top-2 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-surface" />
+                                )}
+                            </Link>
+
+                            <Link
+                                to="/admin/governance"
+                                className="inline-flex h-8 w-8 items-center justify-center rounded-full bg-emerald-100 text-[11px] font-bold text-emerald-800 dark:bg-emerald-500/20 dark:text-emerald-300"
+                                title={adminSession?.email || 'Admin'}
+                            >
+                                {adminInitials}
+                            </Link>
                         </div>
                     </div>
                 </header>
 
                 <main className="flex-1 min-w-0">
-                    <div className="mx-auto max-w-[1440px] px-4 py-5 sm:px-6 lg:px-8 space-y-5">
+                    <div className="mx-auto max-w-[1460px] px-4 py-6 sm:px-6 lg:px-7 space-y-6">
                         {isAuditor && (
                             <div className="flex items-center gap-2 rounded-xl border border-amber-500/30 bg-amber-500/10 px-3.5 py-2 text-xs text-fg">
                                 <Lock className="h-3.5 w-3.5 text-amber-500 shrink-0" />
                                 <p className="truncate">
-                                    <strong className="text-amber-500">Modo Auditor</strong> · Somente leitura.
+                                    <strong className="text-amber-600 dark:text-amber-400">
+                                        Modo Auditor
+                                    </strong>{' '}
+                                    · Somente leitura.
                                 </p>
                             </div>
                         )}
                         {readOnlyToast && (
-                            <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 text-xs text-danger-fg">
+                            <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-700 dark:text-rose-300">
                                 <span>{readOnlyToast}</span>
                                 <button
                                     type="button"
@@ -578,11 +618,11 @@ export const AdminLayout = () => {
                                     setIsCmdOpen(false);
                                 }
                             }}
-                            placeholder="Ir para painel, usuários, finanças, MT5, logs..."
-                            className="w-full rounded-xl border border-line bg-canvas pl-9 pr-3 py-2.5 text-xs text-fg focus:outline-none focus:border-accent"
+                            placeholder="Ir para SaaS, Financeiro, Marketing, E-mails, Templates..."
+                            className="w-full rounded-xl border border-line/20 bg-canvas pl-9 pr-3 py-2.5 text-xs text-fg focus:outline-none focus:border-emerald-600"
                         />
                     </div>
-                    <div className="max-h-72 overflow-y-auto divide-y divide-line/50 rounded-xl border border-line/70">
+                    <div className="max-h-72 overflow-y-auto divide-y divide-line/10 rounded-xl border border-line/15">
                         {filteredCmdRoutes.length === 0 ? (
                             <div className="p-4 text-center text-xs text-fg-muted">
                                 Nenhuma página encontrada.
@@ -598,10 +638,10 @@ export const AdminLayout = () => {
                                             navigate(route.path);
                                             setIsCmdOpen(false);
                                         }}
-                                        className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs hover:bg-surface-2/70 transition-colors cursor-pointer"
+                                        className="w-full flex items-center justify-between gap-3 px-3.5 py-2.5 text-left text-xs hover:bg-surface-2 transition-colors cursor-pointer"
                                     >
                                         <div className="flex items-center gap-2.5 min-w-0">
-                                            <Icon className="h-4 w-4 text-accent-fg shrink-0" />
+                                            <Icon className="h-4 w-4 text-emerald-600 shrink-0" />
                                             <div className="min-w-0">
                                                 <div className="font-semibold text-fg truncate">
                                                     {route.label}
@@ -624,3 +664,9 @@ export const AdminLayout = () => {
         </div>
     );
 };
+
+export const AdminLayout = () => (
+    <AdminThemeProvider>
+        <AdminShellContent />
+    </AdminThemeProvider>
+);

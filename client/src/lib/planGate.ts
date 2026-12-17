@@ -151,11 +151,11 @@ export function resolveStandaloneHomeAction(params: {
     hasCachedOfflineSession: boolean;
     hasSeenWelcome: boolean;
 }): StandaloneHomeAction {
-    if (!params.isStandalone) {
-        return 'SHOW_LANDING';
-    }
     if (params.isAuthenticated || params.hasCachedOfflineSession) {
         return 'REDIRECT_DASHBOARD';
+    }
+    if (!params.isStandalone) {
+        return 'SHOW_LANDING';
     }
     if (params.isRestoringSession) {
         return 'WAIT_RESTORE';

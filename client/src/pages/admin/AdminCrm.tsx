@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
     CheckCircle2,
     Clock,
     Copy,
     Eye,
+    FileCode2,
     FilePlus2,
     Mail,
     MessageCircle,
@@ -11,7 +13,6 @@ import {
     RefreshCw,
     RotateCcw,
     Search,
-    Sparkles,
     Users,
     XCircle,
 } from 'lucide-react';
@@ -29,7 +30,6 @@ import {
 } from './components/AdminPrimitives';
 import { CreateInvoiceModal } from './crm/CreateInvoiceModal';
 import { CrmCustomerDrawer } from './crm/CrmCustomerDrawer';
-import { CrmTemplatesTab } from './crm/CrmTemplatesTab';
 import {
     formatLocalFromUsd,
     formatShortDate,
@@ -37,7 +37,7 @@ import {
 } from '../../lib/adminFinanceFormat';
 import { cn } from '../../lib/cn';
 
-type CrmView = 'pipeline' | 'invoices' | 'templates';
+type CrmView = 'pipeline' | 'invoices';
 
 const STAGE_LABEL: Record<string, string> = {
     EXPIRING_SOON: 'Vencendo ≤ 7d',
@@ -75,10 +75,6 @@ export const AdminCrm = () => {
     const fetchData = useCallback(async () => {
         setIsLoading(true);
         try {
-            if (view === 'templates') {
-                setIsLoading(false);
-                return;
-            }
             if (view === 'pipeline') {
                 const { data } = await api.get('/admin/crm/pipeline', {
                     params: {
@@ -220,12 +216,20 @@ export const AdminCrm = () => {
     return (
         <div className="space-y-5 pb-10">
             <AdminPageHeader
-                badge="CRM"
+                breadcrumb={['Overview', 'CRM & Cobranças']}
                 title="CRM & Cobranças"
-                subtitle="Pipeline, faturas e automações."
-                icon={<Receipt className="h-5 w-5" />}
+                subtitle="Pipeline de retenção, cobranças e faturas manuais."
                 actions={
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Link to="/admin/email-templates">
+                            <Button
+                                variant="outline"
+                                size="sm"
+                                icon={<FileCode2 className="h-3.5 w-3.5" />}
+                            >
+                                Templates de E-mail
+                            </Button>
+                        </Link>
                         <Button
                             variant="outline"
                             size="sm"
@@ -270,25 +274,22 @@ export const AdminCrm = () => {
                     tabs={[
                         { id: 'pipeline', label: 'Pipeline', icon: <Users className="h-3.5 w-3.5" /> },
                         { id: 'invoices', label: 'Faturas', icon: <Receipt className="h-3.5 w-3.5" /> },
-                        { id: 'templates', label: 'Templates & Gatilhos', icon: <Sparkles className="h-3.5 w-3.5" /> },
                     ]}
                 />
 
-                {view !== 'templates' && (
-                    <div className="relative w-full sm:w-80">
-                        <Search className="h-4 w-4 text-fg-subtle absolute left-3 top-1/2 -translate-y-1/2" />
-                        <input
-                            type="text"
-                            value={search}
-                            onChange={(e) => {
-                                setPage(1);
-                                setSearch(e.target.value);
-                            }}
-                            placeholder="Buscar por nome, email, plano ou ref..."
-                            className="w-full rounded-xl border border-line bg-surface pl-9 pr-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
-                        />
-                    </div>
-                )}
+                <div className="relative w-full sm:w-80">
+                    <Search className="h-4 w-4 text-fg-subtle absolute left-3 top-1/2 -translate-y-1/2" />
+                    <input
+                        type="text"
+                        value={search}
+                        onChange={(e) => {
+                            setPage(1);
+                            setSearch(e.target.value);
+                        }}
+                        placeholder="Buscar por nome, email, plano ou ref..."
+                        className="w-full rounded-xl border border-line/15 bg-surface pl-9 pr-3 py-2 text-xs text-fg focus:outline-none focus:border-emerald-600"
+                    />
+                </div>
             </div>
 
             {view === 'pipeline' && (
@@ -728,8 +729,6 @@ export const AdminCrm = () => {
                     </AdminSectionCard>
                 </>
             )}
-
-            {view === 'templates' && <CrmTemplatesTab />}
 
             <CreateInvoiceModal
                 isOpen={isCreateOpen}

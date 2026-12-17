@@ -1,18 +1,21 @@
 import { useState, useEffect } from 'react';
-import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
 import { Modal } from '../../components/ui/Modal';
-import { Edit, Check, Gift, Sparkles, Power, Users, Clock, ShieldCheck, CreditCard, Plus, TrendingUp, Lock, BarChart3, RefreshCw } from 'lucide-react';
+import { Edit, Check, Gift, Sparkles, Power, Users, Clock, ShieldCheck, CreditCard, Plus, TrendingUp, Lock, Globe, RefreshCw } from 'lucide-react';
 import {
     AdminBadge,
     AdminBanner,
     AdminLoadingState,
     AdminPageHeader,
+    AdminSectionCard,
     AdminStatCard,
+    AdminTabBar,
 } from './components/AdminPrimitives';
 import api from '../../api';
 import { calculatePlanCyclePricing } from '../../lib/pricingPlans';
 import { ExchangeRatesPanel } from './plans/ExchangeRatesPanel';
+
+type PlansTab = 'plans' | 'fx' | 'trials';
 
 const EMPTY_PLAN_FORM = {
     tier: '',
@@ -42,6 +45,7 @@ function parseSafeInt(raw: unknown, fallback: number): number {
 
 export const AdminPlans = () => {
     const [plans, setPlans] = useState<any[]>([]);
+    const [activeTab, setActiveTab] = useState<PlansTab>('plans');
     const [isLoading, setIsLoading] = useState(true);
 
     // Trial Campaign Global State
@@ -249,25 +253,38 @@ export const AdminPlans = () => {
     const activePlansCount = plans.filter((p) => p.isActive !== false).length;
 
     return (
-        <div className="space-y-5">
+        <div className="space-y-6 pb-10">
             <AdminPageHeader
-                badge="Financeiro"
+                breadcrumb={['Finance', 'Planos & Câmbio']}
                 title="Planos & Câmbio"
-                subtitle="Preços USD, moedas locais e trials."
-                icon={<CreditCard className="h-5 w-5" />}
+                subtitle="Preços USD, moedas locais, política de trials e demanda."
                 actions={
-                    <Button
-                        variant="brand"
-                        size="sm"
-                        onClick={() => {
-                            setEditingPlanId(null);
-                            setNewPlan({ ...EMPTY_PLAN_FORM });
-                            setIsModalOpen(true);
-                        }}
-                        icon={<Plus className="h-3.5 w-3.5" />}
-                    >
-                        Novo Plano
-                    </Button>
+                    <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => {
+                                void fetchPlans();
+                                void fetchConversionInsights();
+                            }}
+                            isLoading={isLoadingInsights}
+                            icon={<RefreshCw className="h-3.5 w-3.5" />}
+                        >
+                            Atualizar
+                        </Button>
+                        <Button
+                            variant="brand"
+                            size="sm"
+                            onClick={() => {
+                                setEditingPlanId(null);
+                                setNewPlan({ ...EMPTY_PLAN_FORM });
+                                setIsModalOpen(true);
+                            }}
+                            icon={<Plus className="h-3.5 w-3.5" />}
+                        >
+                            Novo Plano
+                        </Button>
+                    </div>
                 }
             />
 
@@ -279,366 +296,322 @@ export const AdminPlans = () => {
                 />
             )}
 
-            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+            {/* Single Clean 4-Card KPI Strip (Zero Duplication) */}
+            <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5">
                 <AdminStatCard
                     label="Planos Ativos"
                     value={`${activePlansCount} / ${plans.length}`}
-                    hint="Visíveis para checkout"
-                    icon={<CreditCard className="h-4 w-4" />}
+                    delta={{ value: 'Checkout USD + Local', neutral: true }}
+                    icon={<CreditCard className="h-5 w-5" />}
+                    tone="accent"
+                />
+                <AdminStatCard
+                    label="Trials Ativados (30d)"
+                    value={conversionInsights?.funnel?.totalTrialsActivated ?? trialCampaign?.totalTrialsGranted ?? 0}
+                    delta={{ value: 'Básico 30d · Pro 14d · Prem 7d', neutral: true }}
+                    icon={<Gift className="h-5 w-5" />}
                     tone="info"
-                />
-                <AdminStatCard
-                    label="Política de Trials"
-                    value="30d / 14d / 7d"
-                    hint="Básico · Pro · Premium (1x)"
-                    icon={<Gift className="h-4 w-4" />}
-                    tone={trialCampaign?.active ? 'accent' : 'default'}
-                />
-                <AdminStatCard
-                    label="Trials Concedidos"
-                    value={trialCampaign?.totalTrialsGranted ?? 0}
-                    hint="Histórico total na base"
-                    icon={<Users className="h-4 w-4" />}
-                    tone="warning"
                 />
                 <AdminStatCard
                     label="Conversão Trial → Pago"
                     value={`${conversionInsights?.funnel?.trialToPaidRatePct ?? 0}%`}
-                    hint={`${conversionInsights?.funnel?.totalTrialsConverted ?? 0} de ${conversionInsights?.funnel?.totalTrialsActivated ?? 0} nos últimos 30d`}
-                    icon={<TrendingUp className="h-4 w-4" />}
+                    delta={{
+                        value: `${conversionInsights?.funnel?.totalTrialsConverted ?? 0} convertidos`,
+                        positive: Number(conversionInsights?.funnel?.trialToPaidRatePct || 0) > 0,
+                    }}
+                    icon={<TrendingUp className="h-5 w-5" />}
+                    tone="cyan"
+                />
+                <AdminStatCard
+                    label="Renovação Recorrente"
+                    value={`${conversionInsights?.funnel?.renewalRatePct ?? 0}%`}
+                    delta={{
+                        value: `${conversionInsights?.funnel?.expiringSoonTotal ?? 0} expiram ≤ 5d`,
+                        neutral: true,
+                    }}
+                    icon={<Users className="h-5 w-5" />}
+                    tone="warning"
                 />
             </div>
 
-            {/* CENTRAL DE COTAÇÕES & MATRIZ MULTI-MOEDA */}
-            <ExchangeRatesPanel onRatesUpdated={fetchPlans} />
+            <AdminTabBar
+                activeTab={activeTab}
+                onChange={setActiveTab}
+                tabs={[
+                    { id: 'plans', label: 'Planos & Preços', icon: <CreditCard className="h-3.5 w-3.5" /> },
+                    { id: 'fx', label: 'Câmbio & Moedas', icon: <Globe className="h-3.5 w-3.5" /> },
+                    { id: 'trials', label: 'Trials & Demanda', icon: <Sparkles className="h-3.5 w-3.5" /> },
+                ]}
+            />
 
-            {/* Política de Trials (Compact Apex Card) */}
-            <div className="rounded-xl border border-line/80 bg-surface p-4 sm:p-5 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-                <div className="space-y-2 min-w-0">
-                    <div className="flex flex-wrap items-center gap-2">
-                        <Gift className="h-4 w-4 text-amber-500 shrink-0" />
-                        <h2 className="text-sm font-semibold text-fg">
-                            Política de Trials (1ª ativação por conta)
-                        </h2>
-                        <AdminBadge tone={trialCampaign?.active ? 'success' : 'neutral'} dot>
-                            {trialCampaign?.active ? 'Auto-Onboarding Ativo' : 'Manual no Checkout'}
-                        </AdminBadge>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-line/80 bg-surface-2/60 px-2.5 py-1">
-                            <ShieldCheck className="h-3.5 w-3.5 text-accent-fg" />
-                            <span>Básico 30d · Pro 14d · Premium 7d</span>
-                        </span>
-                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-line/80 bg-surface-2/60 px-2.5 py-1">
-                            <Clock className="h-3.5 w-3.5 text-amber-500" />
-                            <span>Alertas últimos 5 dias</span>
-                        </span>
-                        <span className="inline-flex items-center gap-1.5 rounded-lg border border-line/80 bg-surface-2/60 px-2.5 py-1">
-                            <Users className="h-3.5 w-3.5 text-sky-500" />
-                            <span>Usados: <strong className="text-fg font-mono">{conversionInsights?.funnel?.trialUsedUsers ?? trialCampaign?.totalTrialsGranted ?? 0}</strong></span>
-                        </span>
-                    </div>
-                </div>
-
-                <Button
-                    variant={trialCampaign?.active ? 'danger' : 'brand'}
-                    size="sm"
-                    onClick={handleToggleTrial}
-                    isLoading={isTogglingTrial}
-                    icon={trialCampaign?.active ? <Power size={14} /> : <Sparkles size={14} />}
-                    className="shrink-0"
-                >
-                    {trialCampaign?.active ? 'Pausar Auto-Trial' : 'Ativar Auto-Trial'}
-                </Button>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-                {plans.map((plan) => (
-                    <Card key={plan.id} className="p-6 border-line bg-surface/50">
-                        <div className="flex justify-between items-start mb-4">
-                            <div>
-                                <h3 className="text-xl font-bold text-fg">{plan.tier}</h3>
-                                <p className="text-fg-muted text-sm">ID: ...{plan.id.slice(-6)}</p>
+            {activeTab === 'plans' && (
+                <div className="space-y-6">
+                    {/* Política de Trials (Compact Apex Card) */}
+                    <div className="rounded-2xl border border-line/15 bg-surface p-5 shadow-[0_1px_2px_rgba(0,0,0,0.04)] flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+                        <div className="space-y-2 min-w-0">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <Gift className="h-4 w-4 text-amber-500 shrink-0" />
+                                <h2 className="text-sm font-semibold text-fg">
+                                    Política de Trials (1ª ativação por conta)
+                                </h2>
+                                <AdminBadge tone={trialCampaign?.active ? 'success' : 'neutral'} dot>
+                                    {trialCampaign?.active ? 'Auto-Onboarding Ativo' : 'Manual no Checkout'}
+                                </AdminBadge>
                             </div>
-                            {plan.isActive && (
-                                <span className="bg-green-500/10 text-green-500 p-1 rounded-full">
-                                    <Check size={16} />
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-fg-muted">
+                                <span className="inline-flex items-center gap-1.5 rounded-lg border border-line/15 bg-surface-2/60 px-2.5 py-1">
+                                    <ShieldCheck className="h-3.5 w-3.5 text-emerald-600" />
+                                    <span>Básico 30d · Pro 14d · Premium 7d</span>
                                 </span>
-                            )}
-                        </div>
-
-                        <div className="space-y-3 mb-6">
-                            <p className="text-sm text-fg-muted italic">{plan.description}</p>
-
-                            {plan.features && plan.features.length > 0 && (
-                                <ul className="text-xs text-fg/80 space-y-1 mb-2">
-                                    {plan.features.map((f: string, i: number) => (
-                                        <li key={i} className="flex gap-2">
-                                            <Check size={12} className="text-emerald-500 mt-0.5" /> {f}
-                                        </li>
-                                    ))}
-                                </ul>
-                            )}
-
-                            {(() => {
-                                const monthly = calculatePlanCyclePricing(plan, 'MONTHLY');
-                                const quarterly = calculatePlanCyclePricing(plan, 'QUARTERLY');
-                                const yearly = calculatePlanCyclePricing(plan, 'YEARLY');
-                                const biennial = calculatePlanCyclePricing(plan, 'BIENNIAL');
-                                const fxRate = Number(plan.usdToMznRate || 74);
-                                return (
-                                    <>
-                                        <div className="flex justify-between text-sm pt-2 border-t border-line">
-                                            <span className="text-fg-muted">Mensal</span>
-                                            <span className="text-fg font-mono font-medium">
-                                                ${monthly.effectiveMonthlyUsd.toFixed(2)} USD
-                                                {monthly.discountPercent > 0 ? ` (-${monthly.discountPercent}%)` : ''}
-                                            </span>
-                                        </div>
-                                        <div className="flex justify-between text-sm">
-                                            <span className="text-fg-muted">Trimestral (3m)</span>
-                                            <span className="text-fg font-mono text-xs">
-                                                ${quarterly.effectiveMonthlyUsd.toFixed(2)}/m · ${quarterly.totalUsd.toFixed(2)} (-{quarterly.discountPercent}%)
-                                            </span>
-                                        </div>
-                                        <div className="flex justify-between text-sm">
-                                            <span className="text-fg-muted">Anual (12m)</span>
-                                            <span className="text-accent-fg font-mono text-xs font-medium">
-                                                ${yearly.effectiveMonthlyUsd.toFixed(2)}/m · ${yearly.totalUsd.toFixed(2)} (-{yearly.discountPercent}%)
-                                            </span>
-                                        </div>
-                                        <div className="flex justify-between text-sm">
-                                            <span className="text-fg-muted">Bianual (24m)</span>
-                                            <span className="text-accent-fg font-mono text-xs font-medium">
-                                                ${biennial.effectiveMonthlyUsd.toFixed(2)}/m · ${biennial.totalUsd.toFixed(2)} (-{biennial.discountPercent}%)
-                                            </span>
-                                        </div>
-                                        <div className="flex justify-between text-sm">
-                                            <span className="text-fg-muted">Câmbio DB (MZN)</span>
-                                            <span className="text-fg font-mono text-xs">
-                                                1 USD = {fxRate} MZN ({Math.round(monthly.totalUsd * fxRate)} MZN/mês)
-                                            </span>
-                                        </div>
-                                    </>
-                                );
-                            })()}
-                            <div className="flex justify-between text-sm">
-                                <span className="text-fg-muted">Dias de Teste</span>
-                                <span className="text-fg font-medium">{plan.trialDays} dias</span>
-                            </div>
-                            <div className="flex justify-between text-sm">
-                                <span className="text-fg-muted">Créditos IA / Mês</span>
-                                <span className="text-accent-fg font-bold">
-                                    {(
-                                        plan.aiDailyCredits ??
-                                        (plan.tier === 'PREMIUM'
-                                            ? 4000
-                                            : plan.tier === 'PRO'
-                                              ? 1500
-                                              : 100)
-                                    ).toLocaleString('pt-BR')}
+                                <span className="inline-flex items-center gap-1.5 rounded-lg border border-line/15 bg-surface-2/60 px-2.5 py-1">
+                                    <Clock className="h-3.5 w-3.5 text-amber-500" />
+                                    <span>Alertas últimos 5 dias</span>
+                                </span>
+                                <span className="inline-flex items-center gap-1.5 rounded-lg border border-line/15 bg-surface-2/60 px-2.5 py-1">
+                                    <Users className="h-3.5 w-3.5 text-sky-500" />
+                                    <span>Usados: <strong className="text-fg font-mono">{conversionInsights?.funnel?.trialUsedUsers ?? trialCampaign?.totalTrialsGranted ?? 0}</strong></span>
                                 </span>
                             </div>
                         </div>
 
-                        <Button 
-                            variant="secondary" 
-                            className="w-full"
-                            onClick={() => openEditModal(plan)}
+                        <Button
+                            variant={trialCampaign?.active ? 'danger' : 'brand'}
+                            size="sm"
+                            onClick={handleToggleTrial}
+                            isLoading={isTogglingTrial}
+                            icon={trialCampaign?.active ? <Power size={14} /> : <Sparkles size={14} />}
+                            className="shrink-0"
                         >
-                            <Edit className="w-4 h-4 mr-2" />
-                            Editar Plano
+                            {trialCampaign?.active ? 'Pausar Auto-Trial' : 'Ativar Auto-Trial'}
                         </Button>
-                    </Card>
-                ))}
-            </div>
-
-            {/* TELEMETRIA DE CONVERSÃO, TRIALS, RENOVAÇÃO & GATES PRO */}
-            <div className="bg-surface border border-line rounded-2xl p-6 space-y-6">
-                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                    <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                            <BarChart3 size={18} className="text-accent-fg" />
-                            <h2 className="text-lg font-bold text-fg">
-                                Comportamento de Conversão, Trials &amp; Renovação (30d)
-                            </h2>
-                        </div>
-                        <p className="text-xs text-fg-muted">
-                            Acompanhamento em tempo real de trials por tier, renovações, interação nos alertas de vencimento (5 dias) e cliques em recursos bloqueados.
-                        </p>
                     </div>
-                    <Button
-                        variant="secondary"
-                        size="sm"
-                        onClick={fetchConversionInsights}
-                        isLoading={isLoadingInsights}
-                        icon={<RefreshCw size={13} />}
-                    >
-                        Atualizar Telemetria
-                    </Button>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+                        {plans.map((plan) => (
+                            <div
+                                key={plan.id}
+                                className="rounded-2xl border border-line/15 bg-surface p-6 shadow-[0_1px_2px_rgba(0,0,0,0.04)] flex flex-col justify-between"
+                            >
+                                <div>
+                                    <div className="flex justify-between items-start mb-4">
+                                        <div>
+                                            <h3 className="text-xl font-bold text-fg">{plan.tier}</h3>
+                                            <p className="text-fg-subtle text-xs font-mono">...{plan.id.slice(-6)}</p>
+                                        </div>
+                                        {plan.isActive && (
+                                            <span className="bg-emerald-500/10 text-emerald-600 p-1.5 rounded-full">
+                                                <Check size={15} />
+                                            </span>
+                                        )}
+                                    </div>
+
+                                    <div className="space-y-2.5 mb-6">
+                                        <p className="text-xs text-fg-muted">{plan.description}</p>
+
+                                        {plan.features && plan.features.length > 0 && (
+                                            <ul className="text-xs text-fg/85 space-y-1.5 pb-1">
+                                                {plan.features.map((f: string, i: number) => (
+                                                    <li key={i} className="flex gap-2">
+                                                        <Check size={13} className="text-emerald-600 shrink-0 mt-0.5" /> {f}
+                                                    </li>
+                                                ))}
+                                            </ul>
+                                        )}
+
+                                        {(() => {
+                                            const monthly = calculatePlanCyclePricing(plan, 'MONTHLY');
+                                            const quarterly = calculatePlanCyclePricing(plan, 'QUARTERLY');
+                                            const yearly = calculatePlanCyclePricing(plan, 'YEARLY');
+                                            const biennial = calculatePlanCyclePricing(plan, 'BIENNIAL');
+                                            const fxRate = Number(plan.usdToMznRate || 74);
+                                            return (
+                                                <div className="space-y-2 pt-3 border-t border-line/12 text-xs">
+                                                    <div className="flex justify-between">
+                                                        <span className="text-fg-muted">Mensal</span>
+                                                        <span className="text-fg font-mono font-semibold">
+                                                            ${monthly.effectiveMonthlyUsd.toFixed(2)} USD
+                                                            {monthly.discountPercent > 0 ? ` (-${monthly.discountPercent}%)` : ''}
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex justify-between">
+                                                        <span className="text-fg-muted">Trimestral (3m)</span>
+                                                        <span className="text-fg font-mono">
+                                                            ${quarterly.effectiveMonthlyUsd.toFixed(2)}/m · ${quarterly.totalUsd.toFixed(2)} (-{quarterly.discountPercent}%)
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex justify-between">
+                                                        <span className="text-fg-muted">Anual (12m)</span>
+                                                        <span className="text-emerald-600 font-mono font-semibold">
+                                                            ${yearly.effectiveMonthlyUsd.toFixed(2)}/m · ${yearly.totalUsd.toFixed(2)} (-{yearly.discountPercent}%)
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex justify-between">
+                                                        <span className="text-fg-muted">Bianual (24m)</span>
+                                                        <span className="text-emerald-600 font-mono font-semibold">
+                                                            ${biennial.effectiveMonthlyUsd.toFixed(2)}/m · ${biennial.totalUsd.toFixed(2)} (-{biennial.discountPercent}%)
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex justify-between">
+                                                        <span className="text-fg-muted">Câmbio DB (MZN)</span>
+                                                        <span className="text-fg font-mono">
+                                                            1 USD = {fxRate} MZN ({Math.round(monthly.totalUsd * fxRate)} MZN)
+                                                        </span>
+                                                    </div>
+                                                </div>
+                                            );
+                                        })()}
+
+                                        <div className="flex justify-between text-xs pt-2 border-t border-line/10">
+                                            <span className="text-fg-muted">Dias de Teste</span>
+                                            <span className="text-fg font-medium">{plan.trialDays} dias</span>
+                                        </div>
+                                        <div className="flex justify-between text-xs">
+                                            <span className="text-fg-muted">Créditos IA / Dia</span>
+                                            <span className="text-emerald-600 font-bold">
+                                                {(
+                                                    plan.aiDailyCredits ??
+                                                    (plan.tier === 'PREMIUM'
+                                                        ? 4000
+                                                        : plan.tier === 'PRO'
+                                                          ? 1500
+                                                          : 100)
+                                                ).toLocaleString('pt-BR')}
+                                            </span>
+                                        </div>
+                                    </div>
+                                </div>
+
+                                <Button
+                                    variant="outline"
+                                    className="w-full"
+                                    onClick={() => openEditModal(plan)}
+                                >
+                                    <Edit className="w-3.5 h-3.5 mr-2" />
+                                    Editar Plano
+                                </Button>
+                            </div>
+                        ))}
+                    </div>
                 </div>
+            )}
 
-                {conversionInsights && (
-                    <>
-                        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-                            <div className="rounded-xl border border-line bg-canvas-subtle p-4 space-y-1">
-                                <span className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
-                                    Conversão Trial → Pago
-                                </span>
-                                <div className="text-2xl font-bold text-emerald-400 tabular-nums">
-                                    {conversionInsights.funnel.trialToPaidRatePct}%
-                                </div>
-                                <p className="text-[11px] text-fg-subtle">
-                                    {conversionInsights.funnel.totalTrialsConverted} convertidos de {conversionInsights.funnel.totalTrialsActivated} trials (30d)
-                                </p>
-                            </div>
-                            <div className="rounded-xl border border-line bg-canvas-subtle p-4 space-y-1">
-                                <span className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
-                                    Taxa de Renovação
-                                </span>
-                                <div className="text-2xl font-bold text-fg tabular-nums">
-                                    {conversionInsights.funnel.renewalRatePct}%
-                                </div>
-                                <p className="text-[11px] text-fg-subtle">
-                                    {conversionInsights.funnel.recurringRenewedUsers} de {conversionInsights.funnel.paidUsersTotal} pagantes recorrentes
-                                </p>
-                            </div>
-                            <div className="rounded-xl border border-line bg-canvas-subtle p-4 space-y-1">
-                                <span className="text-[11px] font-semibold uppercase tracking-wider text-fg-muted">
-                                    MRR Pago Estimado
-                                </span>
-                                <div className="text-2xl font-bold text-accent-fg tabular-nums font-mono">
-                                    ${conversionInsights.funnel.estimatedMrrUsd.toFixed(2)}
-                                </div>
-                                <p className="text-[11px] text-fg-subtle">
-                                    {conversionInsights.funnel.activePaidSubs} assinaturas pagas · {conversionInsights.funnel.activeTrialSubs} em trial
-                                </p>
-                            </div>
-                            <div className="rounded-xl border border-amber-500/30 bg-amber-500/5 p-4 space-y-1">
-                                <span className="text-[11px] font-semibold uppercase tracking-wider text-amber-400">
-                                    Expiram em até 5 dias
-                                </span>
-                                <div className="text-2xl font-bold text-amber-300 tabular-nums">
-                                    {conversionInsights.funnel.expiringSoonTotal}
-                                </div>
-                                <p className="text-[11px] text-fg-subtle">
-                                    {conversionInsights.funnel.expiringSoonTrial} trials · {conversionInsights.funnel.expiringSoonPaid} pagos
-                                </p>
-                            </div>
-                        </div>
+            {activeTab === 'fx' && <ExchangeRatesPanel onRatesUpdated={fetchPlans} />}
 
-                        <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                            {/* Tabela Breakdown Trials por Tier */}
-                            <div className="rounded-xl border border-line bg-canvas-subtle p-4 space-y-3">
-                                <h3 className="text-xs font-bold uppercase tracking-wider text-fg-muted">
-                                    Performance de Trial por Plano
-                                </h3>
-                                <div className="space-y-2">
+            {activeTab === 'trials' && (
+                <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                    {conversionInsights ? (
+                        <>
+                            <AdminSectionCard
+                                title="Performance por Plano"
+                                subtitle="Taxa de conversão de trials nos últimos 30 dias"
+                            >
+                                <div className="space-y-2.5">
                                     {conversionInsights.trialBreakdown.map((row) => (
                                         <div
                                             key={row.tier}
-                                            className="flex items-center justify-between rounded-lg border border-line-subtle bg-surface px-3 py-2 text-xs"
+                                            className="flex items-center justify-between rounded-xl border border-line/15 bg-surface-2/40 px-3.5 py-2.5 text-xs"
                                         >
                                             <div>
-                                                <div className="font-bold text-fg">
-                                                    {row.tier} <span className="text-[10px] font-normal text-fg-muted">({row.trialDays}d)</span>
+                                                <div className="font-semibold text-fg">
+                                                    {row.tier}{' '}
+                                                    <span className="text-[11px] font-normal text-fg-muted">
+                                                        ({row.trialDays}d)
+                                                    </span>
                                                 </div>
                                                 <div className="text-[11px] text-fg-subtle">
                                                     {row.activated} ativados · {row.convertedToPaid} pagos
                                                 </div>
                                             </div>
-                                            <span className="font-mono font-bold text-emerald-400">
+                                            <span className="font-mono font-bold text-emerald-600">
                                                 {row.conversionRatePct}%
                                             </span>
                                         </div>
                                     ))}
                                 </div>
-                            </div>
+                            </AdminSectionCard>
 
-                            {/* Funil de Modais e Alertas de Renovação */}
-                            <div className="rounded-xl border border-line bg-canvas-subtle p-4 space-y-3">
-                                <div className="flex items-center justify-between">
-                                    <h3 className="text-xs font-bold uppercase tracking-wider text-fg-muted">
-                                        Modais de Renovação (5d) &amp; Funil
-                                    </h3>
-                                    <span className="text-[11px] font-bold text-accent-fg">
-                                        CTR {conversionInsights.modalBehavior.renewalCtrPct}%
-                                    </span>
-                                </div>
-                                <div className="grid grid-cols-2 gap-2 text-xs">
-                                    <div className="rounded-lg bg-surface border border-line-subtle p-2.5">
-                                        <div className="text-fg-subtle text-[10px]">Impressões Modal 5d</div>
-                                        <div className="font-bold text-fg text-base tabular-nums">
+                            <AdminSectionCard
+                                title="Alertas & Funil de Renovação"
+                                subtitle={`CTR ${conversionInsights.modalBehavior.renewalCtrPct}% nos avisos 5d`}
+                            >
+                                <div className="grid grid-cols-2 gap-2.5 text-xs">
+                                    <div className="rounded-xl bg-surface-2/40 border border-line/15 p-3">
+                                        <div className="text-fg-subtle text-[11px]">Impressões 5d</div>
+                                        <div className="font-bold text-fg text-lg tabular-nums mt-0.5">
                                             {conversionInsights.modalBehavior.renewalModalImpressions}
                                         </div>
                                     </div>
-                                    <div className="rounded-lg bg-surface border border-line-subtle p-2.5">
-                                        <div className="text-fg-subtle text-[10px]">Cliques Renovar Modal</div>
-                                        <div className="font-bold text-emerald-400 text-base tabular-nums">
+                                    <div className="rounded-xl bg-surface-2/40 border border-line/15 p-3">
+                                        <div className="text-fg-subtle text-[11px]">Cliques Modal</div>
+                                        <div className="font-bold text-emerald-600 text-lg tabular-nums mt-0.5">
                                             {conversionInsights.modalBehavior.renewalModalClicks}
                                         </div>
                                     </div>
-                                    <div className="rounded-lg bg-surface border border-line-subtle p-2.5">
-                                        <div className="text-fg-subtle text-[10px]">Cliques Card Dashboard</div>
-                                        <div className="font-bold text-fg text-base tabular-nums">
+                                    <div className="rounded-xl bg-surface-2/40 border border-line/15 p-3">
+                                        <div className="text-fg-subtle text-[11px]">Card Dashboard</div>
+                                        <div className="font-bold text-fg text-lg tabular-nums mt-0.5">
                                             {conversionInsights.modalBehavior.renewalBannerClicks}
                                         </div>
                                     </div>
-                                    <div className="rounded-lg bg-surface border border-line-subtle p-2.5">
-                                        <div className="text-fg-subtle text-[10px]">Cliques Pill Header</div>
-                                        <div className="font-bold text-fg text-base tabular-nums">
+                                    <div className="rounded-xl bg-surface-2/40 border border-line/15 p-3">
+                                        <div className="text-fg-subtle text-[11px]">Pill Header</div>
+                                        <div className="font-bold text-fg text-lg tabular-nums mt-0.5">
                                             {conversionInsights.modalBehavior.headerExpiryClicks}
                                         </div>
                                     </div>
-                                    <div className="rounded-lg bg-surface border border-line-subtle p-2.5">
-                                        <div className="text-fg-subtle text-[10px]">Checkouts Iniciados</div>
-                                        <div className="font-bold text-fg text-base tabular-nums">
+                                    <div className="rounded-xl bg-surface-2/40 border border-line/15 p-3">
+                                        <div className="text-fg-subtle text-[11px]">Checkouts</div>
+                                        <div className="font-bold text-fg text-lg tabular-nums mt-0.5">
                                             {conversionInsights.funnel.checkoutStartEvents}
                                         </div>
                                     </div>
-                                    <div className="rounded-lg bg-surface border border-line-subtle p-2.5">
-                                        <div className="text-fg-subtle text-[10px]">Compras Confirmadas</div>
-                                        <div className="font-bold text-accent-fg text-base tabular-nums">
+                                    <div className="rounded-xl bg-surface-2/40 border border-line/15 p-3">
+                                        <div className="text-fg-subtle text-[11px]">Compras</div>
+                                        <div className="font-bold text-emerald-600 text-lg tabular-nums mt-0.5">
                                             {conversionInsights.funnel.purchaseEvents}
                                         </div>
                                     </div>
                                 </div>
-                            </div>
+                            </AdminSectionCard>
 
-                            {/* Demanda por Cadeados / Recursos PRO */}
-                            <div className="rounded-xl border border-line bg-canvas-subtle p-4 space-y-3">
-                                <div className="flex items-center gap-1.5">
-                                    <Lock size={13} className="text-amber-400" />
-                                    <h3 className="text-xs font-bold uppercase tracking-wider text-fg-muted">
-                                        Gatilhos de Upgrade (Cadeados)
-                                    </h3>
-                                </div>
+                            <AdminSectionCard
+                                title="Demanda por Recursos PRO"
+                                subtitle="Cliques em cadeados de funcionalidades (30d)"
+                            >
                                 {conversionInsights.lockedFeatureDemand.length === 0 ? (
-                                    <p className="text-xs text-fg-subtle py-4 text-center">
+                                    <div className="py-8 text-center text-xs text-fg-muted">
+                                        <Lock className="h-5 w-5 mx-auto mb-2 text-fg-subtle" />
                                         Ainda sem cliques registados em cadeados nos últimos 30 dias.
-                                    </p>
+                                    </div>
                                 ) : (
-                                    <div className="space-y-1.5 max-h-48 overflow-y-auto pr-1">
+                                    <div className="space-y-2 max-h-64 overflow-y-auto pr-1">
                                         {conversionInsights.lockedFeatureDemand.map((item) => (
                                             <div
                                                 key={item.feature}
-                                                className="flex items-center justify-between rounded-lg border border-line-subtle bg-surface px-3 py-1.5 text-xs"
+                                                className="flex items-center justify-between rounded-xl border border-line/15 bg-surface-2/40 px-3 py-2 text-xs"
                                             >
-                                                <span className="font-mono text-[11px] text-fg truncate max-w-[160px]" title={item.feature}>
+                                                <span
+                                                    className="font-mono text-[11px] text-fg truncate max-w-[160px]"
+                                                    title={item.feature}
+                                                >
                                                     {item.feature}
                                                 </span>
-                                                <span className="text-[11px] font-semibold text-amber-400 tabular-nums shrink-0">
+                                                <span className="text-[11px] font-semibold text-amber-600 tabular-nums shrink-0">
                                                     {item.clicks} cliques ({item.uniqueUsers} u.)
                                                 </span>
                                             </div>
                                         ))}
                                     </div>
                                 )}
-                            </div>
+                            </AdminSectionCard>
+                        </>
+                    ) : (
+                        <div className="lg:col-span-3">
+                            <AdminLoadingState label="A carregar telemetria de trials e renovação..." />
                         </div>
-                    </>
-                )}
-            </div>
+                    )}
+                </div>
+            )}
 
             <Modal
                 isOpen={isModalOpen}

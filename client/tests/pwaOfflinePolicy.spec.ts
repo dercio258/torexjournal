@@ -6,7 +6,7 @@ import {
     resolveStandaloneHomeAction,
 } from '../src/lib/planGate';
 
-test('resolveStandaloneHomeAction sends browser visits to Landing and standalone sessions straight to Dashboard', () => {
+test('resolveStandaloneHomeAction redirects authenticated sessions to Dashboard and serves Landing to public browser visits', () => {
     assert.equal(
         resolveStandaloneHomeAction({
             isStandalone: false,
@@ -16,6 +16,28 @@ test('resolveStandaloneHomeAction sends browser visits to Landing and standalone
             hasSeenWelcome: false,
         }),
         'SHOW_LANDING',
+    );
+
+    assert.equal(
+        resolveStandaloneHomeAction({
+            isStandalone: false,
+            isAuthenticated: true,
+            isRestoringSession: false,
+            hasCachedOfflineSession: false,
+            hasSeenWelcome: false,
+        }),
+        'REDIRECT_DASHBOARD',
+    );
+
+    assert.equal(
+        resolveStandaloneHomeAction({
+            isStandalone: false,
+            isAuthenticated: false,
+            isRestoringSession: false,
+            hasCachedOfflineSession: true,
+            hasSeenWelcome: false,
+        }),
+        'REDIRECT_DASHBOARD',
     );
 
     assert.equal(

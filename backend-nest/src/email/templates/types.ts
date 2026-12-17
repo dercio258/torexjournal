@@ -25,7 +25,14 @@ export interface EmailTemplateData {
     metadata?: Array<{ label: string; value: string; mono?: boolean }>;
 }
 
-export type OtpPurpose = 'REGISTRATION' | 'TWO_FACTOR' | 'ADMIN_LOGIN' | 'VERIFICATION';
+export type OtpPurpose =
+    | 'REGISTRATION'
+    | 'TWO_FACTOR'
+    | 'TWO_FACTOR_SETUP'
+    | 'TWO_FACTOR_DISABLE'
+    | 'ACCOUNT_DELETE'
+    | 'ADMIN_LOGIN'
+    | 'VERIFICATION';
 
 export interface EmailTemplatePayloadMap {
     // Auth & Security

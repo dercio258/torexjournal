@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import {
     BookOpen,
-    Building2,
     Calculator,
     ChevronLeft,
     ChevronRight,
@@ -164,10 +163,9 @@ export const AdminCompany = () => {
     return (
         <div className="space-y-6 pb-12 animate-in fade-in duration-300">
             <AdminPageHeader
-                badge="Gestão Admin"
+                breadcrumb={['Finance', 'Empresa & Equipe']}
                 title="Empresa & Equipe"
                 subtitle="Sócios, divisão %, folha e custos (USD)."
-                icon={<Building2 className="h-5 w-5" />}
                 actions={
                     <div className="flex flex-wrap items-center gap-2">
                         <div className="flex items-center gap-1 rounded-xl border border-line bg-surface px-2 py-1">
@@ -224,7 +222,7 @@ export const AdminCompany = () => {
                         value={formatUsd(wf.netProfitUsd)}
                         hint={`Após taxas, custos e fixos`}
                         icon={<PieChart className="h-4 w-4" />}
-                        tone="info"
+                        tone="cyan"
                     />
                     <AdminStatCard
                         label="Folha Total Estimada"
@@ -238,6 +236,7 @@ export const AdminCompany = () => {
                         value={`${overview.partnerShareSumPct || 0}%`}
                         hint={`${members.filter((m) => m.isActive).length} membros ativos`}
                         icon={<Calculator className="h-4 w-4" />}
+                        tone="info"
                     />
                 </div>
             )}

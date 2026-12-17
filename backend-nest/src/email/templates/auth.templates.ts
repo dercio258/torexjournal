@@ -18,6 +18,9 @@ import { buildAppUrl, escapeHtml, normalizeEmailLocale, sanitizeUserAgent } from
 const PURPOSE_CONTEXT: Record<string, string> = {
     REGISTRATION: 'confirmar o seu e-mail e ativar sua conta',
     TWO_FACTOR: 'autorizar o acesso à sua conta',
+    TWO_FACTOR_SETUP: 'ativar a autenticação em dois fatores (2FA) por e-mail',
+    TWO_FACTOR_DISABLE: 'desativar a autenticação em dois fatores (2FA)',
+    ACCOUNT_DELETE: 'confirmar a eliminação permanente da sua conta',
     ADMIN_LOGIN: 'entrar no painel administrativo',
     VERIFICATION: 'concluir a verificação solicitada',
 };
@@ -25,6 +28,9 @@ const PURPOSE_CONTEXT: Record<string, string> = {
 const PURPOSE_CONTEXT_EN: Record<string, string> = {
     REGISTRATION: 'confirm your email and activate your account',
     TWO_FACTOR: 'authorize access to your account',
+    TWO_FACTOR_SETUP: 'enable email two-factor authentication (2FA)',
+    TWO_FACTOR_DISABLE: 'disable two-factor authentication (2FA)',
+    ACCOUNT_DELETE: 'confirm the permanent deletion of your account',
     ADMIN_LOGIN: 'sign in to the admin panel',
     VERIFICATION: 'complete the requested verification',
 };

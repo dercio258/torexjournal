@@ -52,6 +52,10 @@ import {
     UpdatePreferencesDto,
     Update2faDto,
     Verify2faSetupDto,
+    SendEmail2faCodeDto,
+    VerifyEmail2faSetupDto,
+    InitiateAccountDeletionDto,
+    ConfirmAccountDeletionDto,
     OnboardingSurveyDto,
     UpdateOnboardingProgressDto,
     OAuthExchangeDto,
@@ -307,6 +311,12 @@ export class AuthController {
                 avatarUrl: hasActivePlan ? user.avatarUrl : null,
                 whatsapp: hasActivePlan ? maskPhoneNumber(user.whatsapp) : null,
                 twoFactorEnabled: Boolean(user.twoFactorEnabled),
+                twoFactorMethod: user.twoFactorEnabled
+                    ? user.isTwoFactorConfirmed
+                        ? 'TOTP'
+                        : 'EMAIL'
+                    : 'NONE',
+                hasPassword: Boolean(user.passwordHash),
                 onboardingCompleted: Boolean(user.onboardingCompleted),
                 dailyLossLimit: hasActivePlan ? user.dailyLossLimit : null,
                 is_connected: hasActivePlan ? isConnected : false,
@@ -516,6 +526,113 @@ export class AuthController {
     @Delete('devices/:id')
     async revokeDevice(@Request() req, @Param('id') id: string) {
         return this.authService.revokeUserDevice(req.user.id, id);
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Get('sessions')
+    async getSessions(@Request() req) {
+        return this.authService.listUserSessions(
+            req.user.id,
+            extractUserAccessToken(req),
+            extractUserRefreshToken(req),
+            extractUserDeviceToken(req),
+        );
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Delete('sessions/:id')
+    async revokeSession(
+        @Request() req,
+        @Param('id') id: string,
+        @Res({ passthrough: true }) res: FastifyReply,
+    ) {
+        const result = await this.authService.revokeUserSession(
+            req.user.id,
+            id,
+            extractUserAccessToken(req),
+            extractUserRefreshToken(req),
+        );
+        if (result.revokedCurrent) {
+            clearUserSessionCookies(res, req);
+        }
+        return result;
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Post('sessions/revoke-others')
+    async revokeOtherSessions(@Request() req) {
+        return this.authService.revokeOtherUserSessions(
+            req.user.id,
+            extractUserAccessToken(req),
+            extractUserRefreshToken(req),
+        );
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Throttle({ default: { limit: 4, ttl: 60000 } })
+    @Post('2fa/email/send-code')
+    async sendEmail2faCode(@Request() req, @Body() body: SendEmail2faCodeDto) {
+        return this.authService.sendEmailTwoFactorCode(req.user.id, body.purpose);
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Throttle({ default: { limit: 8, ttl: 60000 } })
+    @Post('2fa/email/verify-setup')
+    async verifyEmail2faSetup(
+        @Request() req,
+        @Body() body: VerifyEmail2faSetupDto,
+        @Res({ passthrough: true }) res: FastifyReply,
+    ) {
+        const ip = extractTrustedClientIp(req);
+        const userAgent = req.headers['user-agent'];
+        const result = await this.authService.verifyEmailTwoFactorSetup(
+            req.user.id,
+            body.code,
+            ip,
+            userAgent,
+        );
+        if (result?.token) {
+            setUserSessionCookies(res, req, {
+                accessToken: result.token,
+                refreshToken: result.refreshToken,
+            });
+        }
+        return result;
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Throttle({ default: { limit: 3, ttl: 60000 } })
+    @Post('account/delete/initiate')
+    async initiateAccountDeletion(@Request() req, @Body() body: InitiateAccountDeletionDto) {
+        const ip = extractTrustedClientIp(req);
+        const userAgent = req.headers['user-agent'];
+        return this.authService.initiateAccountDeletion(
+            req.user.id,
+            body.password,
+            body.reason,
+            ip,
+            userAgent,
+        );
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Throttle({ default: { limit: 5, ttl: 60000 } })
+    @Post('account/delete/confirm')
+    async confirmAccountDeletion(
+        @Request() req,
+        @Body() body: ConfirmAccountDeletionDto,
+        @Res({ passthrough: true }) res: FastifyReply,
+    ) {
+        const ip = extractTrustedClientIp(req);
+        const userAgent = req.headers['user-agent'];
+        const result = await this.authService.confirmAccountDeletion(
+            req.user.id,
+            body,
+            ip,
+            userAgent,
+        );
+        clearUserSessionCookies(res, req);
+        return result;
     }
 
     @Post('oauth/exchange')

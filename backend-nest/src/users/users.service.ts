@@ -1,4 +1,12 @@
-import { Injectable, BadRequestException, Inject, OnModuleInit, Logger, Optional } from '@nestjs/common';
+import {
+    Injectable,
+    BadRequestException,
+    NotFoundException,
+    Inject,
+    OnModuleInit,
+    Logger,
+    Optional,
+} from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
@@ -905,5 +913,63 @@ export class UsersService implements OnModuleInit {
 
         const users = await qb.getMany();
         return users.map(({ passwordHash, refreshToken, twoFactorSecret, apiToken, ...safeUser }) => safeUser);
+    }
+
+    async anonymizeAndDeactivateAccount(userId: string, reason?: string): Promise<void> {
+        const user = await this.findOneById(userId);
+        if (!user) {
+            throw new NotFoundException('Usuário não encontrado');
+        }
+
+        if (user.avatarUrl) {
+            await this.deleteAvatar(userId).catch(() => {});
+        }
+
+        if (typeof this.usersRepository?.manager?.query === 'function') {
+            try {
+                await this.usersRepository.manager.query(
+                    `UPDATE subscriptions SET status = 'CANCELLED', "updatedAt" = NOW() WHERE "userId" = $1 AND status IN ('ACTIVE', 'APPROVAL_PENDING', 'SCHEDULED', 'APPROVED')`,
+                    [userId],
+                );
+            } catch (err: any) {
+                this.logger.warn(`Subscription cancellation warning on account delete (${userId}): ${err?.message || err}`);
+            }
+
+            try {
+                await this.usersRepository.manager.query(
+                    `UPDATE push_subscriptions SET is_active = false, updated_at = NOW() WHERE user_id = $1 AND is_active = true`,
+                    [userId],
+                );
+            } catch (err: any) {
+                this.logger.warn(`Push deactivation warning on account delete (${userId}): ${err?.message || err}`);
+            }
+        }
+
+        const shortId = user.id.replace(/-/g, '').slice(0, 12);
+        user.email = `deleted+${shortId}@deleted.torexjournal.local`;
+        user.username = `deleted_${shortId}`;
+        user.name = 'Conta Eliminada';
+        user.passwordHash = null as any;
+        user.whatsapp = null as any;
+        user.avatarUrl = null as any;
+        user.googleId = null as any;
+        user.githubId = null as any;
+        user.telegramChatId = null as any;
+        user.apiToken = null as any;
+        user.refreshToken = null as any;
+        user.preferredMpesa = null as any;
+        user.preferredEmola = null as any;
+        user.twoFactorEnabled = false;
+        user.isTwoFactorConfirmed = false;
+        user.twoFactorSecret = null as any;
+        user.isBlocked = true;
+        user.surveyAnswers = {
+            ...(user.surveyAnswers && typeof user.surveyAnswers === 'object' ? user.surveyAnswers : {}),
+            accountDeletedAt: new Date().toISOString(),
+            accountDeleteReason: reason ? String(reason).trim().slice(0, 300) : null,
+        };
+
+        await this.usersRepository.save(user);
+        await this.invalidateAuthGuardCache(userId);
     }
 }

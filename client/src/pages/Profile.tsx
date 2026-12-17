@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useAccount, TradingAccount, AccountType } from '../context/AccountContext';
 import { useLocale } from '../context/LocaleContext';
@@ -21,11 +22,27 @@ import {
     Shield,
 } from 'lucide-react';
 import { ReferralProgramCard } from '../components/profile/ReferralProgramCard';
+import { ProfileSessionsCard } from '../components/profile/ProfileSessionsCard';
+import { ProfileEmail2FACard } from '../components/profile/ProfileEmail2FACard';
+import { ProfileDeleteAccountCard } from '../components/profile/ProfileDeleteAccountCard';
 
 export const Profile: React.FC = () => {
+    const [searchParams, setSearchParams] = useSearchParams();
     const { user, updateUser } = useAuth();
     const { locale } = useLocale();
     const isEn = locale === 'en';
+    const profileTab: 'accounts' | 'security' =
+        searchParams.get('tab') === 'security' ? 'security' : 'accounts';
+
+    const setProfileTab = (next: 'accounts' | 'security') => {
+        const nextParams = new URLSearchParams(searchParams);
+        if (next === 'accounts') {
+            nextParams.delete('tab');
+        } else {
+            nextParams.set('tab', 'security');
+        }
+        setSearchParams(nextParams, { replace: true });
+    };
     const {
         accounts,
         selectedAccountId,
@@ -422,6 +439,42 @@ export const Profile: React.FC = () => {
                 )}
             </div>
 
+            {/* Profile Section Tabs */}
+            <div className="inline-flex rounded-xl border border-line bg-surface p-1 gap-1 text-xs">
+                <button
+                    type="button"
+                    onClick={() => setProfileTab('accounts')}
+                    className={`px-3.5 py-2 rounded-lg font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                        profileTab === 'accounts'
+                            ? 'bg-surface-2 text-fg shadow-xs'
+                            : 'text-fg-muted hover:text-fg'
+                    }`}
+                >
+                    <Briefcase size={14} />
+                    <span>{isEn ? 'Accounts & Referrals' : 'Contas & Afiliados'}</span>
+                </button>
+                <button
+                    type="button"
+                    onClick={() => setProfileTab('security')}
+                    className={`px-3.5 py-2 rounded-lg font-semibold inline-flex items-center gap-1.5 transition-colors ${
+                        profileTab === 'security'
+                            ? 'bg-surface-2 text-fg shadow-xs'
+                            : 'text-fg-muted hover:text-fg'
+                    }`}
+                >
+                    <Shield size={14} />
+                    <span>{isEn ? 'Sessions, 2FA & Account' : 'Sessões, 2FA & Conta'}</span>
+                </button>
+            </div>
+
+            {profileTab === 'security' ? (
+                <div className="space-y-4">
+                    <ProfileSessionsCard />
+                    <ProfileEmail2FACard />
+                    <ProfileDeleteAccountCard />
+                </div>
+            ) : (
+                <>
             {/* SEÇÃO: CONTAS DE TRADING */}
             <div className="space-y-3">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
@@ -817,6 +870,8 @@ export const Profile: React.FC = () => {
 
             {/* PROGRAMA DE AFILIADOS & CRÉDITOS */}
             <ReferralProgramCard />
+                </>
+            )}
 
             {/* MODAL: CRIAR / EDITAR CONTA DE TRADING */}
             {isAccountModalOpen && (editingAccount || canCreateAccount) && (

@@ -1,14 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import {
-    Activity,
     ArrowRight,
     DollarSign,
-    PieChart,
     RefreshCw,
-    Server,
-    Shield,
-    Sparkles,
+    TrendingDown,
     TrendingUp,
     Users,
 } from 'lucide-react';
@@ -27,17 +23,17 @@ import {
 import { Bar, Doughnut, Line } from 'react-chartjs-2';
 import api from '../../api';
 import { Button } from '../../components/ui/Button';
-import { useChartTheme } from '../../hooks/useChartTheme';
-import { formatUsd } from '../../lib/adminFinanceFormat';
+import { formatShortDate, formatUsd } from '../../lib/adminFinanceFormat';
 import { cn } from '../../lib/cn';
 import {
     AdminBadge,
     AdminBanner,
+    AdminDonutCenter,
     AdminPageHeader,
-    AdminProgressRow,
     AdminSectionCard,
     AdminSkeletonGrid,
     AdminStatCard,
+    AdminTargetBar,
 } from './components/AdminPrimitives';
 import {
     APEX_CHART_COLORS,
@@ -45,6 +41,7 @@ import {
     createApexChartOptions,
     createApexDoughnutOptions,
 } from './components/adminChartConfig';
+import { useAdminChartTheme } from './components/adminTheme';
 
 ChartJS.register(
     CategoryScale,
@@ -65,6 +62,18 @@ interface OriginMetric {
     converted: number;
     conversionRatePct: number;
     revenue: number;
+}
+
+interface RecentUserRow {
+    id: string;
+    name?: string | null;
+    email: string;
+    createdAt: string | null;
+    plan?: {
+        planStatus?: string;
+        planTier?: string | null;
+        statusLabel?: string;
+    };
 }
 
 interface OverviewPayload {
@@ -90,15 +99,6 @@ interface OverviewPayload {
             financialChurnRatePct?: number;
         };
     } | null;
-    mt5?: {
-        workers: Array<{ isOnline?: boolean }>;
-        onlineWorkers: number;
-    };
-    telemetry?: {
-        http?: { latency?: { p95Ms?: number } };
-        recentErrors?: Array<any>;
-    };
-    queues?: Record<string, { counts?: { failed?: number } }>;
     intelligence?: {
         summary?: {
             totalUsers: number;
@@ -110,36 +110,66 @@ interface OverviewPayload {
             activationRatePct: number;
         };
         originPerformance?: OriginMetric[];
-        supportQueues?: {
-            checkoutAbandoned?: any[];
-            recentlyExpired?: any[];
-            expiringSoon?: any[];
-            importErrors?: any[];
-        };
     } | null;
 }
 
+function getInitials(name?: string | null, email?: string) {
+    const src = (name || '').trim() || (email || 'US').split('@')[0];
+    const parts = src.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+        return `${parts[0][0]}${parts[1][0]}`.toUpperCase();
+    }
+    return src.slice(0, 2).toUpperCase();
+}
+
+function resolvePlanBadge(plan?: RecentUserRow['plan']): {
+    label: string;
+    tone: 'success' | 'warning' | 'info' | 'neutral';
+} {
+    const tier = String(plan?.planTier || '').toUpperCase();
+    const st = String(plan?.planStatus || '').toUpperCase();
+    if (st === 'ACTIVE') {
+        if (tier === 'PREMIUM' || tier === 'PRO') return { label: tier, tone: 'success' };
+        if (tier === 'BASIC') return { label: 'BASIC', tone: 'warning' };
+        return { label: tier || 'ATIVO', tone: 'info' };
+    }
+    if (st === 'TRIAL') return { label: 'Trial', tone: 'info' };
+    if (st === 'EXPIRED') return { label: 'Expirado', tone: 'neutral' };
+    return { label: tier || 'Free', tone: 'neutral' };
+}
+
 export const AdminDashboard = () => {
-    const ct = useChartTheme();
+    const ct = useAdminChartTheme();
     const [overview, setOverview] = useState<OverviewPayload | null>(null);
     const [financeOverview, setFinanceOverview] = useState<any>(null);
+    const [recentUsers, setRecentUsers] = useState<RecentUserRow[]>([]);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const [chartMode, setChartMode] = useState<'revenue' | 'volume'>('revenue');
-    const [mixMode, setMixMode] = useState<'tier' | 'gateway'>('tier');
 
     const fetchOverview = useCallback(async (silent = false) => {
         if (!silent) setRefreshing(true);
         try {
-            const [sysRes, finRes] = await Promise.all([
+            const [sysRes, finRes, usrRes] = await Promise.all([
                 api.get('/admin/system-overview'),
                 api
                     .get('/admin/finance/overview', { params: { range: 'last_30d' } })
                     .catch(() => ({ data: null })),
+                api
+                    .get('/admin/users', {
+                        params: { page: 1, limit: 6, sortBy: 'createdAt', sortDir: 'desc' },
+                    })
+                    .catch(() => ({ data: null })),
             ]);
             setOverview(sysRes.data);
             setFinanceOverview(finRes.data || null);
+            const items = Array.isArray(usrRes.data)
+                ? usrRes.data
+                : Array.isArray(usrRes.data?.items)
+                  ? usrRes.data.items
+                  : [];
+            setRecentUsers(items.slice(0, 6));
             setError(null);
         } catch (err: any) {
             if (!silent) {
@@ -175,18 +205,46 @@ export const AdminDashboard = () => {
         [dailySeries],
     );
 
+    const revenueSparkline = useMemo(() => {
+        if (dailySeries.length === 0) return [0, 0];
+        return dailySeries.slice(-14).map((d) => Number(d.revenueUsd || 0));
+    }, [dailySeries]);
+
+    const volumeSparkline = useMemo(() => {
+        if (dailySeries.length === 0) return [0, 0];
+        return dailySeries
+            .slice(-14)
+            .map(
+                (d) =>
+                    Number(d.newSubscriptions || 0) +
+                    Number(d.renewals || 0) +
+                    Number(d.upgrades || 0),
+            );
+    }, [dailySeries]);
+
     const revenueAreaData = useMemo(
         () => ({
             labels: chartLabels,
             datasets: [
                 {
                     label: 'Receita USD',
-                    data: dailySeries.length > 0 ? dailySeries.map((d) => Number(d.revenueUsd || 0)) : [0],
-                    borderColor: APEX_CHART_COLORS.emerald,
-                    backgroundColor: 'rgba(16, 185, 129, 0.12)',
+                    data:
+                        dailySeries.length > 0
+                            ? dailySeries.map((d) => Number(d.revenueUsd || 0))
+                            : [0],
+                    borderColor: APEX_CHART_COLORS.forest,
+                    backgroundColor: (ctx: any) => {
+                        const chart = ctx.chart;
+                        const { ctx: c, chartArea } = chart;
+                        if (!chartArea) return 'rgba(13, 138, 63, 0.12)';
+                        const g = c.createLinearGradient(0, chartArea.top, 0, chartArea.bottom);
+                        g.addColorStop(0, 'rgba(13, 138, 63, 0.22)');
+                        g.addColorStop(1, 'rgba(13, 138, 63, 0.0)');
+                        return g;
+                    },
                     borderWidth: 2,
-                    pointRadius: 2.5,
-                    pointHoverRadius: 5,
+                    pointRadius: 0,
+                    pointHoverRadius: 4,
                     tension: 0.35,
                     fill: true,
                 },
@@ -201,20 +259,29 @@ export const AdminDashboard = () => {
             datasets: [
                 {
                     label: 'Novas',
-                    data: dailySeries.length > 0 ? dailySeries.map((d) => Number(d.newSubscriptions || 0)) : [0],
-                    backgroundColor: APEX_CHART_COLORS.emerald,
+                    data:
+                        dailySeries.length > 0
+                            ? dailySeries.map((d) => Number(d.newSubscriptions || 0))
+                            : [0],
+                    backgroundColor: APEX_CHART_COLORS.forest,
                     borderRadius: 4,
                 },
                 {
                     label: 'Renovações',
-                    data: dailySeries.length > 0 ? dailySeries.map((d) => Number(d.renewals || 0)) : [0],
-                    backgroundColor: APEX_CHART_COLORS.blue,
+                    data:
+                        dailySeries.length > 0
+                            ? dailySeries.map((d) => Number(d.renewals || 0))
+                            : [0],
+                    backgroundColor: APEX_CHART_COLORS.royalBlue,
                     borderRadius: 4,
                 },
                 {
                     label: 'Upgrades',
-                    data: dailySeries.length > 0 ? dailySeries.map((d) => Number(d.upgrades || 0)) : [0],
-                    backgroundColor: APEX_CHART_COLORS.violet,
+                    data:
+                        dailySeries.length > 0
+                            ? dailySeries.map((d) => Number(d.upgrades || 0))
+                            : [0],
+                    backgroundColor: APEX_CHART_COLORS.purple,
                     borderRadius: 4,
                 },
             ],
@@ -222,41 +289,75 @@ export const AdminDashboard = () => {
         [chartLabels, dailySeries],
     );
 
-    const tierRows: Array<{ label: string; valueUsd: number; count: number; sharePct: number }> = useMemo(() => {
-        const list = financeOverview?.revenueByTier || [];
-        const total = list.reduce((s: number, t: any) => s + Number(t.revenueUsd || 0), 0);
-        return list.map((t: any) => ({
-            label: String(t.tier || 'BASIC'),
-            valueUsd: Number(t.revenueUsd || 0),
-            count: Number(t.activeCount || 0),
-            sharePct: total > 0 ? (Number(t.revenueUsd || 0) / total) * 100 : 0,
-        }));
-    }, [financeOverview]);
+    const planDistribution = useMemo(() => {
+        const finK = financeOverview?.kpis || overview?.financeOverview?.kpis;
+        const tiers: Array<any> = financeOverview?.revenueByTier || [];
+        const freeAndTrial =
+            Number(finK?.activeFreeTierSubscribers ?? 0) +
+            Number(finK?.activeTrialSubscribers ?? 0);
 
-    const gatewayRows: Array<{ label: string; valueUsd: number; count: number; sharePct: number }> = useMemo(() => {
-        const list = financeOverview?.revenueByGateway || [];
-        return list.map((g: any) => ({
-            label: String(g.label || g.gateway || 'Gateway'),
-            valueUsd: Number(g.revenueUsd || 0),
-            count: Number(g.count || 0),
-            sharePct: Number(g.sharePct || 0),
-        }));
-    }, [financeOverview]);
+        const rows: Array<{ label: string; count: number; color: string }> = [
+            ...(freeAndTrial > 0
+                ? [{ label: 'Free & Trial', count: freeAndTrial, color: APEX_CHART_COLORS.amber }]
+                : []),
+            ...tiers.map((t, idx) => ({
+                label: String(t.tier || 'BASIC'),
+                count: Number(t.activeCount || 0),
+                color: APEX_SERIES_PALETTE[idx % APEX_SERIES_PALETTE.length],
+            })),
+        ];
 
-    const activeMixRows = mixMode === 'tier' ? tierRows : gatewayRows;
-    const mixDoughnutData = useMemo(
+        const totalActive = rows.reduce((s, r) => s + r.count, 0);
+        return { rows, totalActive };
+    }, [financeOverview, overview]);
+
+    const plansDoughnutData = useMemo(
         () => ({
-            labels: activeMixRows.length > 0 ? activeMixRows.map((r) => r.label) : ['Sem dados'],
+            labels:
+                planDistribution.rows.length > 0
+                    ? planDistribution.rows.map((r) => r.label)
+                    : ['Sem dados'],
             datasets: [
                 {
-                    data: activeMixRows.length > 0 ? activeMixRows.map((r) => Math.max(r.valueUsd, 0.01)) : [1],
-                    backgroundColor: APEX_SERIES_PALETTE,
+                    data:
+                        planDistribution.rows.length > 0 && planDistribution.totalActive > 0
+                            ? planDistribution.rows.map((r) => Math.max(0, r.count))
+                            : [1],
+                    backgroundColor:
+                        planDistribution.rows.length > 0
+                            ? planDistribution.rows.map((r) => r.color)
+                            : [APEX_CHART_COLORS.slate],
                     borderWidth: 2,
                     borderColor: ct.background,
                 },
             ],
         }),
-        [activeMixRows, ct.background],
+        [planDistribution, ct.background],
+    );
+
+    const gatewayRows: Array<{ label: string; revenueUsd: number; count: number }> = useMemo(() => {
+        const list = financeOverview?.revenueByGateway || [];
+        return list.map((g: any) => ({
+            label: String(g.label || g.gateway || 'Gateway'),
+            revenueUsd: Number(g.revenueUsd || 0),
+            count: Number(g.count || 0),
+        }));
+    }, [financeOverview]);
+
+    const gatewayBarData = useMemo(
+        () => ({
+            labels: gatewayRows.length > 0 ? gatewayRows.map((g) => g.label) : ['Sem dados'],
+            datasets: [
+                {
+                    label: 'Receita USD',
+                    data: gatewayRows.length > 0 ? gatewayRows.map((g) => g.revenueUsd) : [0],
+                    backgroundColor: APEX_CHART_COLORS.royalBlue,
+                    borderRadius: 6,
+                    barThickness: 18,
+                },
+            ],
+        }),
+        [gatewayRows],
     );
 
     if (loading) {
@@ -265,8 +366,6 @@ export const AdminDashboard = () => {
 
     const finKpis = financeOverview?.kpis || overview?.financeOverview?.kpis;
     const intel = overview?.intelligence?.summary;
-    const queues = Object.values(overview?.queues || {});
-    const failedJobs = queues.reduce((s, q) => s + Number(q?.counts?.failed || 0), 0);
 
     const totalUsers = intel?.totalUsers ?? overview?.finance?.totalUsers ?? 0;
     const activePaid =
@@ -288,73 +387,29 @@ export const AdminDashboard = () => {
         finKpis?.mrrUsd ?? overview?.finance?.estimatedMonthlyRevenueUSD ?? 0,
     );
     const arrUsd = Number(finKpis?.arrUsd ?? mrrUsd * 12);
-    const succeededUsd = Number(finKpis?.succeededPaymentsUsd ?? 0);
-    const succeededCount = Number(finKpis?.succeededPaymentsCount ?? 0);
     const approvalRate = Number(finKpis?.paymentSuccessRatePct ?? 0);
-    const p95Ms = Number(overview?.telemetry?.http?.latency?.p95Ms ?? 0);
-    const openErrors = overview?.telemetry?.recentErrors?.length ?? 0;
-    const onlineWorkers = overview?.mt5?.onlineWorkers ?? 0;
-    const totalWorkers = overview?.mt5?.workers?.length ?? 0;
-
-    const sq = overview?.intelligence?.supportQueues;
-    const priorityActions = [
-        {
-            label: 'Checkouts Pendentes',
-            count: sq?.checkoutAbandoned?.length ?? 0,
-            hint: `${formatUsd(finKpis?.pendingPaymentsUsd ?? 0)} em aberto`,
-            to: '/admin/crm',
-            tone: 'warning' as const,
-        },
-        {
-            label: 'Expirados (Win-back)',
-            count: sq?.recentlyExpired?.length ?? 0,
-            hint: `Churn: ${finKpis?.financialChurnRatePct ?? 0}%`,
-            to: '/admin/users?planStatus=EXPIRED',
-            tone: 'danger' as const,
-        },
-        {
-            label: 'Planos / Trials ≤ 7d',
-            count: sq?.expiringSoon?.length ?? 0,
-            hint: `${activeTrials} em trial gratuito`,
-            to: '/admin/crm',
-            tone: 'info' as const,
-        },
-        {
-            label: 'Erros & Filas',
-            count: (sq?.importErrors?.length ?? 0) + failedJobs,
-            hint: `${failedJobs} jobs falhados`,
-            to: '/admin/tech',
-            tone: failedJobs > 0 ? ('danger' as const) : ('neutral' as const),
-        },
-    ];
+    const churnRate = Number(finKpis?.financialChurnRatePct ?? 0);
+    const conversionRate = Number(intel?.overallConversionRatePct ?? 0);
+    const monthlyGoalUsd = Number(financeOverview?.settings?.monthlyGoalUsd || 0) || 1000;
+    const succeededUsd = Number(finKpis?.succeededPaymentsUsd ?? 0);
 
     const topChannels = (overview?.intelligence?.originPerformance || []).slice(0, 6);
-    const maxChannelRev = Math.max(1, ...topChannels.map((c) => Number(c.revenue || 0)));
 
     return (
-        <div className="space-y-5">
+        <div className="space-y-6">
             <AdminPageHeader
-                badge="Visão Executiva"
-                title="Visão Geral SaaS"
-                subtitle="Receita USD, base pagante, aquisição e saúde operacional."
-                icon={<Activity className="h-4 w-4" />}
+                title="SaaS"
+                subtitle="Monitore receita recorrente, subscrições e performance de aquisição."
                 actions={
-                    <>
-                        <Link to="/admin/finance">
-                            <Button variant="outline" size="sm" icon={<DollarSign className="h-3.5 w-3.5" />}>
-                                Painel CFO
-                            </Button>
-                        </Link>
-                        <Button
-                            variant="outline"
-                            size="sm"
-                            onClick={() => void fetchOverview()}
-                            isLoading={refreshing}
-                            icon={<RefreshCw className="h-3.5 w-3.5" />}
-                        >
-                            Atualizar
-                        </Button>
-                    </>
+                    <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={() => void fetchOverview()}
+                        isLoading={refreshing}
+                        icon={<RefreshCw className="h-3.5 w-3.5" />}
+                    >
+                        Atualizar
+                    </Button>
                 }
             />
 
@@ -362,51 +417,55 @@ export const AdminDashboard = () => {
                 <AdminBanner tone="danger" message={error} onDismiss={() => setError(null)} />
             )}
 
-            {/* Tier 1: 4 Core SaaS KPIs */}
-            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            {/* Row 1: 4 Flush-Bottom Sparkline KPI Cards */}
+            <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
                 <AdminStatCard
-                    label="MRR Pago (USD)"
+                    label="MRR"
                     value={formatUsd(mrrUsd)}
                     delta={{ value: `ARR ${formatUsd(arrUsd)}`, neutral: true }}
-                    hint={`${activePaid} pagantes · ${activeFreeTier} free · ${activeTrials} trial`}
-                    icon={<TrendingUp className="h-4 w-4" />}
-                    tone="accent"
-                />
-                <AdminStatCard
-                    label="Receita Confirmada (30d)"
-                    value={formatUsd(succeededUsd)}
-                    delta={{ value: `${approvalRate}% aprov.`, positive: approvalRate >= 70 }}
-                    hint={`${succeededCount} pagamentos liquidados`}
+                    sparkline={revenueSparkline}
+                    hint={`${activePaid} pagos · ${activeFreeTier} free`}
                     icon={<DollarSign className="h-4 w-4" />}
                     tone="accent"
                 />
                 <AdminStatCard
-                    label="Base & Conversão"
+                    label="Usuários Ativos"
                     value={totalUsers.toLocaleString('pt-PT')}
-                    delta={{ value: `+${intel?.newUsers7d ?? 0} (7d)`, positive: (intel?.newUsers7d ?? 0) > 0 }}
-                    hint={`${intel?.overallConversionRatePct ?? 0}% conversão paga · ${intel?.activationRatePct ?? 0}% ativação`}
+                    delta={{
+                        value: `+${intel?.newUsers7d ?? 0} (7d)`,
+                        positive: (intel?.newUsers7d ?? 0) > 0,
+                    }}
+                    sparkline={volumeSparkline}
+                    hint={`${activeTrials} em trial`}
                     icon={<Users className="h-4 w-4" />}
+                    tone="cyan"
+                />
+                <AdminStatCard
+                    label="Churn Rate"
+                    value={`${churnRate}%`}
+                    delta={{ value: `${approvalRate}% aprov.`, positive: churnRate <= 5 }}
+                    sparkline={revenueSparkline}
+                    icon={<TrendingDown className="h-4 w-4" />}
                     tone="info"
                 />
                 <AdminStatCard
-                    label="Infraestrutura & MT5"
-                    value={`${p95Ms.toFixed(0)} ms`}
-                    delta={{ value: `${onlineWorkers}/${totalWorkers} MT5`, positive: onlineWorkers > 0 }}
-                    hint={`${openErrors} incidentes · ${failedJobs} jobs falhados`}
-                    icon={<Server className="h-4 w-4" />}
-                    tone={openErrors > 0 || failedJobs > 0 ? 'warning' : 'accent'}
+                    label="Conversão Paga"
+                    value={`${conversionRate}%`}
+                    delta={{ value: formatUsd(succeededUsd), positive: succeededUsd > 0 }}
+                    sparkline={volumeSparkline}
+                    icon={<TrendingUp className="h-4 w-4" />}
+                    tone="warning"
                 />
             </div>
 
-            {/* Tier 2: Apex Shadcn 8/4 Charts Split */}
+            {/* Row 2 (8/4): Revenue Growth Area + Subscription Plans Donut */}
             <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
                 <AdminSectionCard
                     className="lg:col-span-8"
-                    title="Receita & Volume (30 dias)"
-                    subtitle="Apenas pagamentos reais confirmados em USD"
-                    icon={<TrendingUp className="h-4 w-4" />}
+                    title="Crescimento de Receita"
+                    subtitle="Receita recorrente e volume confirmado (30d)"
                     actions={
-                        <div className="inline-flex rounded-lg border border-line/80 bg-surface-2/70 p-0.5 text-[11px]">
+                        <div className="inline-flex rounded-lg border border-line/15 bg-surface-2/80 p-0.5 text-[11px]">
                             <button
                                 type="button"
                                 onClick={() => setChartMode('revenue')}
@@ -417,7 +476,7 @@ export const AdminDashboard = () => {
                                         : 'text-fg-muted hover:text-fg',
                                 )}
                             >
-                                Receita USD
+                                MRR
                             </button>
                             <button
                                 type="button"
@@ -434,7 +493,7 @@ export const AdminDashboard = () => {
                         </div>
                     }
                 >
-                    <div className="h-64">
+                    <div className="h-72 pt-2">
                         {chartMode === 'revenue' ? (
                             <Line
                                 options={createApexChartOptions<'line'>(ct, { currencyPrefix: '$' })}
@@ -451,126 +510,192 @@ export const AdminDashboard = () => {
 
                 <AdminSectionCard
                     className="lg:col-span-4"
-                    title="Mix de Receita"
-                    subtitle="Distribuição no período"
-                    icon={<PieChart className="h-4 w-4" />}
-                    actions={
-                        <div className="inline-flex rounded-lg border border-line/80 bg-surface-2/70 p-0.5 text-[11px]">
-                            <button
-                                type="button"
-                                onClick={() => setMixMode('tier')}
-                                className={cn(
-                                    'rounded-md px-2 py-1 font-medium transition-colors cursor-pointer',
-                                    mixMode === 'tier'
-                                        ? 'bg-surface text-fg font-semibold shadow-xs'
-                                        : 'text-fg-muted hover:text-fg',
-                                )}
-                            >
-                                Planos
-                            </button>
-                            <button
-                                type="button"
-                                onClick={() => setMixMode('gateway')}
-                                className={cn(
-                                    'rounded-md px-2 py-1 font-medium transition-colors cursor-pointer',
-                                    mixMode === 'gateway'
-                                        ? 'bg-surface text-fg font-semibold shadow-xs'
-                                        : 'text-fg-muted hover:text-fg',
-                                )}
-                            >
-                                Gateways
-                            </button>
-                        </div>
-                    }
+                    title="Planos & Subscrições"
+                    subtitle="Usuários por plano"
                 >
-                    <div className="h-40">
+                    <AdminDonutCenter
+                        value={planDistribution.totalActive.toLocaleString('pt-PT')}
+                        label="Ativos"
+                        heightClass="h-48"
+                    >
                         <Doughnut
-                            options={createApexDoughnutOptions(ct, { showLegend: false, cutout: '72%' })}
-                            data={mixDoughnutData}
+                            options={createApexDoughnutOptions(ct, {
+                                showLegend: false,
+                                cutout: '68%',
+                            })}
+                            data={plansDoughnutData}
                         />
-                    </div>
-                    <div className="mt-4 space-y-2.5 border-t border-line/60 pt-3">
-                        {activeMixRows.length === 0 ? (
+                    </AdminDonutCenter>
+                    <div className="mt-4 space-y-2.5 border-t border-line/10 pt-3.5">
+                        {planDistribution.rows.length === 0 ? (
                             <p className="text-xs text-fg-muted text-center py-2">
-                                Sem receita registada no período.
+                                Sem subscrições ativas.
                             </p>
                         ) : (
-                            activeMixRows.slice(0, 4).map((row) => (
-                                <AdminProgressRow
+                            planDistribution.rows.map((row) => (
+                                <div
                                     key={row.label}
-                                    label={row.label}
-                                    sublabel={`(${row.count})`}
-                                    value={formatUsd(row.valueUsd)}
-                                    percent={row.sharePct}
-                                    tone="accent"
-                                />
+                                    className="flex items-center justify-between text-[13px]"
+                                >
+                                    <span className="flex items-center gap-2 text-fg-muted">
+                                        <span
+                                            className="h-2.5 w-2.5 rounded-full shrink-0"
+                                            style={{ backgroundColor: row.color }}
+                                        />
+                                        <span className="font-medium text-fg">{row.label}</span>
+                                    </span>
+                                    <span className="font-semibold text-fg tabular-nums">
+                                        {row.count.toLocaleString('pt-PT')}
+                                    </span>
+                                </div>
                             ))
                         )}
                     </div>
                 </AdminSectionCard>
             </div>
 
-            {/* Tier 3: Acquisition Channels Table + Operational Queue */}
+            {/* Row 3 (7/5): Marketing Channels Table + Horizontal Gateway Bar */}
             <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
                 <AdminSectionCard
                     className="lg:col-span-7"
-                    title="Canais de Aquisição"
-                    subtitle="Conversão paga e receita por origem"
-                    icon={<Sparkles className="h-4 w-4" />}
+                    title="Canais de Marketing"
+                    subtitle="Performance de aquisição por canal"
                     noPadding
                     actions={
                         <Link
-                            to="/admin/analytics"
-                            className="inline-flex items-center gap-1 text-xs font-semibold text-accent-fg hover:underline"
+                            to="/admin/marketing"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-fg-muted hover:text-fg transition-colors"
                         >
-                            Marketing
-                            <ArrowRight className="h-3 w-3" />
+                            Ver todos
+                            <ArrowRight className="h-3.5 w-3.5" />
                         </Link>
                     }
                 >
                     {topChannels.length === 0 ? (
-                        <p className="p-5 text-xs text-fg-muted">
+                        <p className="px-6 py-8 text-xs text-fg-muted">
                             Sem dados de atribuição registados.
                         </p>
                     ) : (
                         <div className="overflow-x-auto">
                             <table className="w-full text-left border-collapse">
                                 <thead>
-                                    <tr className="border-b border-line/60 bg-surface-2/40 text-[10.5px] font-semibold uppercase tracking-wider text-fg-subtle">
-                                        <th className="px-4 py-2.5">Canal</th>
-                                        <th className="px-4 py-2.5 text-right">Leads</th>
-                                        <th className="px-4 py-2.5 text-right">Pagos</th>
-                                        <th className="px-4 py-2.5 text-right">Conv.</th>
-                                        <th className="px-4 py-2.5 text-right">Receita</th>
+                                    <tr className="border-b border-line/10 text-xs font-medium text-fg-subtle">
+                                        <th className="px-6 py-3">Canal</th>
+                                        <th className="px-4 py-3 text-right">Leads</th>
+                                        <th className="px-4 py-3 text-right">Pagos</th>
+                                        <th className="px-4 py-3 text-right">Conv.</th>
+                                        <th className="px-6 py-3 text-right">Receita</th>
                                     </tr>
                                 </thead>
-                                <tbody className="divide-y divide-line/50 text-xs">
-                                    {topChannels.map((ch) => {
-                                        const barPct = Math.round(
-                                            (Number(ch.revenue || 0) / maxChannelRev) * 100,
-                                        );
+                                <tbody className="divide-y divide-line/10 text-[13px]">
+                                    {topChannels.map((ch) => (
+                                        <tr
+                                            key={ch.channelKey}
+                                            className="hover:bg-surface-2/50 transition-colors"
+                                        >
+                                            <td className="px-6 py-3.5 font-medium text-fg">
+                                                {ch.channelLabel}
+                                            </td>
+                                            <td className="px-4 py-3.5 text-right tabular-nums text-fg-muted">
+                                                {ch.users}
+                                            </td>
+                                            <td className="px-4 py-3.5 text-right font-semibold tabular-nums text-fg">
+                                                {ch.converted}
+                                            </td>
+                                            <td className="px-4 py-3.5 text-right tabular-nums text-fg-muted">
+                                                {ch.conversionRatePct}%
+                                            </td>
+                                            <td className="px-6 py-3.5 text-right font-semibold tabular-nums text-fg">
+                                                {ch.revenue > 0 ? formatUsd(ch.revenue) : '—'}
+                                            </td>
+                                        </tr>
+                                    ))}
+                                </tbody>
+                            </table>
+                        </div>
+                    )}
+                </AdminSectionCard>
+
+                <AdminSectionCard
+                    className="lg:col-span-5"
+                    title="Receita por Gateway"
+                    subtitle="Entradas confirmadas últimos 30 dias"
+                >
+                    <div className="h-64 pt-1">
+                        <Bar
+                            options={createApexChartOptions<'bar'>(ct, {
+                                horizontal: true,
+                                currencyPrefix: '$',
+                            })}
+                            data={gatewayBarData}
+                        />
+                    </div>
+                </AdminSectionCard>
+            </div>
+
+            {/* Row 4 (7/5): Recent Signups + Growth Targets */}
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                <AdminSectionCard
+                    className="lg:col-span-7"
+                    title="Registos Recentes"
+                    subtitle="Últimas inscrições na plataforma"
+                    noPadding
+                    actions={
+                        <Link
+                            to="/admin/users"
+                            className="inline-flex items-center gap-1 text-xs font-medium text-fg-muted hover:text-fg transition-colors"
+                        >
+                            Ver todos
+                            <ArrowRight className="h-3.5 w-3.5" />
+                        </Link>
+                    }
+                >
+                    {recentUsers.length === 0 ? (
+                        <p className="px-6 py-8 text-xs text-fg-muted">
+                            Nenhum utilizador registado recentemente.
+                        </p>
+                    ) : (
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left border-collapse">
+                                <thead>
+                                    <tr className="border-b border-line/10 text-xs font-medium text-fg-subtle">
+                                        <th className="px-6 py-3">Usuário</th>
+                                        <th className="px-4 py-3">E-mail</th>
+                                        <th className="px-4 py-3 text-right">Plano</th>
+                                        <th className="px-6 py-3 text-right">Registo</th>
+                                    </tr>
+                                </thead>
+                                <tbody className="divide-y divide-line/10 text-[13px]">
+                                    {recentUsers.map((u) => {
+                                        const badge = resolvePlanBadge(u.plan);
                                         return (
-                                            <tr key={ch.channelKey} className="hover:bg-surface-2/30 transition-colors">
-                                                <td className="px-4 py-2.5 font-medium text-fg">
-                                                    <div>{ch.channelLabel}</div>
-                                                    <div className="mt-1 h-1 w-24 rounded-full bg-surface-2 overflow-hidden">
-                                                        <div
-                                                            className="h-full rounded-full bg-emerald-500/70"
-                                                            style={{ width: `${barPct}%` }}
-                                                        />
-                                                    </div>
+                                            <tr
+                                                key={u.id}
+                                                className="hover:bg-surface-2/50 transition-colors"
+                                            >
+                                                <td className="px-6 py-3">
+                                                    <Link
+                                                        to={`/admin/users?inspect=${u.id}`}
+                                                        className="flex items-center gap-2.5 min-w-0 hover:text-emerald-600"
+                                                    >
+                                                        <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[10px] font-bold text-fg-muted">
+                                                            {getInitials(u.name, u.email)}
+                                                        </span>
+                                                        <span className="font-medium text-fg truncate max-w-[150px]">
+                                                            {u.name || u.email.split('@')[0]}
+                                                        </span>
+                                                    </Link>
                                                 </td>
-                                                <td className="px-4 py-2.5 text-right font-mono tabular-nums text-fg-muted">
-                                                    {ch.users}
+                                                <td className="px-4 py-3 text-xs text-fg-muted truncate max-w-[180px]">
+                                                    {u.email}
                                                 </td>
-                                                <td className="px-4 py-2.5 text-right font-mono tabular-nums text-fg">
-                                                    {ch.converted}
+                                                <td className="px-4 py-3 text-right">
+                                                    <AdminBadge tone={badge.tone}>
+                                                        {badge.label}
+                                                    </AdminBadge>
                                                 </td>
-                                                <td className="px-4 py-2.5 text-right font-mono tabular-nums text-fg-muted">
-                                                    {ch.conversionRatePct}%
-                                                </td>
-                                                <td className="px-4 py-2.5 text-right font-mono font-semibold tabular-nums text-fg">
-                                                    {formatUsd(ch.revenue)}
+                                                <td className="px-6 py-3 text-right text-xs text-fg-subtle tabular-nums whitespace-nowrap">
+                                                    {u.createdAt ? formatShortDate(u.createdAt) : '—'}
                                                 </td>
                                             </tr>
                                         );
@@ -583,31 +708,31 @@ export const AdminDashboard = () => {
 
                 <AdminSectionCard
                     className="lg:col-span-5"
-                    title="Fila Operacional"
-                    subtitle="Pendências que exigem ação"
-                    icon={<Shield className="h-4 w-4" />}
+                    title="Metas de Crescimento"
+                    subtitle="Progresso rumo aos objetivos do trimestre"
                 >
-                    <div className="space-y-2">
-                        {priorityActions.map((act) => (
-                            <Link
-                                key={act.label}
-                                to={act.to}
-                                className="flex items-center justify-between gap-3 rounded-lg border border-line/70 bg-surface-2/25 px-3.5 py-2.5 hover:border-line-strong hover:bg-surface-2/60 transition-colors"
-                            >
-                                <div className="min-w-0">
-                                    <div className="text-xs font-semibold text-fg truncate">
-                                        {act.label}
-                                    </div>
-                                    <div className="text-[11px] text-fg-subtle truncate">{act.hint}</div>
-                                </div>
-                                <div className="flex items-center gap-2 shrink-0">
-                                    <AdminBadge tone={act.count > 0 ? act.tone : 'neutral'}>
-                                        {act.count}
-                                    </AdminBadge>
-                                    <ArrowRight className="h-3.5 w-3.5 text-fg-subtle" />
-                                </div>
-                            </Link>
-                        ))}
+                    <div className="space-y-5 pt-1">
+                        <AdminTargetBar
+                            label="Meta de MRR"
+                            currentLabel={formatUsd(mrrUsd)}
+                            targetLabel={formatUsd(monthlyGoalUsd)}
+                            percent={(mrrUsd / Math.max(1, monthlyGoalUsd)) * 100}
+                            tone="accent"
+                        />
+                        <AdminTargetBar
+                            label="Taxa de Aprovação Gateways"
+                            currentLabel={`${approvalRate}%`}
+                            targetLabel="85%"
+                            percent={(approvalRate / 85) * 100}
+                            tone="cyan"
+                        />
+                        <AdminTargetBar
+                            label="Conversão Trial → Pago"
+                            currentLabel={`${conversionRate}%`}
+                            targetLabel="20%"
+                            percent={(conversionRate / 20) * 100}
+                            tone="warning"
+                        />
                     </div>
                 </AdminSectionCard>
             </div>

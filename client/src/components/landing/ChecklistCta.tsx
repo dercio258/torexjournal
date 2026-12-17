@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { ArrowRight, Check } from 'lucide-react';
+import { ArrowRight, Check, LogIn, UserPlus } from 'lucide-react';
 import { CandlestickHeroBackground } from './CandlestickBackground';
 import { buttonVariants } from '../ui/Button';
 import { StatusPill } from '../ui/StatusPill';
@@ -45,14 +45,31 @@ export const ChecklistCta = ({ locale = 'pt' }: { locale?: LandingLocale }) => {
                     ))}
                 </ul>
 
-                <Link
-                    to={buildTaggedUrl('/register', { ctaTag: 'lp_pt_checklist_cta', intent: 'free_trial_checklist' })}
-                    data-cta-tag="lp_pt_checklist_cta"
-                    data-intent="free_trial_checklist"
-                    className={buttonVariants({ variant: 'brand', size: 'lg', pill: true, className: 'px-8 font-bold' })}
-                >
-                    {checklist.ctaLabel} <ArrowRight size={16} strokeWidth={2.5} aria-hidden />
-                </Link>
+                <div className="flex flex-col items-center justify-center gap-3 sm:flex-row">
+                    <Link
+                        to={buildTaggedUrl('/register', { ctaTag: 'lp_pt_checklist_cta', intent: 'free_trial_checklist' })}
+                        data-cta-tag="lp_pt_checklist_cta"
+                        data-intent="free_trial_checklist"
+                        className={buttonVariants({ variant: 'brand', size: 'lg', pill: true, className: 'w-full px-8 font-bold sm:w-auto' })}
+                    >
+                        <UserPlus size={16} strokeWidth={2.4} aria-hidden />
+                        {checklist.ctaLabel} <ArrowRight size={16} strokeWidth={2.5} aria-hidden />
+                    </Link>
+                    <Link
+                        to={buildTaggedUrl('/login', { ctaTag: 'lp_pt_checklist_login', intent: 'login' })}
+                        data-cta-tag="lp_pt_checklist_login"
+                        data-intent="login"
+                        className={buttonVariants({
+                            variant: 'outline',
+                            size: 'lg',
+                            pill: true,
+                            className: 'w-full border-white/15 bg-white/[0.04] px-7 font-bold text-white hover:border-emerald-400/50 hover:bg-white/10 sm:w-auto',
+                        })}
+                    >
+                        <LogIn size={16} strokeWidth={2.2} aria-hidden />
+                        {locale === 'en' ? 'Log In' : 'Já tenho conta · Entrar'}
+                    </Link>
+                </div>
             </div>
         </Section>
     );

@@ -27,7 +27,6 @@ import {
 import { Bar, Doughnut } from 'react-chartjs-2';
 import api from '../../api';
 import { Button } from '../../components/ui/Button';
-import { useChartTheme } from '../../hooks/useChartTheme';
 import {
     AdminBadge,
     AdminBanner,
@@ -41,6 +40,7 @@ import {
     createApexChartOptions,
     createApexDoughnutOptions,
 } from './components/adminChartConfig';
+import { useAdminChartTheme } from './components/adminTheme';
 
 ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Legend);
 
@@ -70,7 +70,7 @@ function formatDateTime(iso?: string | null): string {
 }
 
 export const AdminTech = () => {
-    const ct = useChartTheme();
+    const ct = useAdminChartTheme();
     const [overview, setOverview] = useState<any>(null);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
@@ -211,10 +211,9 @@ export const AdminTech = () => {
     return (
         <div className="space-y-5">
             <AdminPageHeader
-                badge="Sistema"
+                breadcrumb={['System', 'Infra & Filas']}
                 title="Infra & Filas"
                 subtitle="Latência HTTP, distribuição de status, BullMQ e cluster MT5."
-                icon={<Cpu className="h-4 w-4" />}
                 actions={
                     <>
                         <Link to="/admin/mt5-telemetry">

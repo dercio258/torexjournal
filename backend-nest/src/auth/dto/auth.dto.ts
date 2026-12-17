@@ -471,3 +471,52 @@ export class ResendRegistrationOtpDto {
     @MaxLength(2048)
     verificationToken: string;
 }
+
+export class SendEmail2faCodeDto {
+    @IsIn(['ENABLE', 'DISABLE'])
+    purpose: 'ENABLE' | 'DISABLE';
+}
+
+export class VerifyEmail2faSetupDto {
+    @Transform(trimString)
+    @IsString()
+    @Matches(/^\d{6}$/, { message: 'O código de verificação deve conter 6 dígitos.' })
+    code: string;
+}
+
+export class InitiateAccountDeletionDto {
+    @IsOptional()
+    @IsString()
+    @MaxLength(128)
+    password?: string;
+
+    @IsOptional()
+    @Transform(trimString)
+    @IsString()
+    @MaxLength(300)
+    reason?: string;
+}
+
+export class ConfirmAccountDeletionDto {
+    @Transform(trimString)
+    @IsString()
+    @Matches(/^\d{6}$/, { message: 'O código de confirmação deve conter 6 dígitos.' })
+    otp: string;
+
+    @Transform(trimString)
+    @IsString()
+    @MinLength(4)
+    @MaxLength(32)
+    confirmationText: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(128)
+    password?: string;
+
+    @IsOptional()
+    @Transform(trimString)
+    @IsString()
+    @MaxLength(300)
+    reason?: string;
+}

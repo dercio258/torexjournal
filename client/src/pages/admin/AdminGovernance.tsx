@@ -4,7 +4,6 @@ import {
     Lock,
     RefreshCw,
     Search,
-    Shield,
     ShieldAlert,
     ShieldCheck,
     Trash2,
@@ -177,10 +176,9 @@ export const AdminGovernance = () => {
     return (
         <div className="space-y-5">
             <AdminPageHeader
-                badge="Sistema"
+                breadcrumb={['System', 'Auditoria & Contas']}
                 title="Auditoria & Contas Admin"
                 subtitle="Controlo de acessos (Super Admin / Auditor) e trilha SHA-256."
-                icon={<Shield className="h-4 w-4" />}
                 actions={
                     <Button
                         variant="outline"

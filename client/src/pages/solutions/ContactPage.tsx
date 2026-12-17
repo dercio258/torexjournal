@@ -15,6 +15,7 @@ import {
     ShieldCheck,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
+import api from '../../api';
 import { usePageSeo } from '../../lib/seo';
 import { buttonVariants } from '../../components/ui/Button';
 import { SolutionPublicLayout } from './SolutionPublicLayout';
@@ -31,6 +32,7 @@ export const ContactPage = ({ locale = 'pt' }: { locale?: 'pt' | 'en' }) => {
     );
     const [message, setMessage] = useState('');
     const [formError, setFormError] = useState<string | null>(null);
+    const [submitting, setSubmitting] = useState(false);
     const [submitted, setSubmitted] = useState(false);
 
     usePageSeo({
@@ -106,7 +108,7 @@ export const ContactPage = ({ locale = 'pt' }: { locale?: 'pt' | 'en' }) => {
         return `mailto:${TOREX_COMPANY_INFO.email}?subject=${subject}&body=${body}`;
     };
 
-    const handleSubmit = (e: FormEvent) => {
+    const handleSubmit = async (e: FormEvent) => {
         e.preventDefault();
         if (!name.trim() || !email.includes('@') || message.trim().length < 10) {
             setFormError(
@@ -117,7 +119,27 @@ export const ContactPage = ({ locale = 'pt' }: { locale?: 'pt' | 'en' }) => {
             return;
         }
         setFormError(null);
-        setSubmitted(true);
+        setSubmitting(true);
+        try {
+            await api.post('/public/contact', {
+                name: name.trim(),
+                email: email.trim(),
+                topic,
+                message: message.trim(),
+                locale,
+            });
+            setSubmitted(true);
+        } catch (err: any) {
+            // Still allow mailto fallback if backend submission fails
+            setFormError(
+                err?.response?.data?.message ||
+                    (isEn
+                        ? 'Could not deliver directly right now. Use the email button below or try again.'
+                        : 'Não foi possível enviar diretamente agora. Tente novamente ou envie pelo cliente de e-mail.'),
+            );
+        } finally {
+            setSubmitting(false);
+        }
     };
 
     return (
@@ -151,13 +173,13 @@ export const ContactPage = ({ locale = 'pt' }: { locale?: 'pt' | 'en' }) => {
                             </div>
                             <h2 className="text-2xl font-bold text-fg">
                                 {isEn
-                                    ? 'Your message is ready to send'
-                                    : 'Solicitação preparada com sucesso'}
+                                    ? 'Message delivered to Torex Support'
+                                    : 'Mensagem recebida pelo Suporte Torex'}
                             </h2>
                             <p className="text-sm leading-relaxed text-fg-muted">
                                 {isEn
-                                    ? `Click below to launch your mail client directly to ${TOREX_COMPANY_INFO.email} with your structured request pre-filled, or copy our official support address.`
-                                    : `Clique abaixo para enviar sua solicitação estruturada diretamente para ${TOREX_COMPANY_INFO.email} ou utilize o botão de cópia rápida ao lado.`}
+                                    ? `Our team received your request and will reply to ${email}. You can also send a copy directly via your mail app.`
+                                    : `Nossa equipa recebeu a sua solicitação e responderá para ${email}. Se desejar, também pode enviar uma cópia via aplicativo de e-mail.`}
                             </p>
                             <div className="flex flex-wrap gap-3 pt-2">
                                 <a
@@ -260,15 +282,24 @@ export const ContactPage = ({ locale = 'pt' }: { locale?: 'pt' | 'en' }) => {
 
                             <button
                                 type="submit"
+                                disabled={submitting}
                                 className={buttonVariants({
                                     variant: 'brand',
                                     pill: true,
                                     size: 'lg',
-                                    className: 'w-full sm:w-auto cursor-pointer',
+                                    className: 'w-full sm:w-auto cursor-pointer disabled:opacity-60',
                                 })}
                             >
                                 <Send size={15} aria-hidden />
-                                <span>{isEn ? 'Continue to Send' : 'Preparar Envio'}</span>
+                                <span>
+                                    {submitting
+                                        ? isEn
+                                            ? 'Sending...'
+                                            : 'A enviar...'
+                                        : isEn
+                                          ? 'Send Message'
+                                          : 'Enviar Mensagem'}
+                                </span>
                             </button>
                         </form>
                     )}
