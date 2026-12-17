@@ -224,13 +224,13 @@ describe('Profile Security — Sessions History/Revoke, Email 2FA & Account Dele
         const h = createHarness();
         const user = await h.seedUser();
 
-        const login1 = await h.authService.authenticateAndLogin(
+        const login1: any = await h.authService.authenticateAndLogin(
             user.email,
             'Torex#Pass2026!',
             '10.0.0.1',
             'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0',
         );
-        const login2 = await h.authService.authenticateAndLogin(
+        const login2: any = await h.authService.authenticateAndLogin(
             user.email,
             'Torex#Pass2026!',
             '10.0.0.2',

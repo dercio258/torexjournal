@@ -449,6 +449,10 @@ export class AdminFinanceService implements OnModuleInit {
                     CONSTRAINT "PK_finance_monthly_settings" PRIMARY KEY ("month_key")
                 )
             `);
+            await this.settingRepo.manager.query(`
+                ALTER TABLE "finance_monthly_settings"
+                ADD COLUMN IF NOT EXISTS "kpi_reset_at" TIMESTAMP WITH TIME ZONE
+            `);
             const globalRow = await this.settingRepo.findOne({ where: { monthKey: 'GLOBAL' } });
             if (!globalRow) {
                 await this.settingRepo.save(
@@ -1001,6 +1005,15 @@ export class AdminFinanceService implements OnModuleInit {
         );
         const monthlyGoalUsd = Number(monthSetting?.monthlyGoalUsd ?? 0);
         const openingCashBalanceUsd = Number(globalSetting?.openingCashBalanceUsd ?? 0);
+        const kpiResetAt = globalSetting?.kpiResetAt ? new Date(globalSetting.kpiResetAt) : null;
+        const kpiResetTs =
+            kpiResetAt && Number.isFinite(kpiResetAt.getTime()) ? kpiResetAt.getTime() : null;
+        const isOnOrAfterReset = (value?: Date | string | null) => {
+            if (kpiResetTs === null) return true;
+            if (!value) return false;
+            const ts = new Date(value).getTime();
+            return Number.isFinite(ts) && ts >= kpiResetTs;
+        };
 
         // Active MRR & active subscriber counts
         let mrrUsd = 0;
@@ -1013,6 +1026,7 @@ export class AdminFinanceService implements OnModuleInit {
         >();
 
         for (const s of ledger.subscriptions) {
+            if (kpiResetTs !== null && !isOnOrAfterReset(s.createdAt)) continue;
             const tier = String(s.planConfig?.tier || 'BASIC').toUpperCase();
             if (!revenueByTierMap.has(tier)) {
                 revenueByTierMap.set(tier, {
@@ -1095,6 +1109,7 @@ export class AdminFinanceService implements OnModuleInit {
         };
 
         for (const row of ledger.rows) {
+            if (kpiResetTs !== null && !isOnOrAfterReset(row.createdAt)) continue;
             if (row.isTrial || row.isFreeTier) continue;
             if (row.sourceType === 'SUBSCRIPTION' && row.amountUsd <= 0) continue;
 
@@ -1185,6 +1200,7 @@ export class AdminFinanceService implements OnModuleInit {
             ledger.subscriptions
                 .filter(
                     (s) =>
+                        isOnOrAfterReset(s.createdAt) &&
                         !this.isTrialSubscription(s) &&
                         !this.isNonPaidRevenue(s) &&
                         (s.status === SubscriptionStatus.ACTIVE ||
@@ -1198,6 +1214,7 @@ export class AdminFinanceService implements OnModuleInit {
         let churnedMrrUsd = 0;
         const churnedUserSet = new Set<string>();
         for (const s of ledger.subscriptions) {
+            if (!isOnOrAfterReset(s.createdAt)) continue;
             if (this.isNonPaidRevenue(s)) continue;
             if (activePaidUsers.has(s.userId)) continue;
             const endedAt = s.currentPeriodEnd || s.updatedAt || s.createdAt;
@@ -1205,7 +1222,7 @@ export class AdminFinanceService implements OnModuleInit {
             const isEndedPaid =
                 s.status === SubscriptionStatus.EXPIRED ||
                 (s.status === SubscriptionStatus.CANCELLED && Boolean(s.currentPeriodEnd));
-            if (isEndedPaid && inRange(endedIso)) {
+            if (isEndedPaid && isOnOrAfterReset(endedAt) && inRange(endedIso)) {
                 if (!churnedUserSet.has(s.userId)) {
                     churnedUserSet.add(s.userId);
                     const amt = this.getSubAmountUsd(s);
@@ -1217,12 +1234,20 @@ export class AdminFinanceService implements OnModuleInit {
         // Expenses & salaries for burn rate + cumulative cash balance
         const allTimePaidExpensesUsd = round2(
             expenses
-                .filter((e) => e.status === 'PAID')
+                .filter(
+                    (e) =>
+                        e.status === 'PAID' &&
+                        isOnOrAfterReset(e.updatedAt || e.createdAt),
+                )
                 .reduce((sum, e) => sum + Number(e.amountUsd || 0), 0),
         );
         const allTimePaidPayoutsUsd = round2(
             payouts
-                .filter((p) => p.status === 'PAID')
+                .filter(
+                    (p) =>
+                        p.status === 'PAID' &&
+                        isOnOrAfterReset(p.paidAt || p.updatedAt || p.createdAt),
+                )
                 .reduce((sum, p) => sum + Number(p.totalUsd || 0), 0),
         );
         const monthlyRecurringExpensesUsd = round2(
@@ -1230,17 +1255,25 @@ export class AdminFinanceService implements OnModuleInit {
                 .filter(
                     (e) =>
                         e.recurrence === 'MONTHLY' &&
-                        (!e.monthKey || e.monthKey <= currentMonthKey),
+                        (!e.monthKey || e.monthKey <= currentMonthKey) &&
+                        isOnOrAfterReset(e.updatedAt || e.createdAt),
                 )
                 .reduce((sum, e) => sum + Number(e.amountUsd || 0), 0),
         );
         const monthlyOneTimeExpensesUsd = round2(
             expenses
-                .filter((e) => e.recurrence === 'ONE_TIME' && e.monthKey === currentMonthKey)
+                .filter(
+                    (e) =>
+                        e.recurrence === 'ONE_TIME' &&
+                        e.monthKey === currentMonthKey &&
+                        isOnOrAfterReset(e.updatedAt || e.createdAt),
+                )
                 .reduce((sum, e) => sum + Number(e.amountUsd || 0), 0),
         );
         const monthlyFixedSalariesUsd = round2(
-            members.reduce((sum, m) => sum + Number(m.fixedSalaryUsd || 0), 0),
+            members
+                .filter((m) => isOnOrAfterReset(m.updatedAt || m.createdAt))
+                .reduce((sum, m) => sum + Number(m.fixedSalaryUsd || 0), 0),
         );
 
         const kpis = computeCfoHealthMetrics({
@@ -1325,6 +1358,7 @@ export class AdminFinanceService implements OnModuleInit {
                 gatewayFeePercent,
                 openingCashBalanceUsd,
                 executiveNote: monthSetting?.executiveNote || globalSetting?.executiveNote || null,
+                kpiResetAt: kpiResetAt ? kpiResetAt.toISOString() : null,
             },
             exchangeRates: ledger.rates,
         };
@@ -1866,6 +1900,72 @@ export class AdminFinanceService implements OnModuleInit {
         });
 
         return saved;
+    }
+
+    async resetFinanceKpis(adminEmail?: string, ip?: string | null) {
+        const now = new Date();
+        let globalRow = await this.settingRepo.findOne({ where: { monthKey: 'GLOBAL' } });
+        if (!globalRow) {
+            globalRow = this.settingRepo.create({
+                monthKey: 'GLOBAL',
+                monthlyGoalUsd: 0,
+                gatewayFeePercent: 3.5,
+                openingCashBalanceUsd: 0,
+            });
+        }
+        globalRow.kpiResetAt = now;
+        globalRow.openingCashBalanceUsd = 0;
+        globalRow.updatedBy = adminEmail || 'admin';
+        await this.settingRepo.save(globalRow);
+
+        await this.subscriptionService.invalidateFinancialStatsCache?.().catch?.(() => {});
+
+        void this.adminAuditService?.record({
+            adminEmail,
+            action: 'FINANCE_KPIS_RESET',
+            targetType: 'finance_settings',
+            targetId: 'GLOBAL',
+            ip: ip || null,
+            details: {
+                kpiResetAt: now.toISOString(),
+                transactionsPreserved: true,
+            },
+        });
+
+        const overview = await this.getOverview({ range: 'this_month' });
+        return {
+            success: true,
+            kpiResetAt: now.toISOString(),
+            transactionsPreserved: true,
+            kpis: overview.kpis,
+        };
+    }
+
+    async restoreFinanceKpis(adminEmail?: string, ip?: string | null) {
+        const globalRow = await this.settingRepo.findOne({ where: { monthKey: 'GLOBAL' } });
+        if (globalRow) {
+            globalRow.kpiResetAt = null;
+            globalRow.updatedBy = adminEmail || 'admin';
+            await this.settingRepo.save(globalRow);
+        }
+
+        await this.subscriptionService.invalidateFinancialStatsCache?.().catch?.(() => {});
+
+        void this.adminAuditService?.record({
+            adminEmail,
+            action: 'FINANCE_KPIS_RESTORED',
+            targetType: 'finance_settings',
+            targetId: 'GLOBAL',
+            ip: ip || null,
+            details: { kpiResetAt: null },
+        });
+
+        const overview = await this.getOverview({ range: 'this_month' });
+        return {
+            success: true,
+            kpiResetAt: null,
+            kpis: overview.kpis,
+        };
     }
 
     async getExchangeRatesAndPriceMatrix() {

@@ -177,4 +177,20 @@ export class AdminFinanceController {
             extractTrustedClientIp(req),
         );
     }
+
+    @Post('reset-kpis')
+    resetKpis(@Req() req: any) {
+        return this.financeService.resetFinanceKpis(
+            req?.admin?.email,
+            extractTrustedClientIp(req),
+        );
+    }
+
+    @Post('restore-kpis')
+    restoreKpis(@Req() req: any) {
+        return this.financeService.restoreFinanceKpis(
+            req?.admin?.email,
+            extractTrustedClientIp(req),
+        );
+    }
 }

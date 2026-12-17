@@ -11,6 +11,7 @@ import {
     Lock,
     Percent,
     RefreshCw,
+    RotateCcw,
     Settings,
     Wallet,
 } from 'lucide-react';
@@ -100,6 +101,10 @@ export const AdminFinance = () => {
     const [gatewayFeeInput, setGatewayFeeInput] = useState('3.5');
     const [savingSettings, setSavingSettings] = useState(false);
     const [sanitizingTrials, setSanitizingTrials] = useState(false);
+    const [isResetModalOpen, setIsResetModalOpen] = useState(false);
+    const [resettingKpis, setResettingKpis] = useState(false);
+    const [restoringKpis, setRestoringKpis] = useState(false);
+    const isAuditor = Boolean(getAdminSession()?.isAuditor);
 
     const fetchOverview = useCallback(async () => {
         setIsLoading(true);
@@ -179,6 +184,46 @@ export const AdminFinance = () => {
         }
     };
 
+    const handleResetKpis = async () => {
+        setResettingKpis(true);
+        try {
+            await api.post('/admin/finance/reset-kpis');
+            setIsResetModalOpen(false);
+            setBanner({
+                tone: 'success',
+                message:
+                    'KPIs financeiros zerados com sucesso. Todas as transações e o Ledger Imutável foram preservados.',
+            });
+            await fetchOverview();
+        } catch (err: any) {
+            setBanner({
+                tone: 'danger',
+                message: err?.response?.data?.message || 'Erro ao zerar KPIs financeiros.',
+            });
+        } finally {
+            setResettingKpis(false);
+        }
+    };
+
+    const handleRestoreKpis = async () => {
+        setRestoringKpis(true);
+        try {
+            await api.post('/admin/finance/restore-kpis');
+            setBanner({
+                tone: 'info',
+                message: 'Histórico completo de KPIs restaurado.',
+            });
+            await fetchOverview();
+        } catch (err: any) {
+            setBanner({
+                tone: 'danger',
+                message: err?.response?.data?.message || 'Erro ao restaurar histórico de KPIs.',
+            });
+        } finally {
+            setRestoringKpis(false);
+        }
+    };
+
     const kpis = overview?.kpis;
     const rates: Record<string, number> = overview?.exchangeRates || {
         USD: 1,
@@ -207,9 +252,7 @@ export const AdminFinance = () => {
     const opening = Number(overview?.settings?.openingCashBalanceUsd ?? 0);
     const closing = Number(kpis?.cashBalanceUsd ?? Math.max(0, opening + inflow - outflow));
     const netMarginPct =
-        inflow > 0
-            ? Number((((inflow - outflow) / inflow) * 100).toFixed(1))
-            : Number((100 - Number(overview?.settings?.gatewayFeePercent ?? 3.5)).toFixed(1));
+        inflow > 0 ? Number((((inflow - outflow) / inflow) * 100).toFixed(1)) : 0;
 
     // Left 50%: True Waterfall Cash Flow Bar Chart
     const waterfallData = useMemo(() => {
@@ -319,16 +362,26 @@ export const AdminFinance = () => {
                 subtitle="Posição de caixa, rentabilidade e recebíveis."
                 actions={
                     <div className="flex flex-wrap items-center gap-2">
-                        {!getAdminSession()?.isAuditor && (
-                            <Button
-                                variant="outline"
-                                size="sm"
-                                isLoading={sanitizingTrials}
-                                onClick={() => void handleSanitizeTrials()}
-                                icon={<CheckCircle2 className="h-3.5 w-3.5" />}
-                            >
-                                Normalizar ($0)
-                            </Button>
+                        {!isAuditor && (
+                            <>
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    isLoading={sanitizingTrials}
+                                    onClick={() => void handleSanitizeTrials()}
+                                    icon={<CheckCircle2 className="h-3.5 w-3.5" />}
+                                >
+                                    Normalizar ($0)
+                                </Button>
+                                <Button
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => setIsResetModalOpen(true)}
+                                    icon={<RotateCcw className="h-3.5 w-3.5" />}
+                                >
+                                    Zerar KPIs
+                                </Button>
+                            </>
                         )}
                         <Button
                             variant="outline"
@@ -356,6 +409,31 @@ export const AdminFinance = () => {
                     message={banner.message}
                     onDismiss={() => setBanner(null)}
                 />
+            )}
+
+            {overview?.settings?.kpiResetAt && (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-amber-500/25 bg-amber-500/5 px-4 py-2.5 text-xs">
+                    <div className="flex items-center gap-2 text-fg">
+                        <RotateCcw className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                        <span>
+                            KPIs contabilizados desde{' '}
+                            <strong className="font-mono">
+                                {formatShortDate(overview.settings.kpiResetAt)}
+                            </strong>{' '}
+                            · Transações históricas preservadas.
+                        </span>
+                    </div>
+                    {!isAuditor && (
+                        <Button
+                            variant="outline"
+                            size="sm"
+                            isLoading={restoringKpis}
+                            onClick={() => void handleRestoreKpis()}
+                        >
+                            Restaurar Histórico
+                        </Button>
+                    )}
+                </div>
             )}
 
             {/* Navigation Tabs + Period + FX */}
@@ -761,6 +839,49 @@ export const AdminFinance = () => {
                         </Button>
                     </div>
                 </form>
+            </Modal>
+
+            <Modal
+                isOpen={isResetModalOpen}
+                onClose={() => !resettingKpis && setIsResetModalOpen(false)}
+                title="Zerar KPIs Financeiros"
+            >
+                <div className="space-y-4 text-xs text-fg-muted">
+                    <p className="leading-relaxed">
+                        Esta ação reinicia os indicadores e gráficos financeiros para{' '}
+                        <strong className="text-fg">$0.00 / 0</strong> a partir de agora: Saldo de
+                        Caixa, MRR, ARR, Receita do Período, Inadimplência, Churn e Burn Rate.
+                    </p>
+                    <div className="rounded-xl border border-emerald-500/25 bg-emerald-500/10 px-3.5 py-2.5 text-fg">
+                        <strong>Nenhuma transação, subscrição ou registo do Ledger Imutável será apagado.</strong>{' '}
+                        Todo o histórico permanece acessível nas abas Transações e Ledger Imutável.
+                    </div>
+                    <p className="text-[11px] text-fg-subtle">
+                        Pode restaurar a contabilização histórica completa a qualquer momento através
+                        do botão &ldquo;Restaurar Histórico&rdquo;.
+                    </p>
+                    <div className="flex justify-end gap-2 pt-2">
+                        <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            disabled={resettingKpis}
+                            onClick={() => setIsResetModalOpen(false)}
+                        >
+                            Cancelar
+                        </Button>
+                        <Button
+                            type="button"
+                            variant="danger"
+                            size="sm"
+                            isLoading={resettingKpis}
+                            onClick={() => void handleResetKpis()}
+                            icon={<RotateCcw className="h-3.5 w-3.5" />}
+                        >
+                            Confirmar e Zerar KPIs
+                        </Button>
+                    </div>
+                </div>
             </Modal>
         </div>
     );

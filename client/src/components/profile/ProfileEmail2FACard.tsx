@@ -69,11 +69,10 @@ export const ProfileEmail2FACard: React.FC = () => {
                 code: code.trim(),
             });
             if (res.data?.token) {
-                await login(res.data.token, undefined, res.data.refreshToken);
-            } else {
-                updateUser({ twoFactorEnabled: true, twoFactorMethod: 'EMAIL' });
-                await refreshProfile();
+                login(res.data.token, user?.email);
             }
+            updateUser({ twoFactorEnabled: true, twoFactorMethod: 'EMAIL' });
+            await refreshProfile();
             setStep('idle');
             setCode('');
             setFeedback({

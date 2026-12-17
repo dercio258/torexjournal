@@ -23,6 +23,9 @@ export class FinanceMonthlySettingEntity {
     @Column({ name: 'executive_note', type: 'text', nullable: true })
     executiveNote: string | null;
 
+    @Column({ name: 'kpi_reset_at', type: 'timestamptz', nullable: true })
+    kpiResetAt: Date | null;
+
     @Column({ name: 'updated_by', type: 'varchar', length: 160, nullable: true })
     updatedBy: string | null;
 
