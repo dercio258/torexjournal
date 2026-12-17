@@ -1,7 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Canvas, useFrame, useThree } from '@react-three/fiber';
-import { Stars } from '@react-three/drei';
-import * as THREE from 'three';
+import React, { useEffect, useRef, useState } from 'react';
 import {
     init,
     dispose,
@@ -14,53 +11,6 @@ import {
 
 export interface EarthHorizonBackgroundProps {
     className?: string;
-}
-
-interface LoadedEarthTextures {
-    day: THREE.Texture;
-    night: THREE.Texture;
-    clouds: THREE.Texture;
-    specular: THREE.Texture;
-    normal: THREE.Texture;
-}
-
-const TEXTURE_PATHS = {
-    day: '/textures/earth/earth_atmos_2048.jpg',
-    night: '/textures/earth/earth_lights_2048.png',
-    clouds: '/textures/earth/earth_clouds_1024.png',
-    specular: '/textures/earth/earth_specular_2048.jpg',
-    normal: '/textures/earth/earth_normal_2048.jpg',
-} as const;
-
-const EARTH_RADIUS = 9.2;
-const ATMOSPHERE_SCALE = 1.036;
-const SUN_DIRECTION = new THREE.Vector3(0.10, 0.28, -0.95).normalize();
-
-function canRunHardwareWebGL(): boolean {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return false;
-    try {
-        const nav = navigator as Navigator & { deviceMemory?: number };
-        if (typeof nav.deviceMemory === 'number' && nav.deviceMemory < 2) {
-            return false;
-        }
-
-        const canvas = document.createElement('canvas');
-        const gl =
-            canvas.getContext('webgl2', { powerPreference: 'high-performance' }) ||
-            canvas.getContext('webgl', { powerPreference: 'high-performance' });
-        if (!gl) return false;
-
-        const debugExt = gl.getExtension('WEBGL_debug_renderer_info');
-        if (debugExt) {
-            const rendererInfo = String(gl.getParameter(debugExt.UNMASKED_RENDERER_WEBGL) || '');
-            if (/SwiftShader|llvmpipe|Software|Microsoft Basic Render/i.test(rendererInfo)) {
-                return false;
-            }
-        }
-        return true;
-    } catch {
-        return false;
-    }
 }
 
 /* ============================================================================
@@ -459,349 +409,45 @@ const BacktestReplayCandleLayer: React.FC<{
 };
 
 /* ============================================================================
-   GLSL SHADERS — Ultra-Discreet Dark Obsidian Globe & Subtle Sapphire Rim
+   ZERO-WEBGL CSS ORBITAL HORIZON LAYER
+   Replaces the heavy Three.js WebGL scene (~888 KB) with pure GPU-composited
+   CSS gradients, subtle starfield speckles, and atmospheric sapphire rim glow.
    ============================================================================ */
 
-const earthSurfaceVertexShader = /* glsl */ `
-    varying vec2 vUv;
-    varying vec3 vWorldNormal;
-    varying vec3 vWorldPosition;
-
-    void main() {
-        vUv = uv;
-        vec4 worldPos = modelMatrix * vec4(position, 1.0);
-        vWorldPosition = worldPos.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * worldPos;
-    }
-`;
-
-const earthSurfaceFragmentShader = /* glsl */ `
-    uniform sampler2D uDayMap;
-    uniform sampler2D uNightMap;
-    uniform sampler2D uCloudsMap;
-    uniform sampler2D uSpecularMap;
-    uniform sampler2D uNormalMap;
-    uniform vec3 uSunDirection;
-    uniform float uCloudUvShift;
-
-    varying vec2 vUv;
-    varying vec3 vWorldNormal;
-    varying vec3 vWorldPosition;
-
-    void main() {
-        vec3 viewDir = normalize(cameraPosition - vWorldPosition);
-        vec3 baseNormal = normalize(vWorldNormal);
-
-        vec3 normalTex = texture2D(uNormalMap, vUv).xyz * 2.0 - 1.0;
-        vec3 perturbedNormal = normalize(baseNormal + normalTex * 0.04);
-
-        float sunOrientation = dot(perturbedNormal, uSunDirection);
-        float polarMask = smoothstep(0.76, 0.92, vUv.y) + (1.0 - smoothstep(0.08, 0.24, vUv.y));
-
-        vec3 rawDay = texture2D(uDayMap, vUv).rgb;
-        float specularMask = texture2D(uSpecularMap, vUv).r;
-
-        vec2 cloudUv = vec2(fract(vUv.x + uCloudUvShift), vUv.y);
-        float cloudCover = texture2D(uCloudsMap, cloudUv).r * (1.0 - polarMask * 0.80);
-
-        vec3 oceanShadow = vec3(0.004, 0.009, 0.022);
-        vec3 landShadow = rawDay * vec3(0.014, 0.024, 0.048) + vec3(0.005, 0.011, 0.026);
-        vec3 baseDark = mix(landShadow, oceanShadow, specularMask * 0.88);
-
-        float rimDayFactor = smoothstep(0.12, 0.55, sunOrientation);
-        vec3 subtleRimDay = mix(landShadow, vec3(0.02, 0.07, 0.18), 0.65) * (1.0 + rimDayFactor);
-
-        vec3 nightTex = texture2D(uNightMap, vUv).rgb;
-        float nightLum = dot(nightTex, vec3(0.299, 0.587, 0.114));
-        float cityClusters = smoothstep(0.30, 0.88, nightLum) * (1.0 - polarMask);
-        float nightSideMask = 1.0 - smoothstep(-0.08, 0.16, sunOrientation);
-        vec3 cityColor = vec3(0.95, 0.76, 0.44) * cityClusters * 0.28 * nightSideMask * (1.0 - cloudCover * 0.65);
-
-        vec3 color = mix(baseDark, subtleRimDay, rimDayFactor * 0.55) + cityColor;
-
-        float viewCos = clamp(dot(viewDir, baseNormal), 0.0, 1.0);
-        float thinRim = pow(1.0 - viewCos, 10.5);
-        float rimSun = smoothstep(-0.45, 0.55, dot(baseNormal, uSunDirection));
-        vec3 rimTint = mix(vec3(0.04, 0.16, 0.48), vec3(0.18, 0.48, 0.95), rimSun);
-        color += rimTint * thinRim * 0.52;
-
-        float verticalFade = smoothstep(-2.45, -1.55, vWorldPosition.y);
-        color *= mix(0.25, 1.0, verticalFade);
-
-        gl_FragColor = vec4(color, 1.0);
-    }
-`;
-
-const earthCloudsVertexShader = /* glsl */ `
-    varying vec2 vUv;
-    varying vec3 vWorldNormal;
-    varying vec3 vWorldPosition;
-
-    void main() {
-        vUv = uv;
-        vec4 worldPos = modelMatrix * vec4(position, 1.0);
-        vWorldPosition = worldPos.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * worldPos;
-    }
-`;
-
-const earthCloudsFragmentShader = /* glsl */ `
-    uniform sampler2D uCloudsMap;
-    uniform vec3 uSunDirection;
-
-    varying vec2 vUv;
-    varying vec3 vWorldNormal;
-    varying vec3 vWorldPosition;
-
-    void main() {
-        vec3 normal = normalize(vWorldNormal);
-        vec3 viewDir = normalize(cameraPosition - vWorldPosition);
-
-        float polarMask = smoothstep(0.76, 0.92, vUv.y) + (1.0 - smoothstep(0.08, 0.24, vUv.y));
-        float rawCloud = texture2D(uCloudsMap, vUv).r * (1.0 - polarMask * 0.85);
-        float cloudShape = smoothstep(0.22, 0.85, rawCloud);
-
-        float viewCos = clamp(dot(viewDir, normal), 0.0, 1.0);
-        float horizonProximity = pow(1.0 - viewCos, 5.0);
-        float sunOrientation = smoothstep(-0.15, 0.45, dot(normal, uSunDirection));
-
-        vec3 cloudColor = mix(vec3(0.03, 0.09, 0.22), vec3(0.22, 0.50, 0.92), horizonProximity * sunOrientation);
-        float alpha = cloudShape * (0.025 + 0.13 * horizonProximity);
-
-        gl_FragColor = vec4(cloudColor, alpha);
-    }
-`;
-
-const atmosphereVertexShader = /* glsl */ `
-    varying vec3 vWorldNormal;
-    varying vec3 vWorldPosition;
-
-    void main() {
-        vec4 worldPos = modelMatrix * vec4(position, 1.0);
-        vWorldPosition = worldPos.xyz;
-        vWorldNormal = normalize(mat3(modelMatrix) * normal);
-        gl_Position = projectionMatrix * viewMatrix * worldPos;
-    }
-`;
-
-const atmosphereFragmentShader = /* glsl */ `
-    uniform vec3 uSunDirection;
-
-    varying vec3 vWorldNormal;
-    varying vec3 vWorldPosition;
-
-    void main() {
-        vec3 viewDir = normalize(cameraPosition - vWorldPosition);
-        vec3 normal = normalize(vWorldNormal);
-
-        float viewDot = clamp(dot(viewDir, -normal), 0.0, 1.0);
-        float limbProgress = clamp(viewDot / 0.265, 0.0, 1.0);
-        float intensity = pow(limbProgress, 3.2);
-
-        float sunAmount = smoothstep(-0.45, 0.55, dot(normal, uSunDirection));
-
-        vec3 midnightBlue = vec3(0.03, 0.12, 0.42);
-        vec3 horizonSapphire = vec3(0.14, 0.40, 0.88);
-        vec3 glowColor = mix(midnightBlue, horizonSapphire, sunAmount);
-
-        vec3 finalGlow = glowColor * intensity * (0.28 + 0.34 * sunAmount);
-        gl_FragColor = vec4(finalGlow, 1.0);
-    }
-`;
-
-const solarCoronaVertexShader = /* glsl */ `
-    varying vec2 vUv;
-    void main() {
-        vUv = uv;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-`;
-
-const solarCoronaFragmentShader = /* glsl */ `
-    varying vec2 vUv;
-
-    void main() {
-        vec2 centered = (vUv - vec2(0.5, 0.5)) * vec2(1.0, 2.8);
-        float dist = length(centered);
-
-        float bloom = exp(-dist * dist * 5.2);
-        float edgeMask = smoothstep(0.5, 0.16, length(vUv - vec2(0.5)));
-
-        vec3 finalRgb = vec3(0.05, 0.18, 0.52) * (bloom * 0.22) * edgeMask;
-        gl_FragColor = vec4(finalRgb, 1.0);
-    }
-`;
-
-/* ============================================================================
-   3D ORBITAL SCENE (React Three Fiber)
-   ============================================================================ */
-
-const OrbitalEarthScene: React.FC<{
-    textures: LoadedEarthTextures;
-    reducedMotion: boolean;
-    isMobile: boolean;
-}> = ({ textures, reducedMotion, isMobile }) => {
-    const { camera, size } = useThree();
-    const earthMeshRef = useRef<THREE.Mesh>(null);
-    const cloudsMeshRef = useRef<THREE.Mesh>(null);
-    const starsGroupRef = useRef<THREE.Group>(null);
-
-    const segments = isMobile ? 64 : 112;
-    const aspect = size.width / Math.max(size.height, 1);
-
-    const planetScale = aspect < 1 ? Math.max(0.72, aspect * 0.90) : 1;
-    const planetY = aspect < 1 ? -10.75 * planetScale - 0.35 : -10.92;
-
-    useEffect(() => {
-        camera.position.set(0, 0.35, 5.6);
-        camera.lookAt(0, -0.55, 0);
-        camera.updateProjectionMatrix();
-    }, [camera, size.width, size.height]);
-
-    const surfaceUniforms = useMemo(
-        () => ({
-            uDayMap: { value: textures.day },
-            uNightMap: { value: textures.night },
-            uCloudsMap: { value: textures.clouds },
-            uSpecularMap: { value: textures.specular },
-            uNormalMap: { value: textures.normal },
-            uSunDirection: { value: SUN_DIRECTION },
-            uCloudUvShift: { value: 0 },
-        }),
-        [textures]
-    );
-
-    const cloudUniforms = useMemo(
-        () => ({
-            uCloudsMap: { value: textures.clouds },
-            uSunDirection: { value: SUN_DIRECTION },
-        }),
-        [textures]
-    );
-
-    const atmosphereUniforms = useMemo(
-        () => ({
-            uSunDirection: { value: SUN_DIRECTION },
-        }),
-        []
-    );
-
-    useFrame((_, delta) => {
-        if (reducedMotion) return;
-        const clampedDelta = Math.min(delta, 0.05);
-
-        const earthSpeed = 0.0065;
-        const cloudSpeed = 0.0105;
-
-        if (earthMeshRef.current) {
-            earthMeshRef.current.rotation.y += clampedDelta * earthSpeed;
-        }
-        if (cloudsMeshRef.current) {
-            cloudsMeshRef.current.rotation.y += clampedDelta * cloudSpeed;
-        }
-        if (earthMeshRef.current && cloudsMeshRef.current) {
-            const deltaAngle = cloudsMeshRef.current.rotation.y - earthMeshRef.current.rotation.y;
-            surfaceUniforms.uCloudUvShift.value = -deltaAngle / (Math.PI * 2);
-        }
-        if (starsGroupRef.current) {
-            starsGroupRef.current.rotation.y += clampedDelta * 0.0012;
-        }
-    });
-
-    return (
-        <>
-            <group ref={starsGroupRef}>
-                <Stars
-                    radius={105}
-                    depth={50}
-                    count={isMobile ? 420 : 850}
-                    factor={1.65}
-                    saturation={0.08}
-                    fade
-                    speed={reducedMotion ? 0 : 0.16}
-                />
-            </group>
-
-            <mesh position={[0, -1.72, -1.6]} renderOrder={0}>
-                <planeGeometry args={[14.0 * planetScale, 4.2 * planetScale]} />
-                <shaderMaterial
-                    vertexShader={solarCoronaVertexShader}
-                    fragmentShader={solarCoronaFragmentShader}
-                    transparent
-                    depthWrite={false}
-                    blending={THREE.AdditiveBlending}
-                />
-            </mesh>
-
-            <group
-                position={[0, planetY, 0]}
-                scale={planetScale}
-                rotation={[1.12, 0, -0.05]}
-            >
-                <mesh ref={earthMeshRef} rotation={[0, -1.68, 0]} renderOrder={1}>
-                    <sphereGeometry args={[EARTH_RADIUS, segments, segments]} />
-                    <shaderMaterial
-                        vertexShader={earthSurfaceVertexShader}
-                        fragmentShader={earthSurfaceFragmentShader}
-                        uniforms={surfaceUniforms}
-                    />
-                </mesh>
-
-                <mesh ref={cloudsMeshRef} rotation={[0, -1.68, 0]} renderOrder={2}>
-                    <sphereGeometry args={[EARTH_RADIUS * 1.0035, segments, segments]} />
-                    <shaderMaterial
-                        vertexShader={earthCloudsVertexShader}
-                        fragmentShader={earthCloudsFragmentShader}
-                        uniforms={cloudUniforms}
-                        transparent
-                        depthWrite={false}
-                    />
-                </mesh>
-
-                <mesh renderOrder={3}>
-                    <sphereGeometry args={[EARTH_RADIUS * ATMOSPHERE_SCALE, segments, segments]} />
-                    <shaderMaterial
-                        vertexShader={atmosphereVertexShader}
-                        fragmentShader={atmosphereFragmentShader}
-                        uniforms={atmosphereUniforms}
-                        side={THREE.BackSide}
-                        transparent
-                        depthTest
-                        depthWrite={false}
-                        blending={THREE.AdditiveBlending}
-                    />
-                </mesh>
-            </group>
-        </>
-    );
-};
-
-/* ============================================================================
-   STATIC FALLBACK
-   ============================================================================ */
-
-const StaticEarthHorizonFallback: React.FC<{ hidden?: boolean }> = ({ hidden = false }) => (
-    <div
-        aria-hidden="true"
-        className={`pointer-events-none absolute inset-0 overflow-hidden bg-[#02040A] transition-opacity duration-700 ${
-            hidden ? 'opacity-0' : 'opacity-100'
-        }`}
-    >
+const CssEarthHorizonLayer: React.FC<{ reducedMotion: boolean }> = ({ reducedMotion }) => (
+    <div aria-hidden="true" className="pointer-events-none absolute inset-0 overflow-hidden bg-[#02040A]">
+        {/* Deep Space Ambient Radial Glow */}
         <div
             className="absolute inset-0"
             style={{
                 background:
-                    'radial-gradient(ellipse 85% 42% at 50% 90%, rgba(29, 78, 216, 0.16) 0%, rgba(5, 12, 28, 0.38) 48%, #02040A 78%)',
+                    'radial-gradient(ellipse 85% 44% at 50% 88%, rgba(29, 78, 216, 0.22) 0%, rgba(16, 185, 129, 0.08) 28%, rgba(5, 12, 28, 0.42) 52%, #02040A 80%)',
             }}
         />
+        {/* Subtle Starfield Dots */}
+        <div
+            className={`absolute inset-0 opacity-35 ${reducedMotion ? '' : 'animate-pulse'}`}
+            style={{
+                animationDuration: '7s',
+                backgroundImage:
+                    'radial-gradient(1px 1px at 14% 18%, rgba(226,232,240,0.85), transparent), radial-gradient(1.5px 1.5px at 29% 11%, rgba(147,197,253,0.7), transparent), radial-gradient(1px 1px at 46% 24%, rgba(226,232,240,0.6), transparent), radial-gradient(1.5px 1.5px at 67% 14%, rgba(110,231,183,0.65), transparent), radial-gradient(1px 1px at 82% 22%, rgba(226,232,240,0.8), transparent), radial-gradient(1px 1px at 91% 31%, rgba(147,197,253,0.55), transparent)',
+            }}
+        />
+        {/* Solar Corona Bloom */}
+        <div
+            className="absolute left-1/2 top-[70%] h-40 w-[86vw] -translate-x-1/2 rounded-full blur-2xl"
+            style={{
+                background:
+                    'radial-gradient(ellipse 50% 50% at 50% 50%, rgba(59, 130, 246, 0.28) 0%, rgba(16, 185, 129, 0.10) 45%, transparent 78%)',
+            }}
+        />
+        {/* Curved Planetary Horizon Arc */}
         <div
             className="absolute left-1/2 top-[76%] h-[130vw] w-[180vw] -translate-x-1/2 rounded-[50%]"
             style={{
                 background: 'radial-gradient(circle at 50% 12%, #050E21 0%, #02050E 42%, #010206 76%)',
                 boxShadow:
-                    '0 -1px 12px rgba(96, 165, 250, 0.36), 0 -10px 48px rgba(37, 99, 235, 0.26), inset 0 3px 16px rgba(59, 130, 246, 0.20)',
+                    '0 -1px 14px rgba(96, 165, 250, 0.44), 0 -12px 54px rgba(37, 99, 235, 0.30), inset 0 3px 18px rgba(59, 130, 246, 0.24)',
             }}
         />
     </div>
@@ -813,29 +459,15 @@ const StaticEarthHorizonFallback: React.FC<{ hidden?: boolean }> = ({ hidden = f
 
 export const EarthHorizonBackground: React.FC<EarthHorizonBackgroundProps> = ({ className = '' }) => {
     const containerRef = useRef<HTMLDivElement>(null);
-    const [webglSupported, setWebglSupported] = useState<boolean>(true);
     const [reducedMotion, setReducedMotion] = useState<boolean>(false);
-    const [isMobile, setIsMobile] = useState<boolean>(false);
     const [inView, setInView] = useState<boolean>(true);
-    const [textures, setTextures] = useState<LoadedEarthTextures | null>(null);
 
     useEffect(() => {
-        setWebglSupported(canRunHardwareWebGL());
-
         const mqMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-        const mqMobile = window.matchMedia('(max-width: 767px)');
         setReducedMotion(mqMotion.matches);
-        setIsMobile(mqMobile.matches);
-
         const onMotionChange = (e: MediaQueryListEvent) => setReducedMotion(e.matches);
-        const onMobileChange = (e: MediaQueryListEvent) => setIsMobile(e.matches);
         mqMotion.addEventListener('change', onMotionChange);
-        mqMobile.addEventListener('change', onMobileChange);
-
-        return () => {
-            mqMotion.removeEventListener('change', onMotionChange);
-            mqMobile.removeEventListener('change', onMobileChange);
-        };
+        return () => mqMotion.removeEventListener('change', onMotionChange);
     }, []);
 
     useEffect(() => {
@@ -850,87 +482,13 @@ export const EarthHorizonBackground: React.FC<EarthHorizonBackgroundProps> = ({ 
         return () => observer.disconnect();
     }, []);
 
-    useEffect(() => {
-        if (!webglSupported) return;
-        let cancelled = false;
-        const loader = new THREE.TextureLoader();
-
-        const loadTex = (url: string) =>
-            new Promise<THREE.Texture>((resolve, reject) => {
-                loader.load(url, resolve, undefined, reject);
-            });
-
-        let loadedList: THREE.Texture[] = [];
-
-        Promise.all([
-            loadTex(TEXTURE_PATHS.day),
-            loadTex(TEXTURE_PATHS.night),
-            loadTex(TEXTURE_PATHS.clouds),
-            loadTex(TEXTURE_PATHS.specular),
-            loadTex(TEXTURE_PATHS.normal),
-        ])
-            .then(([day, night, clouds, specular, normal]) => {
-                if (cancelled) {
-                    [day, night, clouds, specular, normal].forEach((t) => t.dispose());
-                    return;
-                }
-                loadedList = [day, night, clouds, specular, normal];
-                loadedList.forEach((tex) => {
-                    tex.wrapS = THREE.RepeatWrapping;
-                    tex.wrapT = THREE.ClampToEdgeWrapping;
-                    tex.minFilter = THREE.LinearMipmapLinearFilter;
-                    tex.magFilter = THREE.LinearFilter;
-                    tex.anisotropy = 4;
-                    tex.needsUpdate = true;
-                });
-
-                setTextures({ day, night, clouds, specular, normal });
-            })
-            .catch(() => {
-                if (!cancelled) {
-                    setWebglSupported(false);
-                }
-            });
-
-        return () => {
-            cancelled = true;
-            loadedList.forEach((t) => t.dispose());
-        };
-    }, [webglSupported]);
-
-    const ready = webglSupported && textures !== null;
-
     return (
         <div
             ref={containerRef}
             aria-hidden="true"
             className={`pointer-events-none absolute inset-0 z-0 select-none overflow-hidden bg-[#02040A] ${className}`}
         >
-            <StaticEarthHorizonFallback hidden={ready} />
-
-            {ready && textures && (
-                <div className="pointer-events-none absolute inset-0 z-[5]">
-                    <Canvas
-                        dpr={isMobile ? [1, 1.35] : [1, 1.85]}
-                        frameloop={inView && !reducedMotion ? 'always' : 'demand'}
-                        camera={{ fov: 36, near: 0.1, far: 260, position: [0, 0.35, 5.6] }}
-                        gl={{
-                            antialias: true,
-                            alpha: true,
-                            powerPreference: 'high-performance',
-                            stencil: false,
-                            toneMapping: THREE.NoToneMapping,
-                        }}
-                        style={{ pointerEvents: 'none' }}
-                    >
-                        <OrbitalEarthScene
-                            textures={textures}
-                            reducedMotion={reducedMotion}
-                            isMobile={isMobile}
-                        />
-                    </Canvas>
-                </div>
-            )}
+            <CssEarthHorizonLayer reducedMotion={reducedMotion} />
 
             {/* Authentic Backtesting Replay Candlesticks (`klinecharts` engine) */}
             <BacktestReplayCandleLayer reducedMotion={reducedMotion} inView={inView} />

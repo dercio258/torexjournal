@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
+import type { ColumnDef, SortingState } from '@tanstack/react-table';
 import {
     MoreHorizontal, Download, RefreshCw, ChevronLeft, ChevronRight, Plus, FileSpreadsheet, Globe, Printer, Share2
 } from 'lucide-react';
@@ -9,7 +10,8 @@ import { useAccount } from '../context/AccountContext';
 import { useLocale } from '../context/LocaleContext';
 import { exportTradingDocument, DocumentFormat } from '../utils/documentExporter';
 import { formatTradeDateTime, formatTradeTime, getUserTimeZone, getUserUtcOffsetLabel } from '../utils/timezone';
-import { Skeleton, TableRowsSkeleton } from '../components/ui/Skeleton';
+import { Skeleton } from '../components/ui/Skeleton';
+import { DataTable } from '../components/ui/DataTable';
 import {
     BehaviorMlBadge,
     extractTradeBehaviorFlags,
@@ -287,6 +289,309 @@ export const Trades = () => {
         setShowShareModal(true);
     };
 
+    const utcOffsetLabel = getUserUtcOffsetLabel();
+
+    const tableSorting = useMemo<SortingState>(() => {
+        if (sortOption === 'date-desc') return [{ id: 'time', desc: true }];
+        if (sortOption === 'date-asc') return [{ id: 'time', desc: false }];
+        if (sortOption === 'profit-desc') return [{ id: 'profit', desc: true }];
+        if (sortOption === 'profit-asc') return [{ id: 'profit', desc: false }];
+        if (sortOption === 'volume-desc') return [{ id: 'volume', desc: true }];
+        if (sortOption === 'volume-asc') return [{ id: 'volume', desc: false }];
+        return [];
+    }, [sortOption]);
+
+    const handleTableSortingChange = (
+        updater: SortingState | ((old: SortingState) => SortingState),
+    ) => {
+        const next = typeof updater === 'function' ? updater(tableSorting) : updater;
+        const first = next[0];
+        if (!first) {
+            setSortOption('date-desc');
+        } else if (first.id === 'time') {
+            setSortOption(first.desc ? 'date-desc' : 'date-asc');
+        } else if (first.id === 'profit') {
+            setSortOption(first.desc ? 'profit-desc' : 'profit-asc');
+        } else if (first.id === 'volume') {
+            setSortOption(first.desc ? 'volume-desc' : 'volume-asc');
+        }
+        setCurrentPage(1);
+    };
+
+    const columns = useMemo<ColumnDef<Trade, any>[]>(() => {
+        const cols: ColumnDef<Trade, any>[] = [];
+
+        if (isConsolidated) {
+            cols.push({
+                id: 'accountName',
+                accessorKey: 'accountName',
+                enableSorting: false,
+                header: isEn ? 'Account' : 'Conta',
+                meta: {
+                    label: isEn ? 'Account' : 'Conta',
+                    headerClassName: 'whitespace-nowrap',
+                    cellClassName: 'whitespace-nowrap',
+                },
+                cell: ({ row }) => (
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-surface-2 text-fg-muted border border-line-subtle">
+                        {row.original.accountName || (isEn ? 'Primary' : 'Principal')}
+                    </span>
+                ),
+            });
+        }
+
+        cols.push(
+            {
+                id: 'ticket',
+                accessorKey: 'ticket',
+                enableSorting: false,
+                header: 'Ticket',
+                meta: {
+                    label: 'Ticket',
+                    headerClassName: 'whitespace-nowrap',
+                    cellClassName: 'text-fg-subtle font-mono tabular-nums',
+                },
+                cell: ({ row }) => `#${row.original.ticket ?? row.original.id}`,
+            },
+            {
+                id: 'time',
+                accessorFn: (row) => row.openTime || row.closeTime,
+                header: () => (
+                    <span>
+                        {isEn ? 'Time' : 'Horário'}{' '}
+                        <span className="text-[9px] font-mono text-fg-subtle/80">({utcOffsetLabel})</span>
+                    </span>
+                ),
+                meta: {
+                    label: isEn ? 'Time' : 'Horário',
+                    headerClassName: 'whitespace-nowrap',
+                    cellClassName: 'text-fg-muted whitespace-nowrap tabular-nums',
+                },
+                cell: ({ row }) => {
+                    const trade = row.original;
+                    const isOpenPos = (trade.status || '').toUpperCase() === 'OPEN';
+                    return (
+                        <>
+                            <div>{formatTradeDateTime(trade.openTime || trade.closeTime)}</div>
+                            {!isOpenPos &&
+                                trade.openTime &&
+                                trade.closeTime &&
+                                trade.closeTime !== trade.openTime && (
+                                    <div className="text-[10px] text-fg-subtle">
+                                        {isEn ? 'Exit:' : 'Fecho:'}{' '}
+                                        {formatTradeTime(trade.closeTime, { includeSeconds: true })}
+                                    </div>
+                                )}
+                        </>
+                    );
+                },
+            },
+            {
+                id: 'symbol',
+                accessorKey: 'symbol',
+                enableSorting: false,
+                header: isEn ? 'Symbol' : 'Símbolo',
+                meta: {
+                    label: isEn ? 'Symbol' : 'Símbolo',
+                    headerClassName: 'whitespace-nowrap',
+                    cellClassName: 'font-bold text-fg',
+                },
+            },
+            {
+                id: 'type',
+                accessorKey: 'type',
+                enableSorting: false,
+                header: isEn ? 'Side' : 'Tipo',
+                meta: {
+                    label: isEn ? 'Side' : 'Tipo',
+                    headerClassName: 'whitespace-nowrap',
+                },
+                cell: ({ row }) => {
+                    const type = row.original.type;
+                    return (
+                        <span
+                            className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
+                                type === 'BUY'
+                                    ? 'bg-accent/10 text-accent-fg border-accent/20'
+                                    : 'bg-danger/10 text-danger-fg border-danger/20'
+                            }`}
+                        >
+                            {type}
+                        </span>
+                    );
+                },
+            },
+            {
+                id: 'volume',
+                accessorKey: 'volume',
+                header: isEn ? 'Size' : 'Volume',
+                meta: {
+                    label: isEn ? 'Size' : 'Volume',
+                    headerClassName: 'whitespace-nowrap',
+                    cellClassName: 'text-fg-muted font-mono tabular-nums',
+                },
+                cell: ({ row }) => row.original.volume.toFixed(2),
+            },
+            {
+                id: 'openPrice',
+                accessorKey: 'openPrice',
+                enableSorting: false,
+                header: isEn ? 'Entry Price' : 'Preço Ent.',
+                meta: {
+                    label: isEn ? 'Entry Price' : 'Preço Ent.',
+                    headerClassName: 'whitespace-nowrap text-right',
+                    cellClassName: 'text-right font-mono tabular-nums text-fg-muted',
+                },
+            },
+            {
+                id: 'closePrice',
+                accessorKey: 'closePrice',
+                enableSorting: false,
+                header: isEn ? 'Exit Price' : 'Preço Saída',
+                meta: {
+                    label: isEn ? 'Exit Price' : 'Preço Saída',
+                    headerClassName: 'whitespace-nowrap text-right',
+                    cellClassName: 'text-right font-mono tabular-nums text-fg-muted',
+                },
+                cell: ({ row }) => row.original.closePrice || '-',
+            },
+            {
+                id: 'fees',
+                accessorFn: (row) => row.commission + row.swap,
+                enableSorting: false,
+                header: isEn ? 'Comm / Swap' : 'Comiss/Swap',
+                meta: {
+                    label: isEn ? 'Comm / Swap' : 'Comiss/Swap',
+                    headerClassName: 'whitespace-nowrap text-right',
+                    cellClassName: 'text-right font-mono tabular-nums text-fg-subtle',
+                },
+                cell: ({ row }) => (row.original.commission + row.original.swap).toFixed(2),
+            },
+            {
+                id: 'outcome',
+                enableSorting: false,
+                header: isEn ? 'Outcome' : 'Resultado',
+                meta: {
+                    label: isEn ? 'Outcome' : 'Resultado',
+                    headerClassName: 'whitespace-nowrap text-center',
+                    cellClassName: 'text-center',
+                },
+                cell: ({ row }) => {
+                    const trade = row.original;
+                    const isOpenPos = (trade.status || '').toUpperCase() === 'OPEN';
+                    if (isOpenPos) {
+                        return (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-surface-2 text-fg border border-line">
+                                {isEn ? 'OPEN' : 'ABERTA'}
+                            </span>
+                        );
+                    }
+                    if (trade.profit > 0) {
+                        return (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-accent/10 text-accent-fg">
+                                WIN
+                            </span>
+                        );
+                    }
+                    if (trade.profit < 0) {
+                        return (
+                            <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-danger/10 text-danger-fg">
+                                LOSS
+                            </span>
+                        );
+                    }
+                    return <span className="text-fg-subtle">—</span>;
+                },
+            },
+            {
+                id: 'mlBehavior',
+                enableSorting: false,
+                header: isEn ? 'ML Behavior' : 'Comportamento IA',
+                meta: {
+                    label: isEn ? 'ML Behavior' : 'Comportamento IA',
+                    headerClassName: 'whitespace-nowrap text-center',
+                    cellClassName: 'text-center',
+                },
+                cell: ({ row }) => {
+                    const trade = row.original;
+                    const isOpenPos = (trade.status || '').toUpperCase() === 'OPEN';
+                    if (isOpenPos) {
+                        return <span className="text-[10px] text-fg-subtle">—</span>;
+                    }
+                    return (
+                        <BehaviorMlBadge
+                            ml={trade.behavioralMl}
+                            feedback={trade.behavioralFeedback}
+                            isEn={isEn}
+                            compact
+                            hideWhenClean={false}
+                        />
+                    );
+                },
+            },
+            {
+                id: 'profit',
+                accessorKey: 'profit',
+                header: isEn ? 'Net P&L' : 'PnL Líquido',
+                meta: {
+                    label: isEn ? 'Net P&L' : 'PnL Líquido',
+                    headerClassName: 'whitespace-nowrap text-right',
+                    cellClassName: 'text-right font-semibold font-mono tabular-nums',
+                },
+                cell: ({ row }) => {
+                    const trade = row.original;
+                    return (
+                        <div className={trade.profit >= 0 ? 'text-accent-fg' : 'text-danger-fg'}>
+                            <div>
+                                {trade.profit >= 0 ? '+' : ''}
+                                {trade.profit.toFixed(2)}
+                            </div>
+                            {trade.netProfit !== undefined &&
+                                Math.abs(trade.netProfit - trade.profit) > 0.005 && (
+                                    <div className="text-[10px] font-normal text-fg-subtle">
+                                        {isEn ? 'Net:' : 'Líq:'}{' '}
+                                        {trade.netProfit >= 0 ? '+' : ''}
+                                        {trade.netProfit.toFixed(2)}
+                                    </div>
+                                )}
+                        </div>
+                    );
+                },
+            },
+            {
+                id: 'actions',
+                enableSorting: false,
+                enableHiding: false,
+                header: isEn ? 'Actions' : 'Ações',
+                meta: {
+                    headerClassName: 'whitespace-nowrap text-center',
+                    cellClassName: 'text-center',
+                },
+                cell: ({ row }) => {
+                    const trade = row.original;
+                    const isOpenPos = (trade.status || '').toUpperCase() === 'OPEN';
+                    return (
+                        <button
+                            type="button"
+                            onClick={(e) => {
+                                e.stopPropagation();
+                                if (!isOpenPos && trade.id) {
+                                    navigate(`/trades/${trade.id}`);
+                                }
+                            }}
+                            className="p-1 hover:bg-surface-2 text-fg-subtle hover:text-fg rounded-md transition-colors cursor-pointer"
+                            title={isEn ? 'Trade Details' : 'Ver detalhes'}
+                        >
+                            <MoreHorizontal size={14} />
+                        </button>
+                    );
+                },
+            },
+        );
+
+        return cols;
+    }, [isConsolidated, isEn, navigate, utcOffsetLabel]);
+
     return (
         <div className="space-y-3 animate-in fade-in duration-300">
             <BehaviorReviewQueue accountId={isConsolidated ? 'all' : selectedAccountId} isEn={isEn} />
@@ -465,133 +770,42 @@ export const Trades = () => {
 
             {/* Trades Table */}
             <div className="bg-surface border border-line rounded-xl overflow-hidden">
-                <div className="overflow-x-auto">
-                    <table className="w-full text-left border-collapse text-xs">
-                        <thead className="bg-canvas-subtle border-b border-line-subtle text-[10px] text-fg-subtle uppercase tracking-wider font-semibold">
-                            <tr>
-                                {isConsolidated && <th className="px-3.5 py-2.5 whitespace-nowrap">{isEn ? 'Account' : 'Conta'}</th>}
-                                <th className="px-3.5 py-2.5 whitespace-nowrap">Ticket</th>
-                                <th className="px-3.5 py-2.5 whitespace-nowrap">
-                                    {isEn ? 'Time' : 'Horário'} <span className="text-[9px] font-mono text-fg-subtle/80">({getUserUtcOffsetLabel()})</span>
-                                </th>
-                                <th className="px-3.5 py-2.5 whitespace-nowrap">{isEn ? 'Symbol' : 'Símbolo'}</th>
-                                <th className="px-3.5 py-2.5 whitespace-nowrap">{isEn ? 'Side' : 'Tipo'}</th>
-                                <th className="px-3.5 py-2.5 whitespace-nowrap">{isEn ? 'Size' : 'Volume'}</th>
-                                <th className="px-3.5 py-2.5 whitespace-nowrap text-right">{isEn ? 'Entry Price' : 'Preço Ent.'}</th>
-                                <th className="px-3.5 py-2.5 whitespace-nowrap text-right">{isEn ? 'Exit Price' : 'Preço Saída'}</th>
-                                <th className="px-3.5 py-2.5 whitespace-nowrap text-right">{isEn ? 'Comm / Swap' : 'Comiss/Swap'}</th>
-                                <th className="px-3.5 py-2.5 whitespace-nowrap text-center">{isEn ? 'Outcome' : 'Resultado'}</th>
-                                <th className="px-3.5 py-2.5 whitespace-nowrap text-center">{isEn ? 'ML Behavior' : 'Comportamento IA'}</th>
-                                <th className="px-3.5 py-2.5 whitespace-nowrap text-right">{isEn ? 'Net P&L' : 'PnL Líquido'}</th>
-                                <th className="px-3.5 py-2.5 whitespace-nowrap text-center">{isEn ? 'Actions' : 'Ações'}</th>
-                            </tr>
-                        </thead>
-                        <tbody className="divide-y divide-line-subtle">
-                            {isLoading ? (
-                                <TableRowsSkeleton columns={isConsolidated ? 13 : 12} rows={10} />
-                            ) : paginatedTrades.length === 0 ? (
-                                <tr>
-                                    <td colSpan={isConsolidated ? 13 : 12} className="p-10 text-center">
-                                        <div className="flex flex-col items-center justify-center gap-2.5">
-                                            <p className="text-fg-muted text-xs">{isEn ? 'No executions match the selected filters.' : 'Nenhum trade encontrado com os filtros selecionados.'}</p>
-                                            <button
-                                                onClick={() => navigate('/add-trades')}
-                                                className="flex items-center gap-1.5 px-3 py-1.5 bg-accent/10 hover:bg-accent/20 text-accent-fg border border-accent/25 rounded-lg transition-colors text-xs font-semibold cursor-pointer"
-                                            >
-                                                <Plus size={13} /> {isEn ? 'Import / Add Trades' : 'Importar / Adicionar Trades'}
-                                            </button>
-                                        </div>
-                                    </td>
-                                </tr>
-                            ) : (
-                                paginatedTrades.map((trade) => {
-                                    const isOpenPos = (trade.status || '').toUpperCase() === 'OPEN';
-                                    return (
-                                        <tr
-                                            key={`${trade.status || 'CLOSED'}-${trade.id}-${trade.ticket}`}
-                                            onClick={() => {
-                                                if (!isOpenPos && trade.id) {
-                                                    navigate(`/trades/${trade.id}`);
-                                                }
-                                            }}
-                                            className="hover:bg-surface-2/50 transition-colors group cursor-pointer"
-                                        >
-                                            {isConsolidated && (
-                                                <td className="px-3.5 py-2.5 whitespace-nowrap">
-                                                    <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-surface-2 text-fg-muted border border-line-subtle">
-                                                        {trade.accountName || (isEn ? 'Primary' : 'Principal')}
-                                                    </span>
-                                                </td>
-                                            )}
-                                            <td className="px-3.5 py-2.5 text-fg-subtle font-mono tabular-nums">#{trade.ticket}</td>
-                                            <td className="px-3.5 py-2.5 text-fg-muted whitespace-nowrap tabular-nums">
-                                                <div>{formatTradeDateTime(trade.openTime || trade.closeTime)}</div>
-                                                {!isOpenPos && trade.openTime && trade.closeTime && trade.closeTime !== trade.openTime && (
-                                                    <div className="text-[10px] text-fg-subtle">
-                                                        {isEn ? 'Exit:' : 'Fecho:'} {formatTradeTime(trade.closeTime, { includeSeconds: true })}
-                                                    </div>
-                                                )}
-                                            </td>
-                                            <td className="px-3.5 py-2.5 font-bold text-fg">{trade.symbol}</td>
-                                            <td className="px-3.5 py-2.5">
-                                                <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
-                                                    trade.type === 'BUY'
-                                                        ? 'bg-accent/10 text-accent-fg border-accent/20'
-                                                        : 'bg-danger/10 text-danger-fg border-danger/20'
-                                                }`}>
-                                                    {trade.type}
-                                                </span>
-                                            </td>
-                                            <td className="px-3.5 py-2.5 text-fg-muted font-mono tabular-nums">{trade.volume.toFixed(2)}</td>
-                                            <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-fg-muted">{trade.openPrice}</td>
-                                            <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-fg-muted">{trade.closePrice || '-'}</td>
-                                            <td className="px-3.5 py-2.5 text-right font-mono tabular-nums text-fg-subtle">
-                                                {(trade.commission + trade.swap).toFixed(2)}
-                                            </td>
-                                            <td className="px-3.5 py-2.5 text-center">
-                                                {isOpenPos ? (
-                                                    <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-surface-2 text-fg border border-line">{isEn ? 'OPEN' : 'ABERTA'}</span>
-                                                ) : trade.profit > 0 ? (
-                                                    <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-accent/10 text-accent-fg">WIN</span>
-                                                ) : trade.profit < 0 ? (
-                                                    <span className="px-2 py-0.5 rounded text-[10px] font-semibold bg-danger/10 text-danger-fg">LOSS</span>
-                                                ) : (
-                                                    <span className="text-fg-subtle">—</span>
-                                                )}
-                                            </td>
-                                            <td className="px-3.5 py-2.5 text-center">
-                                                {isOpenPos ? (
-                                                    <span className="text-[10px] text-fg-subtle">—</span>
-                                                ) : (
-                                                    <BehaviorMlBadge
-                                                        ml={trade.behavioralMl}
-                                                        feedback={trade.behavioralFeedback}
-                                                        isEn={isEn}
-                                                        compact
-                                                        hideWhenClean={false}
-                                                    />
-                                                )}
-                                            </td>
-                                            <td className={`px-3.5 py-2.5 text-right font-semibold font-mono tabular-nums ${trade.profit >= 0 ? 'text-accent-fg' : 'text-danger-fg'}`}>
-                                                <div>{trade.profit >= 0 ? '+' : ''}{trade.profit.toFixed(2)}</div>
-                                                {trade.netProfit !== undefined && Math.abs(trade.netProfit - trade.profit) > 0.005 && (
-                                                    <div className="text-[10px] font-normal text-fg-subtle">
-                                                        {isEn ? 'Net:' : 'Líq:'} {trade.netProfit >= 0 ? '+' : ''}{trade.netProfit.toFixed(2)}
-                                                    </div>
-                                                )}
-                                            </td>
-                                            <td className="px-3.5 py-2.5 text-center">
-                                                <button className="p-1 hover:bg-surface-2 text-fg-subtle hover:text-fg rounded-md transition-colors cursor-pointer">
-                                                    <MoreHorizontal size={14} />
-                                                </button>
-                                            </td>
-                                        </tr>
-                                    );
-                                })
-                            )}
-                        </tbody>
-                    </table>
-                </div>
+                <DataTable
+                    data={paginatedTrades}
+                    columns={columns}
+                    getRowId={(trade) => `${trade.status || 'CLOSED'}-${trade.id}-${trade.ticket}`}
+                    isLoading={isLoading}
+                    skeletonRows={10}
+                    manualSorting
+                    sorting={tableSorting}
+                    onSortingChange={handleTableSortingChange}
+                    enableColumnVisibility
+                    columnVisibilityLabel={isEn ? 'Columns' : 'Colunas'}
+                    virtualize
+                    virtualizeThreshold={50}
+                    onRowClick={(trade) => {
+                        const isOpenPos = (trade.status || '').toUpperCase() === 'OPEN';
+                        if (!isOpenPos && trade.id) {
+                            navigate(`/trades/${trade.id}`);
+                        }
+                    }}
+                    emptyState={
+                        <div className="flex flex-col items-center justify-center gap-2.5 py-2">
+                            <p className="text-fg-muted text-xs">
+                                {isEn
+                                    ? 'No executions match the selected filters.'
+                                    : 'Nenhum trade encontrado com os filtros selecionados.'}
+                            </p>
+                            <button
+                                onClick={() => navigate('/add-trades')}
+                                className="flex items-center gap-1.5 px-3 py-1.5 bg-accent/10 hover:bg-accent/20 text-accent-fg border border-accent/25 rounded-lg transition-colors text-xs font-semibold cursor-pointer"
+                            >
+                                <Plus size={13} />{' '}
+                                {isEn ? 'Import / Add Trades' : 'Importar / Adicionar Trades'}
+                            </button>
+                        </div>
+                    }
+                />
 
                 {/* Pagination */}
                 <div className="px-3.5 py-2.5 border-t border-line-subtle flex justify-between items-center bg-canvas-subtle/40">

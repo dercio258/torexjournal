@@ -131,8 +131,11 @@ export default defineConfig({
           if (norm.includes('chart.js') || norm.includes('react-chartjs-2')) {
             return 'vendor-chartjs';
           }
-          if (norm.includes('@tinymce')) {
-            return 'vendor-tinymce';
+          if (norm.includes('@tiptap') || norm.includes('prosemirror')) {
+            return 'vendor-tiptap';
+          }
+          if (norm.includes('@tanstack/react-table') || norm.includes('@tanstack/react-virtual')) {
+            return 'vendor-table';
           }
           if (norm.includes('socket.io-client') || norm.includes('engine.io-client') || norm.includes('protobufjs')) {
             return 'vendor-realtime';
@@ -142,12 +145,6 @@ export default defineConfig({
           }
           if (norm.includes('framer-motion')) {
             return 'vendor-motion';
-          }
-          if (norm.includes('/three/') || norm.includes('@react-three')) {
-            return 'vendor-three';
-          }
-          if (norm.includes('/gsap/')) {
-            return 'vendor-gsap';
           }
           if (
             norm.includes('/react/') ||

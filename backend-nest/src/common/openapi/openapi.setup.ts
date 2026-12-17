@@ -1,4 +1,4 @@
-import { Logger } from '@nestjs/common';
+import { LoggerService } from '@nestjs/common';
 import { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -46,7 +46,7 @@ export function buildOpenApiDocument(app: NestFastifyApplication): OpenAPIObject
 export function setupOpenApi(
     app: NestFastifyApplication,
     configService: ConfigService,
-    logger: Logger,
+    logger: LoggerService,
 ): OpenAPIObject | null {
     const isProd = (configService.get<string>('NODE_ENV') ?? process.env.NODE_ENV) === 'production';
     const flagRaw = String(configService.get<string>('ENABLE_SWAGGER') ?? '').trim().toLowerCase();
@@ -81,9 +81,10 @@ export function setupOpenApi(
                 adminAccountsService,
             });
             if (!auth.ok) {
-                reply.code(auth.status).send({
-                    statusCode: auth.status,
-                    message: auth.message,
+                const status = auth.status || 401;
+                reply.code(status).send({
+                    statusCode: status,
+                    message: auth.message || 'Não autorizado.',
                 });
                 return reply;
             }

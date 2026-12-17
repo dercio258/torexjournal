@@ -1,4 +1,4 @@
-import { Logger } from '@nestjs/common';
+import { LoggerService } from '@nestjs/common';
 import { NestFastifyApplication } from '@nestjs/platform-fastify';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
@@ -20,6 +20,14 @@ import type { AdminRoleType } from '../../admin/entities/admin-account.entity';
 
 export const BULL_BOARD_BASE_PATH = '/api/admin/queues-ui';
 
+export interface AdminFastifyAuthResult {
+    ok: boolean;
+    adminType?: AdminRoleType;
+    email?: string;
+    status?: number;
+    message?: string;
+}
+
 export async function verifyAdminFastifyRequest(
     req: any,
     deps: {
@@ -28,7 +36,7 @@ export async function verifyAdminFastifyRequest(
         redisSecurity?: RedisSecurityService;
         adminAccountsService?: AdminAccountsService;
     },
-): Promise<{ ok: true; adminType: AdminRoleType; email: string } | { ok: false; status: number; message: string }> {
+): Promise<AdminFastifyAuthResult> {
     const allowlistRaw = (deps.configService.get<string>('ADMIN_IP_ALLOWLIST') || '').trim();
     if (allowlistRaw) {
         const clientIp = extractTrustedClientIp(req);
@@ -113,7 +121,7 @@ export async function verifyAdminFastifyRequest(
 export async function setupBullBoard(
     app: NestFastifyApplication,
     configService: ConfigService,
-    logger: Logger,
+    logger: LoggerService,
 ): Promise<boolean> {
     if (process.env.MT5_DEDICATED_SERVER === 'true') {
         return false;
@@ -140,7 +148,8 @@ export async function setupBullBoard(
     serverAdapter.setBasePath(BULL_BOARD_BASE_PATH);
 
     createBullBoard({
-        queues,
+        // bullmq@5.81 widens JobProgress to include string|boolean while @bull-board/api@5.23 expects number|object
+        queues: queues as any,
         serverAdapter,
         options: {
             uiConfig: {
@@ -170,9 +179,10 @@ export async function setupBullBoard(
                     adminAccountsService,
                 });
                 if (!auth.ok) {
-                    reply.code(auth.status).send({
-                        statusCode: auth.status,
-                        message: auth.message,
+                    const status = auth.status || 401;
+                    reply.code(status).send({
+                        statusCode: status,
+                        message: auth.message || 'Não autorizado.',
                     });
                     return reply;
                 }

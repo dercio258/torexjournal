@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import type { ColumnDef } from '@tanstack/react-table';
 import {
     CheckCircle2,
     Download,
@@ -16,6 +17,7 @@ import {
 import api from '../../../api';
 import { getAdminSession } from '../../../lib/adminAuth';
 import { Button } from '../../../components/ui/Button';
+import { DataTable } from '../../../components/ui/DataTable';
 import { Modal } from '../../../components/ui/Modal';
 import {
     AdminBadge,
@@ -247,6 +249,232 @@ export const TransactionsLedger = () => {
         if (!Number.isFinite(createdMs)) return false;
         return Date.now() - createdMs <= 7 * 24 * 60 * 60 * 1000;
     };
+
+    const columns = useMemo<ColumnDef<TransactionItem, any>[]>(
+        () => [
+            {
+                id: 'createdAt',
+                accessorFn: (r) => new Date(r.createdAt).getTime(),
+                header: 'Data',
+                meta: {
+                    label: 'Data',
+                    headerClassName: 'px-4 py-3',
+                    cellClassName: 'px-4 py-3 whitespace-nowrap text-fg-muted',
+                },
+                cell: ({ row }) => formatDateTime(row.original.createdAt),
+            },
+            {
+                id: 'customerName',
+                accessorKey: 'customerName',
+                header: 'Cliente',
+                meta: {
+                    label: 'Cliente',
+                    headerClassName: 'px-4 py-3',
+                    cellClassName: 'px-4 py-3',
+                },
+                cell: ({ row }) => (
+                    <>
+                        <div className="font-semibold text-fg truncate max-w-[180px]">
+                            {row.original.customerName}
+                        </div>
+                        <div className="text-[11px] text-fg-subtle truncate max-w-[200px]">
+                            {row.original.customerEmail}
+                        </div>
+                    </>
+                ),
+            },
+            {
+                id: 'tier',
+                accessorKey: 'tier',
+                enableSorting: false,
+                header: 'Plano & Tipo',
+                meta: {
+                    label: 'Plano & Tipo',
+                    headerClassName: 'px-4 py-3',
+                    cellClassName: 'px-4 py-3',
+                },
+                cell: ({ row }) => (
+                    <>
+                        <div className="font-bold text-fg">
+                            {row.original.tier}{' '}
+                            <span className="text-[10px] font-normal text-fg-muted">
+                                ({row.original.cycle})
+                            </span>
+                        </div>
+                        <div className="text-[11px] text-fg-subtle">
+                            {TYPE_LABEL[row.original.transactionType] ||
+                                row.original.transactionType}
+                        </div>
+                    </>
+                ),
+            },
+            {
+                id: 'amountUsd',
+                accessorFn: (r) => (r.isTrial || r.isFreeTier ? 0 : Number(r.amountUsd || 0)),
+                header: 'Valor USD',
+                meta: {
+                    label: 'Valor USD',
+                    headerClassName: 'px-4 py-3',
+                    cellClassName: 'px-4 py-3 whitespace-nowrap',
+                },
+                cell: ({ row }) => {
+                    const tx = row.original;
+                    return (
+                        <>
+                            <div className="font-mono font-bold text-fg text-sm">
+                                {tx.isTrial || tx.isFreeTier ? '$0.00' : formatUsd(tx.amountUsd)}
+                            </div>
+                            {tx.localAmount !== null &&
+                                tx.localCurrency &&
+                                !tx.isTrial &&
+                                !tx.isFreeTier && (
+                                    <div className="text-[10px] font-mono text-fg-subtle">
+                                        {formatCurrencyAmount(tx.localAmount, tx.localCurrency)}
+                                    </div>
+                                )}
+                        </>
+                    );
+                },
+            },
+            {
+                id: 'paymentMethod',
+                accessorKey: 'paymentMethod',
+                enableSorting: false,
+                header: 'Método / Ref',
+                meta: {
+                    label: 'Método / Ref',
+                    headerClassName: 'px-4 py-3',
+                    cellClassName: 'px-4 py-3',
+                },
+                cell: ({ row }) => {
+                    const tx = row.original;
+                    return (
+                        <>
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                                <span className="uppercase font-semibold text-[11px] text-fg">
+                                    {tx.paymentMethod}
+                                </span>
+                                <AdminBadge
+                                    tone={GATEWAY_BADGE[tx.paymentGateway]?.tone || 'neutral'}
+                                >
+                                    {GATEWAY_BADGE[tx.paymentGateway]?.label || tx.paymentGateway}
+                                </AdminBadge>
+                            </div>
+                            <div className="font-mono text-[10px] text-fg-subtle truncate max-w-[160px]">
+                                {tx.paymentReference || '—'}
+                            </div>
+                        </>
+                    );
+                },
+            },
+            {
+                id: 'status',
+                accessorKey: 'status',
+                header: 'Status',
+                meta: {
+                    label: 'Status',
+                    headerClassName: 'px-4 py-3',
+                    cellClassName: 'px-4 py-3 whitespace-nowrap',
+                },
+                cell: ({ row }) => {
+                    const tx = row.original;
+                    const st = STATUS_BADGE[tx.status] || STATUS_BADGE.PENDING;
+                    return (
+                        <AdminBadge tone={st.tone} dot>
+                            {tx.metadata?.refund?.refunded ? 'Reembolsado' : st.label}
+                        </AdminBadge>
+                    );
+                },
+            },
+            {
+                id: 'actions',
+                enableSorting: false,
+                enableHiding: false,
+                header: 'Ações',
+                meta: {
+                    headerClassName: 'px-4 py-3 text-right',
+                    cellClassName: 'px-4 py-3 whitespace-nowrap text-right',
+                },
+                cell: ({ row }) => {
+                    const tx = row.original;
+                    return (
+                        <div className="inline-flex items-center gap-1">
+                            <button
+                                type="button"
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    setSelectedTx(tx);
+                                }}
+                                className="p-1.5 rounded-lg border border-line text-fg-muted hover:text-fg hover:bg-surface-2 cursor-pointer"
+                                title="Detalhes"
+                            >
+                                <Eye className="h-3.5 w-3.5" />
+                            </button>
+                            {isSuperAdmin && isRefundEligible7d(tx) && (
+                                <button
+                                    type="button"
+                                    disabled={actionLoadingId === tx.id}
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setRefundReason('');
+                                        setRefundTargetTx(tx);
+                                    }}
+                                    className="p-1.5 rounded-lg border border-amber-500/30 text-amber-400 hover:bg-amber-500/10 cursor-pointer"
+                                    title="Reembolsar e Remover Acesso (7d)"
+                                >
+                                    <RotateCcw className="h-3.5 w-3.5" />
+                                </button>
+                            )}
+                            {isSuperAdmin &&
+                                tx.sourceType === 'SUBSCRIPTION' &&
+                                tx.status === 'PENDING' &&
+                                tx.subscriptionId && (
+                                    <>
+                                        <button
+                                            type="button"
+                                            disabled={actionLoadingId === tx.id}
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                void handleVerifyGateway(tx);
+                                            }}
+                                            className="p-1.5 rounded-lg border border-sky-500/30 text-sky-400 hover:bg-sky-500/10 cursor-pointer"
+                                            title="Verificar no Gateway"
+                                        >
+                                            <RefreshCw className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={actionLoadingId === tx.id}
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                void handleReconcile(tx);
+                                            }}
+                                            className="p-1.5 rounded-lg border border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/10 cursor-pointer"
+                                            title="Aprovar Manualmente (Free Tier · $0.00)"
+                                        >
+                                            <ShieldCheck className="h-3.5 w-3.5" />
+                                        </button>
+                                        <button
+                                            type="button"
+                                            disabled={actionLoadingId === tx.id}
+                                            onClick={(e) => {
+                                                e.stopPropagation();
+                                                void handleCancelTx(tx);
+                                            }}
+                                            className="p-1.5 rounded-lg border border-rose-500/30 text-rose-400 hover:bg-rose-500/10 cursor-pointer"
+                                            title="Cancelar Transação"
+                                        >
+                                            <XCircle className="h-3.5 w-3.5" />
+                                        </button>
+                                    </>
+                                )}
+                        </div>
+                    );
+                },
+            },
+        ],
+        [actionLoadingId, isSuperAdmin],
+    );
 
     const handleConfirmRefund = async () => {
         if (!refundTargetTx?.subscriptionId || !isSuperAdmin) return;
@@ -527,151 +755,15 @@ export const TransactionsLedger = () => {
                     </div>
                 ) : (
                     <>
-                        <div className="overflow-x-auto">
-                            <table className="w-full text-left border-collapse">
-                                <thead>
-                                    <tr className="border-b border-line text-[11px] font-bold uppercase tracking-wider text-fg-subtle bg-surface-2/40">
-                                        <th className="px-4 py-3">Data</th>
-                                        <th className="px-4 py-3">Cliente</th>
-                                        <th className="px-4 py-3">Plano & Tipo</th>
-                                        <th className="px-4 py-3">Valor USD</th>
-                                        <th className="px-4 py-3">Método / Ref</th>
-                                        <th className="px-4 py-3">Status</th>
-                                        <th className="px-4 py-3 text-right">Ações</th>
-                                    </tr>
-                                </thead>
-                                <tbody className="divide-y divide-line text-xs">
-                                    {items.map((tx) => {
-                                        const st = STATUS_BADGE[tx.status] || STATUS_BADGE.PENDING;
-                                        return (
-                                            <tr
-                                                key={tx.id}
-                                                className="hover:bg-surface-2/40 transition-colors"
-                                            >
-                                                <td className="px-4 py-3 whitespace-nowrap text-fg-muted">
-                                                    {formatDateTime(tx.createdAt)}
-                                                </td>
-                                                <td className="px-4 py-3">
-                                                    <div className="font-semibold text-fg truncate max-w-[180px]">
-                                                        {tx.customerName}
-                                                    </div>
-                                                    <div className="text-[11px] text-fg-subtle truncate max-w-[200px]">
-                                                        {tx.customerEmail}
-                                                    </div>
-                                                </td>
-                                                <td className="px-4 py-3">
-                                                    <div className="font-bold text-fg">
-                                                        {tx.tier}{' '}
-                                                        <span className="text-[10px] font-normal text-fg-muted">
-                                                            ({tx.cycle})
-                                                        </span>
-                                                    </div>
-                                                    <div className="text-[11px] text-fg-subtle">
-                                                        {TYPE_LABEL[tx.transactionType] || tx.transactionType}
-                                                    </div>
-                                                </td>
-                                                <td className="px-4 py-3 whitespace-nowrap">
-                                                    <div className="font-mono font-bold text-fg text-sm">
-                                                        {tx.isTrial || tx.isFreeTier ? '$0.00' : formatUsd(tx.amountUsd)}
-                                                    </div>
-                                                    {tx.localAmount !== null && tx.localCurrency && !tx.isTrial && !tx.isFreeTier && (
-                                                        <div className="text-[10px] font-mono text-fg-subtle">
-                                                            {formatCurrencyAmount(tx.localAmount, tx.localCurrency)}
-                                                        </div>
-                                                    )}
-                                                </td>
-                                                <td className="px-4 py-3">
-                                                    <div className="flex items-center gap-1.5 flex-wrap">
-                                                        <span className="uppercase font-semibold text-[11px] text-fg">
-                                                            {tx.paymentMethod}
-                                                        </span>
-                                                        <AdminBadge
-                                                            tone={
-                                                                GATEWAY_BADGE[tx.paymentGateway]?.tone ||
-                                                                'neutral'
-                                                            }
-                                                        >
-                                                            {GATEWAY_BADGE[tx.paymentGateway]?.label ||
-                                                                tx.paymentGateway}
-                                                        </AdminBadge>
-                                                    </div>
-                                                    <div className="font-mono text-[10px] text-fg-subtle truncate max-w-[160px]">
-                                                        {tx.paymentReference || '—'}
-                                                    </div>
-                                                </td>
-                                                <td className="px-4 py-3 whitespace-nowrap">
-                                                    <AdminBadge tone={st.tone} dot>
-                                                        {tx.metadata?.refund?.refunded
-                                                            ? 'Reembolsado'
-                                                            : st.label}
-                                                    </AdminBadge>
-                                                </td>
-                                                <td className="px-4 py-3 whitespace-nowrap text-right">
-                                                    <div className="inline-flex items-center gap-1">
-                                                        <button
-                                                            type="button"
-                                                            onClick={() => setSelectedTx(tx)}
-                                                            className="p-1.5 rounded-lg border border-line text-fg-muted hover:text-fg hover:bg-surface-2"
-                                                            title="Detalhes"
-                                                        >
-                                                            <Eye className="h-3.5 w-3.5" />
-                                                        </button>
-                                                        {isSuperAdmin && isRefundEligible7d(tx) && (
-                                                            <button
-                                                                type="button"
-                                                                disabled={actionLoadingId === tx.id}
-                                                                onClick={() => {
-                                                                    setRefundReason('');
-                                                                    setRefundTargetTx(tx);
-                                                                }}
-                                                                className="p-1.5 rounded-lg border border-amber-500/30 text-amber-400 hover:bg-amber-500/10"
-                                                                title="Reembolsar e Remover Acesso (7d)"
-                                                            >
-                                                                <RotateCcw className="h-3.5 w-3.5" />
-                                                            </button>
-                                                        )}
-                                                        {isSuperAdmin &&
-                                                            tx.sourceType === 'SUBSCRIPTION' &&
-                                                            tx.status === 'PENDING' &&
-                                                            tx.subscriptionId && (
-                                                                <>
-                                                                    <button
-                                                                        type="button"
-                                                                        disabled={actionLoadingId === tx.id}
-                                                                        onClick={() => handleVerifyGateway(tx)}
-                                                                        className="p-1.5 rounded-lg border border-sky-500/30 text-sky-400 hover:bg-sky-500/10"
-                                                                        title="Verificar no Gateway"
-                                                                    >
-                                                                        <RefreshCw className="h-3.5 w-3.5" />
-                                                                    </button>
-                                                                    <button
-                                                                        type="button"
-                                                                        disabled={actionLoadingId === tx.id}
-                                                                        onClick={() => handleReconcile(tx)}
-                                                                        className="p-1.5 rounded-lg border border-emerald-500/30 text-emerald-400 hover:bg-emerald-500/10"
-                                                                        title="Aprovar Manualmente (Free Tier · $0.00)"
-                                                                    >
-                                                                        <ShieldCheck className="h-3.5 w-3.5" />
-                                                                    </button>
-                                                                    <button
-                                                                        type="button"
-                                                                        disabled={actionLoadingId === tx.id}
-                                                                        onClick={() => handleCancelTx(tx)}
-                                                                        className="p-1.5 rounded-lg border border-rose-500/30 text-rose-400 hover:bg-rose-500/10"
-                                                                        title="Cancelar Transação"
-                                                                    >
-                                                                        <XCircle className="h-3.5 w-3.5" />
-                                                                    </button>
-                                                                </>
-                                                            )}
-                                                    </div>
-                                                </td>
-                                            </tr>
-                                        );
-                                    })}
-                                </tbody>
-                            </table>
-                        </div>
+                        <DataTable
+                            data={items}
+                            columns={columns}
+                            getRowId={(tx) => tx.id}
+                            enableColumnVisibility
+                            columnVisibilityLabel="Colunas"
+                            headerClassName="border-line text-[11px] font-bold tracking-wider bg-surface-2/40"
+                            onRowClick={(tx) => setSelectedTx(tx)}
+                        />
 
                         {/* Pagination */}
                         <div className="flex items-center justify-between px-4 py-3 border-t border-line bg-surface-2/20 text-xs text-fg-muted">

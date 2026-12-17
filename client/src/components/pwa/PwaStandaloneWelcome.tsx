@@ -1,6 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Canvas, useFrame } from '@react-three/fiber';
-import * as THREE from 'three';
+import React, { useEffect, useState } from 'react';
 import {
     ArrowRight,
     BellRing,
@@ -19,158 +17,83 @@ import {
     subscribeUserToPush,
 } from '../../lib/pwaManager';
 
-function canRunHardwareWebGL(): boolean {
-    if (typeof window === 'undefined' || typeof document === 'undefined') return false;
-    try {
-        const nav = navigator as Navigator & { deviceMemory?: number };
-        if (typeof nav.deviceMemory === 'number' && nav.deviceMemory < 2) {
-            return false;
-        }
-        const canvas = document.createElement('canvas');
-        const gl =
-            canvas.getContext('webgl2', { powerPreference: 'high-performance' }) ||
-            canvas.getContext('webgl', { powerPreference: 'high-performance' });
-        return Boolean(gl);
-    } catch {
-        return false;
-    }
-}
-
 interface CandleSpec {
     x: number;
     open: number;
     close: number;
     high: number;
     low: number;
-    phase: number;
 }
 
 const OHLC_SERIES: CandleSpec[] = [
-    { x: -4.8, open: -0.9, close: -0.4, high: -0.2, low: -1.25, phase: 0.1 },
-    { x: -4.2, open: -0.4, close: -0.75, high: -0.25, low: -0.95, phase: 0.4 },
-    { x: -3.6, open: -0.75, close: -0.1, high: 0.1, low: -0.9, phase: 0.7 },
-    { x: -3.0, open: -0.1, close: 0.45, high: 0.65, low: -0.25, phase: 1.0 },
-    { x: -2.4, open: 0.45, close: 0.15, high: 0.7, low: -0.05, phase: 1.3 },
-    { x: -1.8, open: 0.15, close: 0.8, high: 1.05, low: 0.05, phase: 1.6 },
-    { x: -1.2, open: 0.8, close: 0.5, high: 0.95, low: 0.3, phase: 1.9 },
-    { x: -0.6, open: 0.5, close: 1.15, high: 1.35, low: 0.4, phase: 2.2 },
-    { x: 0.0, open: 1.15, close: 0.85, high: 1.4, low: 0.65, phase: 2.5 },
-    { x: 0.6, open: 0.85, close: 1.55, high: 1.75, low: 0.75, phase: 2.8 },
-    { x: 1.2, open: 1.55, close: 1.9, high: 2.15, low: 1.35, phase: 3.1 },
-    { x: 1.8, open: 1.9, close: 1.45, high: 2.05, low: 1.25, phase: 3.4 },
-    { x: 2.4, open: 1.45, close: 2.1, high: 2.35, low: 1.35, phase: 3.7 },
-    { x: 3.0, open: 2.1, close: 2.55, high: 2.75, low: 1.95, phase: 4.0 },
-    { x: 3.6, open: 2.55, close: 2.25, high: 2.8, low: 2.1, phase: 4.3 },
-    { x: 4.2, open: 2.25, close: 2.85, high: 3.05, low: 2.15, phase: 4.6 },
-    { x: 4.8, open: 2.85, close: 3.25, high: 3.55, low: 2.7, phase: 4.9 },
+    { x: 60, open: 260, close: 230, high: 215, low: 280 },
+    { x: 115, open: 230, close: 252, high: 220, low: 266 },
+    { x: 170, open: 252, close: 210, high: 196, low: 262 },
+    { x: 225, open: 210, close: 178, high: 164, low: 224 },
+    { x: 280, open: 178, close: 196, high: 165, low: 208 },
+    { x: 335, open: 196, close: 156, high: 142, low: 206 },
+    { x: 390, open: 156, close: 174, high: 148, low: 186 },
+    { x: 445, open: 174, close: 132, high: 120, low: 182 },
+    { x: 500, open: 132, close: 150, high: 118, low: 162 },
+    { x: 555, open: 150, close: 108, high: 96, low: 158 },
+    { x: 610, open: 108, close: 88, high: 74, low: 118 },
+    { x: 665, open: 88, close: 114, high: 80, low: 126 },
+    { x: 720, open: 114, close: 76, high: 62, low: 122 },
+    { x: 775, open: 76, close: 52, high: 40, low: 86 },
+    { x: 830, open: 52, close: 70, high: 42, low: 82 },
+    { x: 885, open: 70, close: 38, high: 26, low: 78 },
+    { x: 940, open: 38, close: 20, high: 10, low: 48 },
 ];
 
-const Candles3DGroup: React.FC<{ reducedMotion: boolean }> = ({ reducedMotion }) => {
-    const groupRef = useRef<THREE.Group>(null);
-    const candleRefs = useRef<(THREE.Group | null)[]>([]);
-
-    const { bullBodyMat, bearBodyMat, wickBullMat, wickBearMat, maGeometry, maMaterial } = useMemo(() => {
-        const bullBodyMat = new THREE.MeshStandardMaterial({
-            color: '#10b981',
-            emissive: '#059669',
-            emissiveIntensity: 0.55,
-            roughness: 0.25,
-            metalness: 0.25,
-        });
-        const bearBodyMat = new THREE.MeshStandardMaterial({
-            color: '#f43f5e',
-            emissive: '#be123c',
-            emissiveIntensity: 0.45,
-            roughness: 0.3,
-            metalness: 0.2,
-        });
-        const wickBullMat = new THREE.MeshStandardMaterial({
-            color: '#6ee7b7',
-            emissive: '#10b981',
-            emissiveIntensity: 0.3,
-        });
-        const wickBearMat = new THREE.MeshStandardMaterial({
-            color: '#fda4af',
-            emissive: '#f43f5e',
-            emissiveIntensity: 0.25,
-        });
-
-        const curvePoints = OHLC_SERIES.map(
-            (c, i) => new THREE.Vector3(c.x, (c.open + c.close) * 0.5 + 0.15, Math.sin(i * 0.4) * 0.3),
-        );
-        const curve = new THREE.CatmullRomCurve3(curvePoints);
-        const maGeometry = new THREE.TubeGeometry(curve, 80, 0.045, 10, false);
-        const maMaterial = new THREE.MeshBasicMaterial({
-            color: '#38bdf8',
-            transparent: true,
-            opacity: 0.85,
-        });
-
-        return { bullBodyMat, bearBodyMat, wickBullMat, wickBearMat, maGeometry, maMaterial };
-    }, []);
-
-    useEffect(() => {
-        return () => {
-            bullBodyMat.dispose();
-            bearBodyMat.dispose();
-            wickBullMat.dispose();
-            wickBearMat.dispose();
-            maGeometry.dispose();
-            maMaterial.dispose();
-        };
-    }, [bullBodyMat, bearBodyMat, wickBullMat, wickBearMat, maGeometry, maMaterial]);
-
-    useFrame(({ clock }) => {
-        if (reducedMotion) return;
-        const t = clock.getElapsedTime();
-        if (groupRef.current) {
-            groupRef.current.rotation.y = Math.sin(t * 0.28) * 0.22;
-            groupRef.current.rotation.x = 0.08 + Math.cos(t * 0.22) * 0.04;
-        }
-        for (let i = 0; i < OHLC_SERIES.length; i++) {
-            const g = candleRefs.current[i];
-            if (g) {
-                g.position.y = Math.sin(t * 1.4 + OHLC_SERIES[i].phase) * 0.08 - 0.75;
-            }
-        }
-    });
+const CandlestickSvgBackdrop: React.FC<{ reducedMotion: boolean }> = ({ reducedMotion }) => {
+    const maPath = OHLC_SERIES.map((c, idx) => {
+        const midY = (c.open + c.close) / 2 - 6;
+        return `${idx === 0 ? 'M' : 'L'} ${c.x} ${midY}`;
+    }).join(' ');
 
     return (
-        <group ref={groupRef} position={[0, -0.3, -1.2]}>
-            {OHLC_SERIES.map((c, idx) => {
-                const isBull = c.close >= c.open;
-                const bodyHeight = Math.max(0.16, Math.abs(c.close - c.open));
-                const bodyCenterY = (c.open + c.close) / 2;
-                const wickHeight = Math.max(0.25, c.high - c.low);
-                const wickCenterY = (c.high + c.low) / 2;
-
-                return (
-                    <group
-                        key={c.x}
-                        ref={(el) => {
-                            candleRefs.current[idx] = el;
-                        }}
-                        position={[c.x, -0.75, Math.sin(idx * 0.4) * 0.3]}
-                    >
-                        <mesh
-                            position={[0, bodyCenterY, 0]}
-                            material={isBull ? bullBodyMat : bearBodyMat}
-                        >
-                            <boxGeometry args={[0.32, bodyHeight, 0.32]} />
-                        </mesh>
-                        <mesh
-                            position={[0, wickCenterY, 0]}
-                            material={isBull ? wickBullMat : wickBearMat}
-                        >
-                            <cylinderGeometry args={[0.03, 0.03, wickHeight, 8]} />
-                        </mesh>
-                    </group>
-                );
-            })}
-
-            <mesh geometry={maGeometry} material={maMaterial} position={[0, -0.75, 0]} />
-            <gridHelper args={[18, 18, '#1e293b', '#0f172a']} position={[0, -2.6, 0]} />
-        </group>
+        <svg
+            viewBox="0 0 1000 320"
+            preserveAspectRatio="xMidYMid slice"
+            aria-hidden="true"
+            className="h-full w-full opacity-45"
+        >
+            <defs>
+                <linearGradient id="pwa-ma-grad" x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#38bdf8" stopOpacity="0.2" />
+                    <stop offset="50%" stopColor="#38bdf8" stopOpacity="0.7" />
+                    <stop offset="100%" stopColor="#10b981" stopOpacity="0.9" />
+                </linearGradient>
+                <pattern id="pwa-grid-pattern" width="50" height="40" patternUnits="userSpaceOnUse">
+                    <path d="M 50 0 L 0 0 0 40" fill="none" stroke="rgba(148,163,184,0.08)" strokeWidth="1" />
+                </pattern>
+            </defs>
+            <rect width="1000" height="320" fill="url(#pwa-grid-pattern)" />
+            <path d={maPath} fill="none" stroke="url(#pwa-ma-grad)" strokeWidth="2.5" strokeLinecap="round" />
+            <g className={reducedMotion ? '' : 'animate-pulse'} style={{ animationDuration: '5s' }}>
+                {OHLC_SERIES.map((c) => {
+                    const isBull = c.close < c.open;
+                    const top = Math.min(c.open, c.close);
+                    const height = Math.max(6, Math.abs(c.close - c.open));
+                    const fill = isBull ? '#10b981' : '#f43f5e';
+                    const wick = isBull ? '#6ee7b7' : '#fda4af';
+                    return (
+                        <g key={c.x}>
+                            <line x1={c.x} y1={c.high} x2={c.x} y2={c.low} stroke={wick} strokeWidth="2" strokeOpacity="0.75" />
+                            <rect
+                                x={c.x - 10}
+                                y={top}
+                                width="20"
+                                height={height}
+                                rx="3"
+                                fill={fill}
+                                fillOpacity="0.82"
+                            />
+                        </g>
+                    );
+                })}
+            </g>
+        </svg>
     );
 };
 
@@ -184,7 +107,6 @@ export const PwaStandaloneWelcome: React.FC<PwaStandaloneWelcomeProps> = ({ onCo
     const navigate = useNavigate();
     const isEn = locale === 'en';
 
-    const [webglReady] = useState(() => canRunHardwareWebGL());
     const [reducedMotion, setReducedMotion] = useState(false);
     const [pushActive, setPushActive] = useState(false);
     const [pushBusy, setPushBusy] = useState(false);
@@ -237,29 +159,18 @@ export const PwaStandaloneWelcome: React.FC<PwaStandaloneWelcomeProps> = ({ onCo
 
     return (
         <div className="fixed inset-0 z-[100] flex min-h-screen flex-col justify-between overflow-y-auto bg-[#060b16] text-slate-100">
-            {/* Three.js 3D Candlestick Backdrop with CSS institutional grid fallback */}
+            {/* Zero-WebGL SVG Candlestick Backdrop */}
             <div className="pointer-events-none fixed inset-0 overflow-hidden">
                 <div
-                    className="absolute inset-0 opacity-60"
+                    className="absolute inset-0 opacity-65"
                     style={{
                         background:
                             'radial-gradient(circle at 22% 20%, rgba(16, 185, 129, 0.22), transparent 45%), radial-gradient(circle at 80% 75%, rgba(56, 189, 248, 0.16), transparent 50%), linear-gradient(180deg, #060b16 0%, #091122 100%)',
                     }}
                 />
-                {webglReady && (
-                    <Canvas
-                        dpr={[1, 1.5]}
-                        frameloop={reducedMotion ? 'demand' : 'always'}
-                        camera={{ position: [0, 0.8, 7.6], fov: 45 }}
-                        gl={{ alpha: true, antialias: true, powerPreference: 'high-performance' }}
-                    >
-                        <ambientLight intensity={0.75} />
-                        <directionalLight position={[5, 8, 6]} intensity={1.3} color="#e2e8f0" />
-                        <pointLight position={[-4, 2, 4]} intensity={1.8} color="#10b981" />
-                        <pointLight position={[4, -1, 4]} intensity={1.4} color="#38bdf8" />
-                        <Candles3DGroup reducedMotion={reducedMotion} />
-                    </Canvas>
-                )}
+                <div className="absolute inset-0 flex items-center justify-center">
+                    <CandlestickSvgBackdrop reducedMotion={reducedMotion} />
+                </div>
             </div>
 
             {/* Content Layer */}
