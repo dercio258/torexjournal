@@ -1,6 +1,7 @@
-import { InjectQueue } from '@nestjs/bull';
+import { InjectQueue } from '@nestjs/bullmq';
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import { JobOptions, Queue } from 'bull';
+import { JobsOptions, Queue } from 'bullmq';
+import { sanitizeBullMqJobId } from '../common/queues/bullmq.util';
 import { getCorrelationId } from '../common/observability/correlation.context';
 import { TelemetryService } from '../common/observability/telemetry.service';
 import { EmailLocale, EmailTemplateName, EmailTemplatePayload } from './templates';
@@ -79,14 +80,15 @@ export class EmailProducerService {
         const correlationId = options.correlationId || getCorrelationId();
         const priority = options.priority ?? TEMPLATE_DEFAULT_PRIORITY[template] ?? 2;
 
-        const jobOptions: JobOptions = {
+        const safeJobId = sanitizeBullMqJobId(options.jobId);
+        const jobOptions: JobsOptions = {
             priority,
             attempts: options.attempts ?? 5,
             backoff: { type: 'exponential', delay: 5000 },
             removeOnComplete: 200,
             removeOnFail: 500,
             ...(options.delayMs ? { delay: options.delayMs } : {}),
-            ...(options.jobId ? { jobId: options.jobId } : {}),
+            ...(safeJobId ? { jobId: safeJobId } : {}),
         };
 
         const ENQUEUE_TIMEOUT_MS = 3500;
@@ -104,14 +106,14 @@ export class EmailProducerService {
         };
 
         try {
-            if (options.jobId) {
-                const existing = await withEnqueueTimeout(this.emailQueue.getJob(options.jobId));
+            if (safeJobId) {
+                const existing = await withEnqueueTimeout(this.emailQueue.getJob(safeJobId));
                 if (existing) {
                     const state = await withEnqueueTimeout(existing.getState());
                     if (state !== 'failed') {
                         this.telemetry?.recordEmailDeduplicated();
                         this.logger.debug(
-                            `Deduplicated email job ${options.jobId} (${template} -> ${cleanTo}, state=${state})`,
+                            `Deduplicated email job ${safeJobId} (${template} -> ${cleanTo}, state=${state})`,
                         );
                         return false;
                     }
@@ -198,8 +200,8 @@ export class EmailProducerService {
                         removeOnComplete: 200,
                         removeOnFail: 500,
                         ...(options.delayMs ? { delay: options.delayMs } : {}),
-                        ...(item.jobId ? { jobId: item.jobId } : {}),
-                    } as JobOptions,
+                        ...(item.jobId ? { jobId: sanitizeBullMqJobId(item.jobId) } : {}),
+                    } as JobsOptions,
                 };
             });
 
@@ -247,7 +249,7 @@ export class EmailProducerService {
                 backoff: { type: 'exponential', delay: 5000 },
                 removeOnComplete: 200,
                 removeOnFail: 500,
-                ...(options.jobId ? { jobId: options.jobId } : {}),
+                ...(options.jobId ? { jobId: sanitizeBullMqJobId(options.jobId) } : {}),
             },
         );
         this.telemetry?.recordEmailEnqueued('RAW', 1);

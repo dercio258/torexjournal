@@ -8,6 +8,7 @@ import {
     CalendarClock,
     Cpu,
     Database,
+    ExternalLink,
     PieChart,
     RefreshCw,
     RotateCcw,
@@ -50,6 +51,7 @@ const QUEUE_LABELS: Record<string, string> = {
     'behavioral-analysis': 'Análise Comportamental IA',
     'trade-import': 'Importação de Trades',
     'push-queue': 'Web Push',
+    'mt5-data': 'MT5 Sync & Ticks',
 };
 
 function formatUptime(sec?: number): string {
@@ -342,6 +344,17 @@ export const AdminTech = () => {
                     title="Filas BullMQ / Redis"
                     subtitle="Processamento assíncrono em tempo real"
                     icon={<Database className="h-4 w-4" />}
+                    actions={
+                        <a
+                            href="/api/admin/queues-ui"
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-line/80 bg-surface-2/60 px-2.5 py-1.5 text-xs font-medium text-fg hover:bg-surface-2 transition-colors"
+                        >
+                            <span>Abrir Bull Board</span>
+                            <ExternalLink className="h-3.5 w-3.5 text-fg-muted" />
+                        </a>
+                    }
                 >
                     <div className="space-y-2.5">
                         {queues.map((q) => {

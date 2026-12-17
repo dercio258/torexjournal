@@ -53,8 +53,9 @@ import { buildAppUrl, resolveFrontendUrl } from '../email/templates/utils';
 import { UserEntity } from '../users/user.entity';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
-import { InjectQueue } from '@nestjs/bull';
-import { Queue } from 'bull';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
+import { sanitizeBullMqJobId } from '../common/queues/bullmq.util';
 import { AnalyticsService } from '../analytics/analytics.service';
 import { ReferralService } from '../users/referral.service';
 
@@ -1010,9 +1011,9 @@ export class SubscriptionService implements OnModuleInit {
 
     async cancelScheduledSubscriptionJobs(subscriptionId: string): Promise<void> {
         const jobIds = [
-            `exp-warn-sched:${subscriptionId}`,
-            `renewal-sched:${subscriptionId}`,
-            `remarketing-trigger:${subscriptionId}`,
+            sanitizeBullMqJobId(`exp-warn-sched:${subscriptionId}`)!,
+            sanitizeBullMqJobId(`renewal-sched:${subscriptionId}`)!,
+            sanitizeBullMqJobId(`remarketing-trigger:${subscriptionId}`)!,
         ];
         for (const jobId of jobIds) {
             try {
@@ -1022,7 +1023,7 @@ export class SubscriptionService implements OnModuleInit {
                 }
             } catch (err: any) {
                 this.logger.warn(
-                    `Failed removing Bull job ${jobId} for subscription ${subscriptionId}: ${err?.message || err}`,
+                    `Failed removing BullMQ job ${jobId} for subscription ${subscriptionId}: ${err?.message || err}`,
                 );
             }
         }
@@ -1037,7 +1038,7 @@ export class SubscriptionService implements OnModuleInit {
             await this.subscriptionQueue.add(
                 'expiration-warning',
                 { subscriptionId },
-                { delay: warningDelay, jobId: `exp-warn-sched:${subscriptionId}` },
+                { delay: warningDelay, jobId: sanitizeBullMqJobId(`exp-warn-sched:${subscriptionId}`) },
             );
             this.logger.log(
                 `Scheduled expiration warning job for subscription ${subscriptionId} in ${warningDelay}ms`,
@@ -1050,7 +1051,7 @@ export class SubscriptionService implements OnModuleInit {
             await this.subscriptionQueue.add(
                 'renewal-charge',
                 { subscriptionId },
-                { delay: renewalDelay, jobId: `renewal-sched:${subscriptionId}` },
+                { delay: renewalDelay, jobId: sanitizeBullMqJobId(`renewal-sched:${subscriptionId}`) },
             );
             this.logger.log(
                 `Scheduled renewal charge job for subscription ${subscriptionId} in ${renewalDelay}ms`,
@@ -6540,7 +6541,7 @@ export class SubscriptionService implements OnModuleInit {
     async scheduleRemarketingFollowup(subscriptionId: string) {
         await this.subscriptionQueue.add('remarketing-followup', {
             subscriptionId
-        }, { delay: 2 * 24 * 60 * 60 * 1000, jobId: `remarketing-trigger:${subscriptionId}` });
+        }, { delay: 2 * 24 * 60 * 60 * 1000, jobId: sanitizeBullMqJobId(`remarketing-trigger:${subscriptionId}`) });
         this.logger.log(`Scheduled remarketing follow-up job for subscription ${subscriptionId} in 2 days`);
     }
 

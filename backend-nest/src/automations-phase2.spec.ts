@@ -148,11 +148,11 @@ describe('Phase 2 Critical Automations, Billing & Consumer Fixes', () => {
 
         expect(result.action).toBe('rescheduled');
         expect(extendedSub.status).toBe(SubscriptionStatus.ACTIVE);
-        expect(h.removedJobs).toContain('renewal-sched:sub-ext-1');
+        expect(h.removedJobs).toContain('renewal-sched__sub-ext-1');
         expect(h.subscriptionQueue.add).toHaveBeenCalledWith(
             'renewal-charge',
             { subscriptionId: 'sub-ext-1' },
-            expect.objectContaining({ jobId: 'renewal-sched:sub-ext-1' }),
+            expect.objectContaining({ jobId: 'renewal-sched__sub-ext-1' }),
         );
     });
 

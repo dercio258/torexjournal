@@ -36,6 +36,8 @@ import { randomUUID } from 'crypto';
 import multipart from '@fastify/multipart';
 import fastifyStatic from '@fastify/static';
 import { join } from 'path';
+import { setupBullBoard } from './common/queues/bull-board.setup';
+import { setupOpenApi } from './common/openapi/openapi.setup';
 import * as fs from 'fs';
 
 function resolveHttpsOptions(): { key: Buffer; cert: Buffer; ca?: Buffer } | undefined {
@@ -483,6 +485,12 @@ async function bootstrap() {
 
   // Global Prefix
   app.setGlobalPrefix('api');
+
+  // BullMQ Visual Board (protected by AdminAuth JWT + IP Allowlist + Auditor read-only)
+  await setupBullBoard(app, configService, logger);
+
+  // OpenAPI / Swagger schema & interactive docs (/api/docs and /api/docs-json)
+  setupOpenApi(app, configService, logger);
 
   // Start microservices if enabled
   if (process.env.RABBITMQ_ENABLED === 'true') {

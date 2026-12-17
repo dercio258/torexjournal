@@ -1,7 +1,7 @@
 import * as crypto from 'crypto';
-import { Process, Processor } from '@nestjs/bull';
+import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger, Optional } from '@nestjs/common';
-import { Job } from 'bull';
+import { Job } from 'bullmq';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import { PushSubscriptionEntity } from './push-subscription.entity';
@@ -13,8 +13,8 @@ import {
 } from './push-producer.service';
 import { resolveVapidKeysFromEnv, sendEncryptedWebPushRequest } from './web-push-crypto.util';
 
-@Processor('push-queue')
-export class PushProcessor {
+@Processor('push-queue', { concurrency: 5 })
+export class PushProcessor extends WorkerHost {
     private readonly logger = new Logger(PushProcessor.name);
     private warnedMissingProdVapid = false;
 
@@ -25,16 +25,28 @@ export class PushProcessor {
         @Optional()
         @InjectRepository(PushDeliveryLogEntity)
         private readonly deliveryLogRepo?: Repository<PushDeliveryLogEntity>,
-    ) {}
+    ) {
+        super();
+    }
 
-    @Process('post-import-journal')
+    async process(job: Job<any>): Promise<any> {
+        switch (job.name) {
+            case 'post-import-journal':
+                return this.handlePostImportJournal(job);
+            case 'send-web-push':
+                return this.handleSendWebPush(job);
+            default:
+                this.logger.warn(`Unknown push-queue job name "${job.name}" (id=${job.id})`);
+                return;
+        }
+    }
+
     async handlePostImportJournal(job: Job<{ userId: string }>) {
         const userId = String(job.data?.userId || '').trim();
         if (!userId) return;
         await this.pushProducer.processPostImportJournalReminder(userId);
     }
 
-    @Process('send-web-push')
     async handleSendWebPush(job: Job<WebPushDispatchPayload>) {
         const {
             userId,

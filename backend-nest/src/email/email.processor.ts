@@ -1,6 +1,6 @@
-import { OnQueueFailed, Process, Processor } from '@nestjs/bull';
+import { OnWorkerEvent, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger, Optional } from '@nestjs/common';
-import { Job } from 'bull';
+import { Job } from 'bullmq';
 import { runWithCorrelation } from '../common/observability/correlation.context';
 import { TelemetryService } from '../common/observability/telemetry.service';
 import { EmailService } from './email.service';
@@ -21,20 +21,49 @@ interface SendTemplateJobPayload<K extends EmailTemplateName = EmailTemplateName
     };
 }
 
-@Processor('email-queue')
-export class EmailProcessor {
+@Processor('email-queue', { concurrency: 5 })
+export class EmailProcessor extends WorkerHost {
     private readonly logger = new Logger(EmailProcessor.name);
 
     constructor(
         private readonly emailService: EmailService,
         @Optional() private readonly telemetry?: TelemetryService,
-    ) {}
+    ) {
+        super();
+    }
+
+    async process(job: Job<any>): Promise<any> {
+        switch (job.name) {
+            case 'send-template':
+                return this.handleSendTemplate(job);
+            case 'send-raw':
+                return this.handleSendRaw(job);
+            case 'login-alert':
+                return this.handleLoginAlert(job);
+            case 'otp-alert':
+                return this.handleOtpAlert(job);
+            case 'welcome':
+                return this.handleWelcome(job);
+            case 'mt5-connected':
+                return this.handleMt5Connected(job);
+            case 'mt5-disconnected':
+                return this.handleMt5Disconnected(job);
+            case 'trade-imported':
+                return this.handleTradeImported(job);
+            case 'general-notification':
+                return this.handleGeneralNotification(job);
+            case 'trial-welcome':
+                return this.handleTrialWelcome(job);
+            default:
+                this.logger.warn(`Unknown email-queue job name "${job.name}" (id=${job.id})`);
+                return;
+        }
+    }
 
     /**
      * Primary unified Redis queue handler for all 23 institutional email templates.
-     * Re-throws transient SMTP errors so Bull executes exponential backoff retries.
+     * Re-throws transient SMTP errors so BullMQ executes exponential backoff retries.
      */
-    @Process({ name: 'send-template', concurrency: 5 })
     async handleSendTemplate(job: Job<SendTemplateJobPayload>) {
         const { to, template, data, correlationId, trackingMeta, locale } = job.data;
         if (
@@ -58,7 +87,6 @@ export class EmailProcessor {
         });
     }
 
-    @Process({ name: 'send-raw', concurrency: 2 })
     async handleSendRaw(
         job: Job<{
             to: string;
@@ -79,7 +107,6 @@ export class EmailProcessor {
 
     // --- Legacy Queue Job Handlers (Backward-compatible for in-flight Redis jobs) ---
 
-    @Process('login-alert')
     async handleLoginAlert(job: Job) {
         const { email, ip, device, time, name } = job.data;
         await this.emailService.sendTemplatedEmail(
@@ -90,7 +117,6 @@ export class EmailProcessor {
         );
     }
 
-    @Process('otp-alert')
     async handleOtpAlert(job: Job) {
         const { email, otp, expiresInMinutes, purpose, userName } = job.data;
         await this.emailService.sendTemplatedEmail(
@@ -101,7 +127,6 @@ export class EmailProcessor {
         );
     }
 
-    @Process('welcome')
     async handleWelcome(job: Job) {
         const { email, name } = job.data;
         await this.emailService.sendTemplatedEmail(
@@ -112,7 +137,6 @@ export class EmailProcessor {
         );
     }
 
-    @Process('mt5-connected')
     async handleMt5Connected(job: Job) {
         const { email, name, mt5_id, broker, server } = job.data;
         await this.emailService.sendTemplatedEmail(
@@ -123,7 +147,6 @@ export class EmailProcessor {
         );
     }
 
-    @Process('mt5-disconnected')
     async handleMt5Disconnected(job: Job) {
         const { email, name, mt5_id, broker, server } = job.data;
         await this.emailService.sendTemplatedEmail(
@@ -134,7 +157,6 @@ export class EmailProcessor {
         );
     }
 
-    @Process('trade-imported')
     async handleTradeImported(job: Job) {
         const { email, name, count, method, profit, currency, wins, losses } = job.data;
         await this.emailService.sendTemplatedEmail(
@@ -145,7 +167,6 @@ export class EmailProcessor {
         );
     }
 
-    @Process('general-notification')
     async handleGeneralNotification(job: Job) {
         const { email, userName, title, message, subtitle, buttonUrl, buttonLabel, subject } =
             job.data;
@@ -163,7 +184,6 @@ export class EmailProcessor {
         );
     }
 
-    @Process('trial-welcome')
     async handleTrialWelcome(job: Job) {
         const { email, userName, days, expiryDate, dashboardUrl } = job.data;
         await this.emailService.sendTemplatedEmail(
@@ -174,8 +194,12 @@ export class EmailProcessor {
         );
     }
 
-    @OnQueueFailed()
-    onFailed(job: Job, error: Error) {
+    @OnWorkerEvent('failed')
+    onFailed(job: Job | undefined, error: Error) {
+        if (!job) {
+            this.logger.error(`Email queue worker failure without job context: ${error?.message}`);
+            return;
+        }
         const maxAttempts = job.opts?.attempts || 1;
         const willRetry = job.attemptsMade < maxAttempts;
         const template = job.data?.template || job.name || 'UNKNOWN';

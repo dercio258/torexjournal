@@ -1,6 +1,6 @@
 import { Controller, Post, Get, Delete, Body, HttpCode, Param, Query, UseGuards, Req, Headers, Logger, ForbiddenException, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
-import { InjectQueue } from '@nestjs/bull';
-import { Queue } from 'bull';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
 import { randomUUID } from 'crypto';
 import { AppTokenGuard } from '../auth/app-token.guard';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';

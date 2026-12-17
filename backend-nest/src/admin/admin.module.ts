@@ -1,4 +1,4 @@
-import { BullModule } from '@nestjs/bull';
+import { BullModule } from '@nestjs/bullmq';
 import { Module } from '@nestjs/common';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AdminController } from './admin.controller';
@@ -79,6 +79,8 @@ import { BroadcastNotificationEntity } from '../notifications/broadcast-notifica
         BullModule.registerQueue(
             { name: 'email-queue' },
             { name: 'subscription-queue' },
+            { name: 'push-queue' },
+            { name: 'mt5-data' },
             { name: 'behavioral-analysis' },
             { name: 'trade-import' },
         ),

@@ -12,7 +12,7 @@ import { UserEntity } from '../users/user.entity';
 import { AlertsModule } from '../alerts/alerts.module';
 import { Subscription } from '../payment/subscription.entity';
 import { PaymentModule } from '../payment/payment.module';
-import { BullModule } from '@nestjs/bull';
+import { BullModule } from '@nestjs/bullmq';
 import { BroadcastNotificationEntity } from './broadcast-notification.entity';
 import { BroadcastingService } from './broadcast.service';
 import { EmailModule } from '../email/email.module';

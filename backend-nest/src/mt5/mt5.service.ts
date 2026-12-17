@@ -1,7 +1,8 @@
 import { Injectable, Logger, ConflictException, NotFoundException, BadRequestException, OnModuleInit, OnModuleDestroy, Inject, Optional } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { InjectQueue } from '@nestjs/bull';
-import { Queue } from 'bull';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
+import { sanitizeBullMqJobId } from '../common/queues/bullmq.util';
 import { Repository, DataSource, LessThan, In, Between, Not, IsNull } from 'typeorm';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
@@ -361,7 +362,7 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
                                 delay: 1000,
                                 removeOnComplete: true,
                                 removeOnFail: true,
-                                jobId: `behavior-open:${account.id}:${ticketStr}`,
+                                jobId: sanitizeBullMqJobId(`behavior-open:${account.id}:${ticketStr}`),
                             },
                         )
                         .catch((err) =>
@@ -899,7 +900,7 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
                                         delay: 2000,
                                         removeOnComplete: true,
                                         removeOnFail: true,
-                                        jobId: `behavior:${accountId}`,
+                                        jobId: sanitizeBullMqJobId(`behavior:${accountId}`),
                                     },
                                 )
                                 .catch((e) =>

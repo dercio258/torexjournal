@@ -28,9 +28,12 @@
         "finance:audit": "node scripts/audit-and-clean-finance.js --dry-run",
         "finance:clean": "node scripts/audit-and-clean-finance.js --apply",
         "trial:invite:dry": "ts-node -r tsconfig-paths/register src/scripts/send-free-trial-invite.ts --dry-run",
-        "trial:invite:send": "ts-node -r tsconfig-paths/register src/scripts/send-free-trial-invite.ts --send"
+        "trial:invite:send": "ts-node -r tsconfig-paths/register src/scripts/send-free-trial-invite.ts --send",
+        "openapi:export": "ts-node -r tsconfig-paths/register src/scripts/export-openapi.ts"
     },
     "dependencies": {
+        "@bull-board/api": "^9.14.0",
+        "@bull-board/fastify": "^9.14.0",
         "@clickhouse/client": "^1.23.0",
         "@fastify/multipart": "^8.3.1",
         "@fastify/static": "^7.0.4",
@@ -38,6 +41,7 @@
         "@nestjs-modules/mailer": "^2.0.2",
         "@nestjs/axios": "^4.0.1",
         "@nestjs/bull": "^11.0.4",
+        "@nestjs/bullmq": "^11.0.5",
         "@nestjs/cache-manager": "^3.1.0",
         "@nestjs/common": "^10.4.22",
         "@nestjs/config": "^3.1.1",
@@ -51,6 +55,7 @@
         "@nestjs/platform-socket.io": "^10.4.22",
         "@nestjs/schedule": "^6.1.1",
         "@nestjs/serve-static": "^4.0.0",
+        "@nestjs/swagger": "^8.1.1",
         "@nestjs/throttler": "^6.5.0",
         "@nestjs/typeorm": "^10.0.1",
         "@nestjs/websockets": "^10.4.22",
@@ -61,6 +66,7 @@
         "axios": "^1.13.5",
         "bcryptjs": "^3.0.3",
         "bull": "^4.16.5",
+        "bullmq": "^5.81.6",
         "cache-manager": "^7.2.8",
         "cache-manager-redis-store": "^3.0.1",
         "class-transformer": "^0.5.1",

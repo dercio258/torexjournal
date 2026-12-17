@@ -1,16 +1,26 @@
-import { Process, Processor } from '@nestjs/bull';
+import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
-import { Job } from 'bull';
+import { Job } from 'bullmq';
 import { Mt5Service } from './mt5.service';
 import { ImportMethod } from './import-log.entity';
 
-@Processor('trade-import')
-export class TradeImportProcessor {
+@Processor('trade-import', { concurrency: 2 })
+export class TradeImportProcessor extends WorkerHost {
     private readonly logger = new Logger(TradeImportProcessor.name);
 
-    constructor(private readonly mt5Service: Mt5Service) { }
+    constructor(private readonly mt5Service: Mt5Service) {
+        super();
+    }
 
-    @Process('process-trade-import')
+    async process(
+        job: Job<{ trades: any[]; importMethod: ImportMethod; userId?: string; accountId?: string }>,
+    ): Promise<any> {
+        if (job.name === 'process-trade-import' || !job.name) {
+            return this.handleTradeImport(job);
+        }
+        this.logger.warn(`Unknown trade-import job name "${job.name}" (id=${job.id})`);
+    }
+
     async handleTradeImport(job: Job<{ trades: any[], importMethod: ImportMethod, userId?: string, accountId?: string }>) {
         this.logger.log(`Processing background trade import for userId: ${job.data.userId || 'N/A'}, trades: ${job.data.trades.length}`);
         

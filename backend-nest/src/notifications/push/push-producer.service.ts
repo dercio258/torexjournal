@@ -1,7 +1,8 @@
 import * as crypto from 'crypto';
 import { Injectable, Logger, Optional } from '@nestjs/common';
-import { InjectQueue } from '@nestjs/bull';
-import { Queue } from 'bull';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
+import { sanitizeBullMqJobId } from '../../common/queues/bullmq.util';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, Repository } from 'typeorm';
 import { OnEvent } from '@nestjs/event-emitter';
@@ -294,7 +295,7 @@ export class PushProducerService {
                 moderationMode: moderation,
             },
             {
-                jobId: options?.jobId,
+                jobId: sanitizeBullMqJobId(options?.jobId),
                 delay: options?.delayMs,
                 attempts: 3,
                 backoff: { type: 'exponential', delay: 5000 },
@@ -381,7 +382,7 @@ export class PushProducerService {
                 'post-import-journal',
                 { userId },
                 {
-                    jobId: `post-import-journal:${userId}:${bucket}`,
+                    jobId: sanitizeBullMqJobId(`post-import-journal:${userId}:${bucket}`),
                     delay: 45_000,
                     attempts: 2,
                     removeOnComplete: 200,

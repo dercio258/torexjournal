@@ -1,10 +1,11 @@
-import { Process, Processor, InjectQueue } from '@nestjs/bull';
+import { InjectQueue, Processor, WorkerHost } from '@nestjs/bullmq';
 import { Injectable, Logger, Inject } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
 import { Repository } from 'typeorm';
-import { Job, Queue } from 'bull';
+import { Job, Queue } from 'bullmq';
+import { sanitizeBullMqJobId } from '../common/queues/bullmq.util';
 import { Subscription, SubscriptionStatus } from './subscription.entity';
 import { SubscriptionService } from './subscription.service';
 import { AlertsService } from '../alerts/alerts.service';
@@ -13,8 +14,8 @@ import { EmailProducerService } from '../email/email-producer.service';
 import { RedisSecurityService } from '../common/security/redis-security.service';
 
 @Injectable()
-@Processor('subscription-queue')
-export class SubscriptionProcessor {
+@Processor('subscription-queue', { concurrency: 4 })
+export class SubscriptionProcessor extends WorkerHost {
     private readonly logger = new Logger(SubscriptionProcessor.name);
 
     constructor(
@@ -27,9 +28,26 @@ export class SubscriptionProcessor {
         @Inject(CACHE_MANAGER) private readonly cacheManager: Cache,
         @InjectQueue('subscription-queue')
         private readonly subscriptionQueue: Queue,
-    ) {}
+    ) {
+        super();
+    }
 
-    @Process('check-pending')
+    async process(job: Job<any>): Promise<any> {
+        switch (job.name) {
+            case 'check-pending':
+                return this.handleCheckPending(job);
+            case 'expiration-warning':
+                return this.handleExpirationWarning(job);
+            case 'renewal-charge':
+                return this.handleRenewalCharge(job);
+            case 'remarketing-followup':
+                return this.handleRemarketingFollowup(job);
+            default:
+                this.logger.warn(`Unknown subscription-queue job name "${job.name}" (id=${job.id})`);
+                return;
+        }
+    }
+
     async handleCheckPending(job: Job) {
         const { subscriptionId, reference, pollType, startTime, timeoutMs } = job.data;
 
@@ -77,7 +95,7 @@ export class SubscriptionProcessor {
                 { subscriptionId: sub.id },
                 {
                     delay: 2 * 24 * 60 * 60 * 1000,
-                    jobId: `remarketing-trigger:${sub.id}`,
+                    jobId: sanitizeBullMqJobId(`remarketing-trigger:${sub.id}`),
                 },
             );
 
@@ -106,7 +124,6 @@ export class SubscriptionProcessor {
         }
     }
 
-    @Process('expiration-warning')
     async handleExpirationWarning(job: Job) {
         const { subscriptionId } = job.data;
 
@@ -162,7 +179,6 @@ export class SubscriptionProcessor {
         }
     }
 
-    @Process('renewal-charge')
     async handleRenewalCharge(job: Job) {
         const { subscriptionId } = job.data;
         const outcome = await this.subscriptionService.renewSubscriptionById(subscriptionId);
@@ -232,13 +248,12 @@ export class SubscriptionProcessor {
                 { subscriptionId: sub.id },
                 {
                     delay: 2 * 24 * 60 * 60 * 1000,
-                    jobId: `remarketing-trigger:${sub.id}`,
+                    jobId: sanitizeBullMqJobId(`remarketing-trigger:${sub.id}`),
                 },
             );
         }
     }
 
-    @Process('remarketing-followup')
     async handleRemarketingFollowup(job: Job) {
         const { subscriptionId } = job.data;
 

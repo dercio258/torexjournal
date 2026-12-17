@@ -1,6 +1,6 @@
-import { Process, Processor } from '@nestjs/bull';
+import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger, Optional } from '@nestjs/common';
-import { Job } from 'bull';
+import { Job } from 'bullmq';
 import { InjectRepository } from '@nestjs/typeorm';
 import { In, MoreThanOrEqual, Repository } from 'typeorm';
 import { TradeEntity } from './trade.entity';
@@ -56,8 +56,8 @@ interface PyTorchAnalyzeResponse {
 
 const ALERT_DEDUP_WINDOW_MS = 6 * 60 * 60 * 1000;
 
-@Processor('behavioral-analysis')
-export class BehavioralProcessor {
+@Processor('behavioral-analysis', { concurrency: 2 })
+export class BehavioralProcessor extends WorkerHost {
     private readonly logger = new Logger(BehavioralProcessor.name);
 
     constructor(
@@ -91,7 +91,21 @@ export class BehavioralProcessor {
         private readonly mt5Gateway?: Mt5Gateway,
         @Optional()
         private readonly eventEmitter?: EventEmitter2,
-    ) {}
+    ) {
+        super();
+    }
+
+    async process(job: Job<any>): Promise<any> {
+        switch (job.name) {
+            case 'analyze-user-behavior':
+                return this.handleBehaviorAnalysis(job);
+            case 'analyze-open-position':
+                return this.handleOpenPositionGuardrail(job);
+            default:
+                this.logger.warn(`Unknown behavioral-analysis job name "${job.name}" (id=${job.id})`);
+                return;
+        }
+    }
 
     private sortTradesChronologically(trades: TradeEntity[]): TradeEntity[] {
         return [...trades].sort((a, b) => {
@@ -105,7 +119,6 @@ export class BehavioralProcessor {
         });
     }
 
-    @Process('analyze-user-behavior')
     async handleBehaviorAnalysis(job: Job<{ userId: string; accountId: string }>) {
         const { userId, accountId } = job.data;
         this.logger.log(`Starting behavioral ML analysis for user ${userId} (account ${accountId})`);
@@ -135,7 +148,6 @@ export class BehavioralProcessor {
         }
     }
 
-    @Process('analyze-open-position')
     async handleOpenPositionGuardrail(job: Job<{ userId: string; accountId: string; ticket: string }>) {
         const { userId, accountId, ticket } = job.data;
         if (!this.positionRepo || !ticket) {

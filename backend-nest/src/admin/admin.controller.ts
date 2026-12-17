@@ -43,8 +43,8 @@ import {
 import { AiSemanticMemoryService } from '../ai/ai-semantic-memory.service';
 import { AiFeedbackSignalsService } from '../ai/ai-feedback-signals.service';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
-import { InjectQueue } from '@nestjs/bull';
-import { Queue } from 'bull';
+import { InjectQueue } from '@nestjs/bullmq';
+import { Queue } from 'bullmq';
 import { JwtService } from '@nestjs/jwt';
 import { AdminAuthGuard } from './admin-auth.guard';
 import { EmailProducerService } from '../email/email-producer.service';
@@ -98,6 +98,8 @@ export class AdminController {
         @Optional() private emailService?: EmailService,
         @Optional() private adminFinanceService?: AdminFinanceService,
         @Optional() private adminAccountsService?: AdminAccountsService,
+        @Optional() @InjectQueue('push-queue') private pushQueue?: Queue,
+        @Optional() @InjectQueue('mt5-data') private mt5Queue?: Queue,
     ) {}
 
     private async resolveLoginIdentity(
@@ -580,20 +582,26 @@ export class AdminController {
             }
         };
 
-        const [email, subscription, behavioral, tradeImport] = await Promise.all([
+        const [email, subscription, behavioral, tradeImport, push, mt5Data] = await Promise.all([
             inspectQueue(this.emailQueue),
             inspectQueue(this.subscriptionQueue),
             inspectQueue(this.behavioralQueue),
             inspectQueue(this.tradeImportQueue),
+            this.pushQueue ? inspectQueue(this.pushQueue) : Promise.resolve(null),
+            this.mt5Queue ? inspectQueue(this.mt5Queue) : Promise.resolve(null),
         ]);
 
         return {
             timestamp: new Date().toISOString(),
+            engine: 'bullmq',
+            bullBoardUrl: '/api/admin/queues-ui',
             queues: {
                 'email-queue': email,
                 'subscription-queue': subscription,
                 'behavioral-analysis': behavioral,
                 'trade-import': tradeImport,
+                ...(push ? { 'push-queue': push } : {}),
+                ...(mt5Data ? { 'mt5-data': mt5Data } : {}),
             },
         };
     }
@@ -601,11 +609,13 @@ export class AdminController {
     @UseGuards(AdminAuthGuard)
     @Post('queues/:name/retry-failed')
     async retryFailedQueueJobs(@Param('name') name: string) {
-        const queueMap: Record<string, Queue> = {
+        const queueMap: Record<string, Queue | undefined> = {
             'email-queue': this.emailQueue,
             'subscription-queue': this.subscriptionQueue,
             'behavioral-analysis': this.behavioralQueue,
             'trade-import': this.tradeImportQueue,
+            'push-queue': this.pushQueue,
+            'mt5-data': this.mt5Queue,
         };
         const targetQueue = queueMap[name];
         if (!targetQueue) {

@@ -1,18 +1,35 @@
 
-import { Process, Processor } from '@nestjs/bull';
+import { Processor, WorkerHost } from '@nestjs/bullmq';
 import { Logger } from '@nestjs/common';
-import { Job } from 'bull';
+import { Job } from 'bullmq';
 import { Mt5Service } from './mt5.service';
 import { ImportMethod } from './import-log.entity';
 import { Mt5DataDto } from './dto/mt5-data.dto';
 
-@Processor('mt5-data')
-export class Mt5Processor {
+@Processor('mt5-data', { concurrency: 5 })
+export class Mt5Processor extends WorkerHost {
     private readonly logger = new Logger(Mt5Processor.name);
 
-    constructor(private readonly mt5Service: Mt5Service) { }
+    constructor(private readonly mt5Service: Mt5Service) {
+        super();
+    }
 
-    @Process('sync-data')
+    async process(job: Job<any>): Promise<any> {
+        switch (job.name) {
+            case 'sync-data':
+                return this.handleSyncData(job);
+            case 'save-history':
+                return this.handleSaveHistory(job);
+            case 'save-history-deal':
+                return this.handleSaveHistoryDeal(job);
+            case 'save-tick':
+                return this.handleSaveTick(job);
+            default:
+                this.logger.warn(`Unknown mt5-data job name "${job.name}" (id=${job.id})`);
+                return;
+        }
+    }
+
     async handleSyncData(job: Job<Mt5DataDto>) {
         this.logger.debug(`Processing sync-data job for MT5 ID: ${job.data.mt5_id}, attempt: ${job.attemptsMade + 1}`);
         try {
@@ -24,7 +41,6 @@ export class Mt5Processor {
         }
     }
 
-    @Process('save-history')
     async handleSaveHistory(job: Job<any>) {
         let trades: any[];
         let userId: string | undefined;
@@ -48,7 +64,6 @@ export class Mt5Processor {
         }
     }
 
-    @Process('save-history-deal')
     async handleSaveHistoryDeal(job: Job<any>) {
         // job.data contains { mt5_id, deal: { ticket, ... } }
         try {
@@ -59,7 +74,6 @@ export class Mt5Processor {
         }
     }
 
-    @Process('save-tick')
     async handleSaveTick(job: Job<any>) {
         try {
             await this.mt5Service.saveTick(job.data);
