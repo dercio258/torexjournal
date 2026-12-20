@@ -32,6 +32,7 @@ export interface UseReplayPlaybackParams {
     setLimitEntryPrice: React.Dispatch<React.SetStateAction<string>>;
     initialReplayActive: boolean;
     deepLinkTradeId?: string;
+    onReplayReachedEnd?: () => void;
 }
 
 export function useReplayPlayback({
@@ -54,7 +55,10 @@ export function useReplayPlayback({
     setLimitEntryPrice,
     initialReplayActive,
     deepLinkTradeId,
+    onReplayReachedEnd,
 }: UseReplayPlaybackParams) {
+    const onReplayReachedEndRef = useRef(onReplayReachedEnd);
+    onReplayReachedEndRef.current = onReplayReachedEnd;
     const cutCandleModeRef = useRef<boolean>(false);
     const [cutCandleMode, setCutCandleMode] = useState<boolean>(false);
     const [replayActive, setReplayActive] = useState<boolean>(initialReplayActive);
@@ -79,7 +83,10 @@ export function useReplayPlayback({
             return;
         }
         const nextBar = datafeedRef.current.stepReplayForward();
-        if (!nextBar) setAutoPlaying(false);
+        if (!nextBar) {
+            setAutoPlaying(false);
+            onReplayReachedEndRef.current?.();
+        }
     }, [datafeedRef, chartRef, isChartLoadingRef, captureCurrentOverlayGeometries, reanchorMountedOverlays]);
 
     const handleStepBackward = useCallback(() => {

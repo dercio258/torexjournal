@@ -146,6 +146,7 @@ const SENSITIVE_REQUEST_ENVELOPE_PATHS = [
     '/mt5/cloud/connect',
     '/integrations/deriv/connect',
     '/subscription/subscribe/',
+    '/subscription/coupons/',
     '/admin/auth/login',
 ];
 

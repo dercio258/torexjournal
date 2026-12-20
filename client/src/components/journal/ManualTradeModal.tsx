@@ -18,6 +18,9 @@ export const ManualTradeModal: React.FC<ManualTradeModalProps> = ({ onClose, onS
         volume: 0.01,
         openPrice: 0,
         closePrice: 0,
+        sl: '',
+        tp: '',
+        closeReason: '',
         openTime: '',
         closeTime: '',
         profit: 0,
@@ -40,7 +43,14 @@ export const ManualTradeModal: React.FC<ManualTradeModalProps> = ({ onClose, onS
             alert(isEn ? 'Please fill in the required fields' : 'Preencha os campos obrigatórios');
             return;
         }
-        await onSave(formData);
+        const parsedSl = formData.sl.trim() ? Number(formData.sl) : undefined;
+        const parsedTp = formData.tp.trim() ? Number(formData.tp) : undefined;
+        await onSave({
+            ...formData,
+            sl: parsedSl !== undefined && Number.isFinite(parsedSl) && parsedSl > 0 ? parsedSl : undefined,
+            tp: parsedTp !== undefined && Number.isFinite(parsedTp) && parsedTp > 0 ? parsedTp : undefined,
+            closeReason: formData.closeReason || undefined,
+        });
     };
 
     return (
@@ -124,6 +134,51 @@ export const ManualTradeModal: React.FC<ManualTradeModalProps> = ({ onClose, onS
                                 onChange={handleChange}
                                 className="w-full bg-surface border border-line-strong rounded p-2 text-fg"
                             />
+                        </div>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-3">
+                        <div>
+                            <label className="text-xs text-fg-subtle uppercase font-bold block mb-1">
+                                Stop Loss <span className="font-normal opacity-60">({isEn ? 'opt' : 'opc'})</span>
+                            </label>
+                            <input
+                                type="number" step="0.00001"
+                                name="sl"
+                                value={formData.sl}
+                                onChange={handleChange}
+                                placeholder="0.00000"
+                                className="w-full bg-surface border border-line-strong rounded p-2 text-fg text-xs font-mono"
+                            />
+                        </div>
+                        <div>
+                            <label className="text-xs text-fg-subtle uppercase font-bold block mb-1">
+                                Take Profit <span className="font-normal opacity-60">({isEn ? 'opt' : 'opc'})</span>
+                            </label>
+                            <input
+                                type="number" step="0.00001"
+                                name="tp"
+                                value={formData.tp}
+                                onChange={handleChange}
+                                placeholder="0.00000"
+                                className="w-full bg-surface border border-line-strong rounded p-2 text-fg text-xs font-mono"
+                            />
+                        </div>
+                        <div>
+                            <label className="text-xs text-fg-subtle uppercase font-bold block mb-1">
+                                {isEn ? 'Exit Reason' : 'Motivo Fecho'}
+                            </label>
+                            <select
+                                name="closeReason"
+                                value={formData.closeReason}
+                                onChange={handleChange}
+                                className="w-full bg-surface border border-line-strong rounded p-2 text-fg text-xs"
+                            >
+                                <option value="">{isEn ? 'Auto (from SL/TP)' : 'Auto (por SL/TP)'}</option>
+                                <option value="TP">Take Profit (TP)</option>
+                                <option value="SL">Stop Loss (SL)</option>
+                                <option value="MANUAL">{isEn ? 'Manual' : 'Manual'}</option>
+                            </select>
                         </div>
                     </div>
 

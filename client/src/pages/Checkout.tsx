@@ -9,6 +9,8 @@ import {
     AlertCircle,
     CheckCircle2,
     XCircle,
+    Tag,
+    X,
 } from 'lucide-react';
 import api from '../api';
 import { getApiMessage } from '../lib/authErrors';
@@ -287,6 +289,30 @@ export const Checkout = () => {
     const [savePreference, setSavePreference] = useState(false);
     const [processing, setProcessing] = useState(false);
     const [methodError, setMethodError] = useState<string | null>(null);
+
+    // Collapsed high-conversion discount coupon state (encrypted API validation, zero rule exposure)
+    const [checkoutSessionId] = useState<string>(() => {
+        const storageKey = `torex_checkout_coupon_sid:${user?.id || 'anon'}`;
+        try {
+            const existing = sessionStorage.getItem(storageKey);
+            if (existing && /^[a-zA-Z0-9_-]{8,64}$/.test(existing)) return existing;
+            const created =
+                typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+                    ? crypto.randomUUID()
+                    : `chk_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+            sessionStorage.setItem(storageKey, created);
+            return created;
+        } catch {
+            return `chk_${Date.now()}`;
+        }
+    });
+    const [couponExpanded, setCouponExpanded] = useState(false);
+    const [couponInput, setCouponInput] = useState('');
+    const [couponApplying, setCouponApplying] = useState(false);
+    const [couponError, setCouponError] = useState<string | null>(null);
+    const [couponLocked, setCouponLocked] = useState(false);
+    const [appliedCoupons, setAppliedCoupons] = useState<Array<{ code: string; discountUsd: number }>>([]);
+    const [couponTotalDiscountUsd, setCouponTotalDiscountUsd] = useState(0);
 
     // Popup Modal state for M-Pesa / e-Mola (C2B popup flow — never redirects)
     const [mobilePopupOpen, setMobilePopupOpen] = useState(false);
@@ -838,6 +864,40 @@ export const Checkout = () => {
         };
     }, [user?.id, plan?.tier, billingCycle]);
 
+    // Silently re-validate applied coupons when checkout context (tier/cycle/method/country) changes
+    const appliedCouponCodesKey = appliedCoupons.map((c) => c.code).join(',');
+    useEffect(() => {
+        if (!user?.id || !plan?.tier || !appliedCouponCodesKey) return;
+        let active = true;
+        const cycleQuery = normalizeBillingCycle(billingCycle, 'YEARLY');
+        api.post('/subscription/coupons/validate', {
+            existingCodes: appliedCouponCodesKey.split(',').filter(Boolean),
+            tier: plan.tier,
+            cycle: cycleQuery,
+            paymentMethod,
+            countryCode: countryCode || undefined,
+            checkoutSessionId,
+            locale,
+            isRevalidation: true,
+        })
+            .then((res) => {
+                if (!active || !res.data) return;
+                const nextList = Array.isArray(res.data.appliedCoupons)
+                    ? res.data.appliedCoupons
+                    : [];
+                setAppliedCoupons(nextList);
+                setCouponTotalDiscountUsd(Number(res.data.pricing?.totalDiscountUsd || 0));
+                if (res.data.locked) setCouponLocked(true);
+                if (!res.data.valid && res.data.message) {
+                    setCouponError(String(res.data.message));
+                }
+            })
+            .catch(() => {});
+        return () => {
+            active = false;
+        };
+    }, [user?.id, plan?.tier, billingCycle, paymentMethod, countryCode, appliedCouponCodesKey, checkoutSessionId, locale]);
+
     // Demand-aware adaptive polling for M-Pesa / e-Mola Popup (reconciles via check-status)
     const pollMobileStatus = useCallback(async () => {
         if (!mobilePendingRef) {
@@ -1096,10 +1156,83 @@ export const Checkout = () => {
         upgradePreview && upgradePreview.allowed
             ? Number(upgradePreview.payableUsd)
             : cyclePricing.totalUsd;
+    const effectiveCouponDiscountUSD = Number(
+        Math.min(Math.max(0, baseTotalUSD - 0.5), Math.max(0, couponTotalDiscountUsd)).toFixed(2),
+    );
+    const afterCouponUSD = Number(Math.max(0, baseTotalUSD - effectiveCouponDiscountUSD).toFixed(2));
     const appliedCreditUSD = useReferralCredits
-        ? Number(Math.min(referralCreditsUsd, baseTotalUSD).toFixed(2))
+        ? Number(Math.min(referralCreditsUsd, afterCouponUSD).toFixed(2))
         : 0;
-    const payableTotalUSD = Number(Math.max(0, baseTotalUSD - appliedCreditUSD).toFixed(2));
+    const payableTotalUSD = Number(Math.max(0, afterCouponUSD - appliedCreditUSD).toFixed(2));
+    const activeCouponCodes = appliedCoupons.map((c) => c.code);
+
+    const handleApplyCoupon = async () => {
+        const cleanCode = couponInput.trim().toUpperCase().replace(/\s+/g, '');
+        if (!cleanCode || couponApplying || couponLocked || !plan?.tier) return;
+        setCouponApplying(true);
+        setCouponError(null);
+        try {
+            const res = await api.post('/subscription/coupons/validate', {
+                couponCode: cleanCode,
+                existingCodes: activeCouponCodes,
+                tier: plan.tier,
+                cycle: normalizedCycle,
+                paymentMethod,
+                countryCode: countryCode || undefined,
+                checkoutSessionId,
+                locale,
+            });
+            const data = res.data || {};
+            const nextApplied = Array.isArray(data.appliedCoupons) ? data.appliedCoupons : [];
+            setAppliedCoupons(nextApplied);
+            setCouponTotalDiscountUsd(Number(data.pricing?.totalDiscountUsd || 0));
+            if (data.locked) {
+                setCouponLocked(true);
+            }
+            if (data.valid) {
+                setCouponInput('');
+                setCouponError(null);
+            } else {
+                setCouponError(
+                    String(
+                        data.message ||
+                            (isEn ? 'Coupon expired or invalid.' : 'Cupom expirado ou inválido.'),
+                    ),
+                );
+            }
+        } catch {
+            setCouponError(isEn ? 'Coupon expired or invalid.' : 'Cupom expirado ou inválido.');
+        } finally {
+            setCouponApplying(false);
+        }
+    };
+
+    const handleRemoveCoupon = async (codeToRemove: string) => {
+        const remaining = activeCouponCodes.filter((c) => c !== codeToRemove);
+        setCouponError(null);
+        if (remaining.length === 0) {
+            setAppliedCoupons([]);
+            setCouponTotalDiscountUsd(0);
+            return;
+        }
+        try {
+            const res = await api.post('/subscription/coupons/validate', {
+                existingCodes: remaining,
+                tier: plan.tier,
+                cycle: normalizedCycle,
+                paymentMethod,
+                countryCode: countryCode || undefined,
+                checkoutSessionId,
+                locale,
+                isRevalidation: true,
+            });
+            const data = res.data || {};
+            setAppliedCoupons(Array.isArray(data.appliedCoupons) ? data.appliedCoupons : []);
+            setCouponTotalDiscountUsd(Number(data.pricing?.totalDiscountUsd || 0));
+        } catch {
+            setAppliedCoupons((prev) => prev.filter((c) => c.code !== codeToRemove));
+        }
+    };
 
     const handleChangeBillingCycle = (nextCycle: WorkspaceBillingCycle) => {
         if (nextCycle === normalizedCycle) return;
@@ -1136,8 +1269,11 @@ export const Checkout = () => {
             ? activeSessionTotalUSD
             : payableTotalUSD;
     const summaryCreditUSD =
-        summaryTotalUSD < baseTotalUSD
-            ? Number((baseTotalUSD - summaryTotalUSD).toFixed(2))
+        summaryMatchesActiveCrypto || summaryMatchesActivePix
+            ? Math.max(
+                  0,
+                  Number((afterCouponUSD - summaryTotalUSD).toFixed(2)),
+              )
             : appliedCreditUSD;
 
     const handleRedeemCredits = async () => {
@@ -1196,6 +1332,8 @@ export const Checkout = () => {
                 phoneNumber,
                 savePreference,
                 useReferralCredits,
+                couponCodes: activeCouponCodes.length ? activeCouponCodes : undefined,
+                countryCode: countryCode || undefined,
             });
 
             if (res.data?.status === 'ACTIVE') {
@@ -1249,6 +1387,8 @@ export const Checkout = () => {
             phoneNumber: (cardPhoneNumber || phoneNumber) || undefined,
             paymentMethod: 'card',
             useReferralCredits,
+            couponCodes: activeCouponCodes.length ? activeCouponCodes : undefined,
+            countryCode: countryCode || undefined,
         });
 
         const data = res.data || {};
@@ -1350,6 +1490,8 @@ export const Checkout = () => {
                 returnUrl: `${window.location.origin}${localizeBrowserPath('/subscription/success')}`,
                 phoneNumber: formattedZaPhone,
                 useReferralCredits,
+                couponCodes: activeCouponCodes.length ? activeCouponCodes : undefined,
+                countryCode: countryCode || undefined,
             });
 
             if (res.data?.checkoutUrl) {
@@ -1394,6 +1536,8 @@ export const Checkout = () => {
                 paymentMethod: 'mb_way',
                 phoneNumber,
                 useReferralCredits,
+                couponCodes: activeCouponCodes.length ? activeCouponCodes : undefined,
+                countryCode: countryCode || undefined,
             });
 
             if (res.data?.status === 'ACTIVE') {
@@ -1450,6 +1594,8 @@ export const Checkout = () => {
                     reason: 'cancelled',
                 })}`,
                 useReferralCredits,
+                couponCodes: activeCouponCodes.length ? activeCouponCodes : undefined,
+                countryCode: countryCode || undefined,
             });
             if (res.data?.checkoutUrl) {
                 window.location.href = res.data.checkoutUrl;
@@ -1498,6 +1644,8 @@ export const Checkout = () => {
                 cryptocurrency: selectedCrypto,
                 useReferralCredits,
                 forceNew,
+                couponCodes: activeCouponCodes.length ? activeCouponCodes : undefined,
+                countryCode: countryCode || undefined,
             });
 
             if (res.data?.subscriptionStatus === 'ACTIVE') {
@@ -1574,6 +1722,8 @@ export const Checkout = () => {
                 payerDocument: pixPayerDocument,
                 useReferralCredits,
                 forceNew,
+                couponCodes: activeCouponCodes.length ? activeCouponCodes : undefined,
+                countryCode: countryCode || undefined,
             });
 
             if (res.data?.subscriptionStatus === 'ACTIVE') {
@@ -1812,12 +1962,128 @@ export const Checkout = () => {
                             total={summaryTotalUSD}
                             baseTotal={baseTotalUSD}
                             appliedCredit={summaryCreditUSD}
+                            couponDiscountUsd={effectiveCouponDiscountUSD}
                             specialOfferOriginalTotal={
                                 upgradePreview?.hasSpecialPrice ? upgradePreview.catalogUsd : null
                             }
                             bonusDays={upgradePreview?.bonusDays || 0}
                             isEn={isEn}
                             onChangeBillingCycle={handleChangeBillingCycle}
+                            couponSlot={
+                                !upgradeBlocked ? (
+                                    <div className="space-y-2">
+                                        {appliedCoupons.length > 0 && (
+                                            <div className="flex flex-wrap gap-1.5">
+                                                {appliedCoupons.map((c) => (
+                                                    <span
+                                                        key={c.code}
+                                                        className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[11px] font-bold text-emerald-800"
+                                                    >
+                                                        <Tag size={11} />
+                                                        <span className="font-mono">{c.code}</span>
+                                                        <span className="text-emerald-600 font-mono">
+                                                            -${c.discountUsd.toFixed(2)}
+                                                        </span>
+                                                        <button
+                                                            type="button"
+                                                            onClick={() => void handleRemoveCoupon(c.code)}
+                                                            aria-label={isEn ? 'Remove coupon' : 'Remover cupom'}
+                                                            className="ml-0.5 rounded-full p-0.5 hover:bg-emerald-200/70 text-emerald-700 cursor-pointer"
+                                                        >
+                                                            <X size={11} />
+                                                        </button>
+                                                    </span>
+                                                ))}
+                                            </div>
+                                        )}
+
+                                        {!couponExpanded ? (
+                                            !couponLocked && (
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        setCouponExpanded(true);
+                                                        setCouponError(null);
+                                                    }}
+                                                    className="inline-flex items-center gap-1.5 text-xs font-semibold text-indigo-600 hover:text-indigo-700 underline underline-offset-4 transition-colors cursor-pointer"
+                                                >
+                                                    <Tag size={12} />
+                                                    <span>
+                                                        {appliedCoupons.length > 0
+                                                            ? isEn
+                                                                ? 'Add another coupon?'
+                                                                : 'Adicionar outro cupom?'
+                                                            : isEn
+                                                              ? 'Have a discount coupon?'
+                                                              : 'Tem um cupom de desconto?'}
+                                                    </span>
+                                                </button>
+                                            )
+                                        ) : (
+                                            <div className="space-y-1.5">
+                                                <div className="flex items-center gap-1.5">
+                                                    <input
+                                                        type="text"
+                                                        value={couponInput}
+                                                        disabled={couponApplying || couponLocked}
+                                                        onChange={(e) => {
+                                                            setCouponInput(
+                                                                e.target.value
+                                                                    .toUpperCase()
+                                                                    .replace(/[^A-Z0-9_-]/g, ''),
+                                                            );
+                                                            if (couponError) setCouponError(null);
+                                                        }}
+                                                        onKeyDown={(e) => {
+                                                            if (e.key === 'Enter') {
+                                                                e.preventDefault();
+                                                                void handleApplyCoupon();
+                                                            }
+                                                        }}
+                                                        placeholder={
+                                                            isEn ? 'Coupon code' : 'Código do cupom'
+                                                        }
+                                                        maxLength={32}
+                                                        className="flex-1 min-w-0 h-8 px-2.5 rounded-lg border border-slate-300 bg-white text-xs font-mono font-bold text-slate-900 placeholder:font-sans placeholder:font-normal placeholder:text-slate-400 focus:outline-none focus:border-indigo-500 disabled:bg-slate-100 disabled:text-slate-400"
+                                                    />
+                                                    <button
+                                                        type="button"
+                                                        disabled={
+                                                            couponApplying ||
+                                                            couponLocked ||
+                                                            !couponInput.trim()
+                                                        }
+                                                        onClick={() => void handleApplyCoupon()}
+                                                        className="h-8 px-3 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold transition-colors disabled:opacity-50 cursor-pointer shrink-0 inline-flex items-center gap-1"
+                                                    >
+                                                        {couponApplying && (
+                                                            <Loader2 size={12} className="animate-spin" />
+                                                        )}
+                                                        <span>{isEn ? 'Apply' : 'Aplicar'}</span>
+                                                    </button>
+                                                    <button
+                                                        type="button"
+                                                        onClick={() => {
+                                                            setCouponExpanded(false);
+                                                            setCouponInput('');
+                                                            setCouponError(null);
+                                                        }}
+                                                        aria-label={isEn ? 'Hide coupon field' : 'Recolher campo de cupom'}
+                                                        className="h-8 w-8 rounded-lg border border-slate-200 bg-white hover:bg-slate-100 text-slate-500 flex items-center justify-center cursor-pointer shrink-0"
+                                                    >
+                                                        <X size={13} />
+                                                    </button>
+                                                </div>
+                                                {couponError && (
+                                                    <p className="text-[11px] font-semibold text-rose-600">
+                                                        {couponError}
+                                                    </p>
+                                                )}
+                                            </div>
+                                        )}
+                                    </div>
+                                ) : null
+                            }
                         />
                     </div>
 

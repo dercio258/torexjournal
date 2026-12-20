@@ -32,7 +32,12 @@ import { getCurrentLocale } from '../context/LocaleContext';
 import { ReplayTerminalSkeleton } from '../components/ui/Skeleton';
 import { MobileBottomDock } from '../components/MobileBottomDock';
 import { FeatureUpgradeGateCard } from '../components/subscription/FeatureUpgradeGateCard';
-import { canUseReplayOfflineMode, isBasicPlanTier } from '../lib/planGate';
+import {
+    canAccessLimitedBacktest,
+    canOpenBacktestSession,
+    canUseReplayOfflineMode,
+    normalizePlanTier,
+} from '../lib/planGate';
 import { BarChart3, FolderKanban, Layers, LayoutDashboard, Monitor } from 'lucide-react';
 import { useReplaySessionStore } from '../store/useReplaySessionStore';
 import { useOfflineSyncStore } from '../store/useOfflineSyncStore';
@@ -44,7 +49,7 @@ export const BacktestReplaySessionPage: React.FC = () => {
     const navigate = useNavigate();
     const { selectedAccountId } = useAccount();
     const { user } = useAuth();
-    const isBasic = isBasicPlanTier(user?.tier);
+    const normalizedTier = normalizePlanTier(user?.tier);
     const isOnline = useOfflineSyncStore((s) => s.isOnline);
     const canReplayOffline = canUseReplayOfflineMode(user?.tier);
     const [, setIsFullscreen] = useState(false);
@@ -129,14 +134,22 @@ export const BacktestReplaySessionPage: React.FC = () => {
         return { session: created, needsInitialPersist: true };
     }, [sessionId]);
 
+    const existingSessionIds = useMemo(
+        () => loadBacktestSessions().map((s) => s.id),
+        [sessionId],
+    );
+    const isBlockedByPlan =
+        !canAccessLimitedBacktest(user?.tier) ||
+        !canOpenBacktestSession(user?.tier, session.id, existingSessionIds);
+
     useEffect(() => {
-        if (!needsInitialPersist || isBasic) return;
+        if (!needsInitialPersist || isBlockedByPlan) return;
         const alreadyStored = getBacktestSessionById(session.id);
         if (!alreadyStored) {
             const all = loadBacktestSessions();
             saveBacktestSessions([session, ...all]);
         }
-    }, [needsInitialPersist, session, isBasic]);
+    }, [needsInitialPersist, session, isBlockedByPlan]);
 
     const isHydratingRef = useRef<boolean>(true);
     const [resolvedSession, setResolvedSession] = useState<BacktestReplaySession | null>(null);
@@ -197,7 +210,7 @@ export const BacktestReplaySessionPage: React.FC = () => {
     // Resolves max(revision, updatedAtMs) across Local Vault, Workspace Store, Encrypted IndexedDB, and Redis/PostgreSQL
     // BEFORE mounting KLineChartProTerminal so auto-save never overwrites newer state.
     useEffect(() => {
-        if (isBasic) return;
+        if (isBlockedByPlan) return;
         let active = true;
         isHydratingRef.current = true;
         setResolvedSession(null);
@@ -374,7 +387,7 @@ export const BacktestReplaySessionPage: React.FC = () => {
         return () => {
             active = false;
         };
-    }, [session.id, isBasic]);
+    }, [session.id, isBlockedByPlan]);
 
     const handleSessionStateSync = useCallback(
         async (payload: SessionStateSyncPayload): Promise<boolean> => {
@@ -496,7 +509,7 @@ export const BacktestReplaySessionPage: React.FC = () => {
 
     // Guaranteed flush on beforeunload, pagehide, visibilitychange (tab hidden), and unmount
     useEffect(() => {
-        if (isBasic) return;
+        if (isBlockedByPlan) return;
         const accountParam = selectedAccountId !== 'all' ? selectedAccountId : undefined;
 
         const canFlushAuthenticatedSession = () =>
@@ -529,7 +542,7 @@ export const BacktestReplaySessionPage: React.FC = () => {
             }
             useReplaySessionStore.getState().clearSessionMemory();
         };
-    }, [selectedAccountId, isBasic]);
+    }, [selectedAccountId, isBlockedByPlan]);
 
     const handleSaveReplaySessionToBackend = useCallback(
         async (sessionPayload: any) => {
@@ -552,30 +565,47 @@ export const BacktestReplaySessionPage: React.FC = () => {
         [session.id, session.name, session.strategyName, selectedAccountId]
     );
 
-    if (isBasic) {
+    if (isBlockedByPlan) {
+        const isBasicLimitReached = normalizedTier === 'BASIC';
         return (
             <div className="min-h-screen bg-canvas flex items-center justify-center px-4 py-8">
                 <FeatureUpgradeGateCard
-                    featureKey="trade_replay_terminal"
-                    title="Trade Replay disponível nos Planos Pro e Premium"
-                    titleEn="Trade Replay Requires Pro or Premium Plan"
-                    description="No plano Básico não é possível abrir sessões no terminal de Trade Replay nem executar simulações. Atualize para o Plano Pro ou Premium para acessar."
-                    descriptionEn="On the Basic plan you cannot open Trade Replay sessions or run simulations. Upgrade to Pro or Premium to access."
+                    featureKey={isBasicLimitReached ? 'backtest_session_limit' : 'trade_replay_terminal'}
+                    title={
+                        isBasicLimitReached
+                            ? 'Limite de 1 sessão de teste atingido no Plano Básico'
+                            : 'Trade Replay disponível a partir do Plano Básico'
+                    }
+                    titleEn={
+                        isBasicLimitReached
+                            ? 'Basic Plan 1-Session Test Limit Reached'
+                            : 'Trade Replay Requires an Active Plan'
+                    }
+                    description={
+                        isBasicLimitReached
+                            ? 'O plano Básico inclui 1 sessão real de Backtest/Replay para testes. Atualize para Pro ou Premium para criar sessões ilimitadas, ou gerencie a sua sessão atual em Sessões.'
+                            : 'Ative o plano Básico (1 sessão real de teste), Pro ou Premium para abrir o terminal de Trade Replay.'
+                    }
+                    descriptionEn={
+                        isBasicLimitReached
+                            ? 'Basic plan includes 1 real Backtest/Replay test session. Upgrade to Pro or Premium for unlimited sessions, or manage your current test session under Sessions.'
+                            : 'Activate Basic (1 real test session), Pro, or Premium to open the Trade Replay terminal.'
+                    }
                     bullets={[
+                        'Plano Básico: 1 sessão real de teste com qualquer ativo ou dados importados',
                         'Plano Pro: 10 sessões automáticas de backteste / mês',
-                        'Plano Premium: 100 sessões automáticas de backteste / mês',
-                        'Estratégias e playbooks ilimitados',
+                        'Plano Premium: 100 sessões automáticas de backteste / mês + Modo Offline',
                         'Diário visual candle a candle com captura de screenshots',
                     ]}
                     bulletsEn={[
+                        'Basic Plan: 1 real test session with any asset or imported data',
                         'Pro Plan: 10 automated backtesting runs / month',
-                        'Premium Plan: 100 automated backtesting runs / month',
-                        'Unlimited strategies & playbooks',
+                        'Premium Plan: 100 automated backtesting runs / month + Offline Mode',
                         'Candle-by-candle Replay Journal with screenshots',
                     ]}
-                    onBack={() => navigate('/dashboard')}
-                    backLabel="Voltar à Dashboard"
-                    backLabelEn="Back to Dashboard"
+                    onBack={() => navigate(isBasicLimitReached ? '/backtesting/sessions' : '/dashboard')}
+                    backLabel={isBasicLimitReached ? 'Ver minha sessão de teste' : 'Voltar à Dashboard'}
+                    backLabelEn={isBasicLimitReached ? 'Open my test session' : 'Back to Dashboard'}
                 />
             </div>
         );

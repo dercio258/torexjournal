@@ -1,0 +1,150 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { PRICING_PLANS, appHref, type Locale } from '../data/site';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const isEn = locale === 'en';
+---
+
+<BaseLayout
+  title={isEn ? 'Pricing & Plans — Torex Journal' : 'Planos e Preços — Torex Journal'}
+  description={
+    isEn
+      ? 'Compare Torex Journal Essential, Pro, and Premium plans with monthly or annual billing, AI insights, backtesting, and MT5/Deriv auto-sync.'
+      : 'Compare os planos Essencial, Pro e Premium do Torex Journal com faturação mensal ou anual, Torex AI, backtesting e auto-sync MT5/Deriv.'
+  }
+  locale={locale}
+  canonicalPath={isEn ? '/en/pricing' : '/precos'}
+  ptPath="/precos"
+  enPath="/en/pricing"
+>
+  <section class="mx-auto max-w-7xl px-4 py-16 sm:px-6 lg:px-8">
+    <div class="text-center max-w-3xl mx-auto">
+      <p class="text-xs font-bold uppercase tracking-widest text-emerald-400">
+        {isEn ? 'SIMPLE, TRANSPARENT PRICING' : 'PREÇOS TRANSPARENTES'}
+      </p>
+      <h1 class="mt-3 text-3xl sm:text-5xl font-black text-white">
+        {isEn ? 'Invest in measurable trading consistency' : 'Invista em consistência de trading mensurável'}
+      </h1>
+      <p class="mt-4 text-sm sm:text-base text-slate-300">
+        {isEn
+          ? 'Pay monthly or save ~25% annually. Card, M-Pesa, e-Mola, Pix, and Crypto supported at checkout.'
+          : 'Pague mensalmente ou poupe ~25% no plano anual. Suporte a Cartão, M-Pesa, e-Mola, Pix e Cripto no checkout.'}
+      </p>
+
+      <div class="mt-7 inline-flex items-center rounded-xl border border-slate-800 bg-[#070b14] p-1" role="group" aria-label="Billing cycle">
+        <button
+          type="button"
+          data-billing-btn="yearly"
+          class="rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition-colors cursor-pointer"
+        >
+          {isEn ? 'Annual (Save ~25%)' : 'Anual (Poupe ~25%)'}
+        </button>
+        <button
+          type="button"
+          data-billing-btn="monthly"
+          class="rounded-lg px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white transition-colors cursor-pointer"
+        >
+          {isEn ? 'Monthly' : 'Mensal'}
+        </button>
+      </div>
+    </div>
+
+    <div class="mt-12 grid grid-cols-1 gap-6 lg:grid-cols-3">
+      {PRICING_PLANS.map((plan) => {
+        const name = isEn ? plan.badgeEn : plan.badgePt;
+        const tagline = isEn ? plan.taglineEn : plan.taglinePt;
+        const features = isEn ? plan.featuresEn : plan.featuresPt;
+        return (
+          <div
+            class={`rounded-2xl border p-7 flex flex-col justify-between ${
+              plan.popular
+                ? 'border-emerald-500/60 bg-gradient-to-b from-emerald-500/10 to-[#070b14] shadow-xl shadow-emerald-500/10'
+                : 'border-slate-800 bg-[#070b14]'
+            }`}
+          >
+            <div>
+              <div class="flex items-center justify-between gap-2">
+                <h2 class="text-lg font-black text-white">{name}</h2>
+                {plan.popular && (
+                  <span class="rounded-full bg-emerald-500 px-2.5 py-0.5 text-[10px] font-black uppercase text-slate-950">
+                    {isEn ? 'Most Popular' : 'Mais Popular'}
+                  </span>
+                )}
+              </div>
+              <p class="mt-2 text-xs text-slate-400">{tagline}</p>
+
+              <div class="mt-6 flex items-baseline gap-1">
+                <span class="text-4xl font-black text-white" data-price-monthly={plan.monthlyUsd} data-price-yearly={plan.yearlyMonthlyUsd}>
+                  ${plan.yearlyMonthlyUsd}
+                </span>
+                <span class="text-xs text-slate-400">/ {isEn ? 'mo' : 'mês'}</span>
+              </div>
+              <p class="mt-1 text-[11px] text-slate-500" data-billing-caption>
+                {isEn ? 'Billed annually · Switch anytime' : 'Faturado anualmente · Altere quando quiser'}
+              </p>
+
+              <ul class="mt-6 space-y-2.5 text-xs text-slate-200">
+                {features.map((f) => (
+                  <li class="flex items-start gap-2">
+                    <span class="text-emerald-400 font-bold">✓</span>
+                    <span>{f}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+
+            <a
+              href={appHref(`/register?plan=${plan.id}`, locale)}
+              class={`mt-8 block w-full rounded-xl px-4 py-3 text-center text-xs font-bold transition-colors ${
+                plan.popular
+                  ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                  : 'border border-slate-700 bg-slate-900 text-white hover:border-slate-500'
+              }`}
+            >
+              {isEn ? `Get Started with ${name} →` : `Começar com ${name} →`}
+            </a>
+          </div>
+        );
+      })}
+    </div>
+  </section>
+
+  <script is:inline>
+    (function () {
+      const buttons = document.querySelectorAll('[data-billing-btn]');
+      const prices = document.querySelectorAll('[data-price-monthly]');
+      const captions = document.querySelectorAll('[data-billing-caption]');
+      const isEn = document.documentElement.lang === 'en';
+      buttons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const mode = btn.getAttribute('data-billing-btn');
+          buttons.forEach((b) => {
+            const active = b.getAttribute('data-billing-btn') === mode;
+            b.className = active
+              ? 'rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 transition-colors cursor-pointer'
+              : 'rounded-lg px-4 py-2 text-xs font-semibold text-slate-300 hover:text-white transition-colors cursor-pointer';
+          });
+          prices.forEach((el) => {
+            const val = mode === 'monthly' ? el.getAttribute('data-price-monthly') : el.getAttribute('data-price-yearly');
+            el.textContent = '$' + val;
+          });
+          captions.forEach((el) => {
+            el.textContent =
+              mode === 'monthly'
+                ? isEn
+                  ? 'Billed monthly · Cancel anytime'
+                  : 'Faturado mensalmente · Cancele quando quiser'
+                : isEn
+                  ? 'Billed annually · Switch anytime'
+                  : 'Faturado anualmente · Altere quando quiser';
+          });
+        });
+      });
+    })();
+  </script>
+</BaseLayout>

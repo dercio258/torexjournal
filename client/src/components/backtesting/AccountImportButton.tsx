@@ -1,9 +1,16 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Download, RefreshCw } from 'lucide-react';
+import { Crown, Download, RefreshCw } from 'lucide-react';
 import { Button } from '../ui/Button';
+import { useAuth } from '../../context/AuthContext';
 import { useAccount } from '../../context/AccountContext';
 import { useLocale } from '../../context/LocaleContext';
+import { useBacktestWorkspace } from '../../pages/backtesting/BacktestWorkspaceContext';
+import {
+    BASIC_BACKTEST_MAX_SESSIONS,
+    canCreateNewBacktestSession,
+    openWorkspacePlansModal,
+} from '../../lib/planGate';
 import { pullAccountHistoryInBatchesAndBuildUnifiedSession, UnifiedSyncBatchProgress } from '../../services/historicalBatchCache';
 
 /**
@@ -12,14 +19,24 @@ import { pullAccountHistoryInBatchesAndBuildUnifiedSession, UnifiedSyncBatchProg
  */
 export const AccountImportButton = ({ onDone }: { onDone?: () => void }) => {
     const navigate = useNavigate();
+    const { user } = useAuth();
     const { locale } = useLocale();
     const isEn = locale === 'en';
     const { selectedAccountId, selectedAccount } = useAccount();
+    const { sessions } = useBacktestWorkspace();
     const [busy, setBusy] = useState(false);
     const [progress, setProgress] = useState<UnifiedSyncBatchProgress | null>(null);
     const [error, setError] = useState<string | null>(null);
+    const canCreateSession = canCreateNewBacktestSession(user?.tier, sessions.length);
 
     const run = async () => {
+        if (!canCreateSession) {
+            openWorkspacePlansModal('backtest_import_session_limit', {
+                usedSessions: sessions.length,
+                maxSessions: BASIC_BACKTEST_MAX_SESSIONS,
+            });
+            return;
+        }
         setBusy(true);
         setError(null);
         try {
@@ -54,15 +71,25 @@ export const AccountImportButton = ({ onDone }: { onDone?: () => void }) => {
                 variant="outline"
                 size="sm"
                 isLoading={busy}
-                icon={<Download size={14} />}
+                icon={canCreateSession ? <Download size={14} /> : <Crown size={14} className="text-amber-400" />}
                 onClick={run}
                 title={
-                    isEn
-                        ? 'Create a replay session using closed trades from the selected account and pre-cache surrounding bars'
-                        : 'Cria uma sessão com os trades fechados da conta selecionada e pré-carrega as velas à volta deles'
+                    !canCreateSession
+                        ? isEn
+                            ? 'Basic plan allows 1 test session. Upgrade to Pro or delete your current session to import another.'
+                            : 'O plano Básico permite 1 sessão de teste. Atualize para Pro ou exclua a sessão atual para importar outra.'
+                        : isEn
+                          ? 'Create a replay session using closed trades from the selected account (MT5, Deriv, CSV or manual) and pre-cache surrounding bars'
+                          : 'Cria uma sessão real com os trades importados da conta selecionada (MT5, Deriv, CSV ou manual) e pré-carrega as velas'
                 }
             >
-                {isEn ? 'Import Account Trades' : 'Importar trades da conta'}
+                {canCreateSession
+                    ? isEn
+                        ? 'Import Account Trades'
+                        : 'Importar trades da conta'
+                    : isEn
+                      ? 'Import Trades (Upgrade)'
+                      : 'Importar Trades (Pro)'}
             </Button>
             {progress && (
                 <div role="status" className="rounded-lg border border-line bg-surface-2 px-3 py-2 text-[11px] text-fg-muted">

@@ -1,4 +1,4 @@
-import { IsString, IsOptional, IsNumber, IsEnum, IsObject, Min } from 'class-validator';
+import { IsString, IsOptional, IsNumber, IsEnum, IsObject, IsIn, Min } from 'class-validator';
 import { AccountType } from '../account.entity';
 
 export class UpdateAccountDto {
@@ -23,6 +23,14 @@ export class UpdateAccountDto {
     @IsOptional()
     initialBalance?: number;
 
+    @IsString()
+    @IsOptional()
+    dayResetTimezone?: string;
+
+    @IsIn(['STATIC', 'TRAILING_BALANCE', 'TRAILING_EQUITY'])
+    @IsOptional()
+    drawdownMode?: 'STATIC' | 'TRAILING_BALANCE' | 'TRAILING_EQUITY';
+
     @IsObject()
     @IsOptional()
     propFirmRules?: {
@@ -31,6 +39,15 @@ export class UpdateAccountDto {
         maxDrawdown?: number;
         minTradingDays?: number;
         rulesDescription?: string;
+        maxRiskPerTradePct?: number;
+        requireStopLoss?: boolean;
+        noSlGraceSec?: number;
+        maxTradesPerDay?: number;
+        maxOpenPositions?: number;
+        maxConsecutiveLosses?: number;
+        allowedSessions?: string[];
+        allowedSymbols?: string[];
+        newsBlackoutMinutes?: number;
         [key: string]: any;
     };
 }

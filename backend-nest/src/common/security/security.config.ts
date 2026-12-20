@@ -246,6 +246,7 @@ export function resolveAllowedCorsOrigins(configService?: ConfigService): string
 
     const candidates = [
         configService?.get<string>('FRONTEND_URL') ?? process.env.FRONTEND_URL,
+        configService?.get<string>('MARKETING_URL') ?? process.env.MARKETING_URL,
         configService?.get<string>('BASE_URL') ?? process.env.BASE_URL,
         configService?.get<string>('CORS_ALLOWED_ORIGINS') ?? process.env.CORS_ALLOWED_ORIGINS,
     ];
@@ -269,9 +270,11 @@ export function resolveAllowedCorsOrigins(configService?: ConfigService): string
         origins.add('http://localhost:3000');
         origins.add('http://localhost:3001');
         origins.add('http://localhost:5173');
+        origins.add('http://localhost:4321');
         origins.add('http://127.0.0.1:3000');
         origins.add('http://127.0.0.1:3001');
         origins.add('http://127.0.0.1:5173');
+        origins.add('http://127.0.0.1:4321');
         origins.add('https://localhost:3000');
         origins.add('https://localhost:3001');
         origins.add('https://localhost:5173');

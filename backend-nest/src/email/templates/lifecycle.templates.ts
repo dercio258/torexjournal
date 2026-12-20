@@ -19,7 +19,8 @@ export const lifecycleTemplates: {
     [K in
         | 'LIFECYCLE_REENGAGEMENT'
         | 'BEHAVIORAL_TRIGGER_EMAIL'
-        | 'FREE_TRIAL_INVITATION']: EmailTemplateDefinition<EmailTemplatePayloadMap[K]>;
+        | 'FREE_TRIAL_INVITATION'
+        | 'PERSONAL_OUTREACH_EMAIL']: EmailTemplateDefinition<EmailTemplatePayloadMap[K]>;
 } = {
     LIFECYCLE_REENGAGEMENT: {
         category: '',
@@ -202,6 +203,49 @@ export const lifecycleTemplates: {
                 <p class="muted-note">
                     Leva menos de 15 segundos: basta escolher o plano que prefere e entrar direto no painel.
                 </p>
+            `;
+        },
+    },
+
+    PERSONAL_OUTREACH_EMAIL: {
+        category: '',
+        tone: 'emerald',
+        subject: (data, locale) => {
+            if (data.subject) return String(data.subject).trim();
+            const isEn = normalizeEmailLocale(locale ?? (data as any)?.locale) === 'en';
+            const firstName = String(data.userName || '').trim().split(/\s+/)[0];
+            if (isEn) {
+                return firstName
+                    ? `Quick note from ${data.senderName}, ${firstName}`
+                    : `Quick note from ${data.senderName} at Torex Journal`;
+            }
+            return firstName
+                ? `Uma nota rápida, ${firstName}`
+                : `Uma nota rápida de ${data.senderName}`;
+        },
+        preheader: (data) =>
+            String(data.message || data.headline || '')
+                .replace(/\s+/g, ' ')
+                .slice(0, 140),
+        renderBody: (data, locale) => {
+            const resolvedLocale = normalizeEmailLocale(locale ?? (data as any)?.locale);
+            const isEn = resolvedLocale === 'en';
+            const targetUrl = data.ctaUrl
+                ? buildAppUrl(data.ctaUrl, undefined, resolvedLocale)
+                : '';
+            const buttonLabel =
+                data.ctaLabel || (isEn ? 'Open Torex Journal' : 'Abrir o Torex Journal');
+            const greeting = renderGreeting(data.userName, resolvedLocale);
+            const ctaBlock =
+                targetUrl && buttonLabel
+                    ? `<p class="body-p" style="margin-top: 14px;">
+                        <a href="${targetUrl}" target="_blank" rel="noopener noreferrer" style="color: #047857; font-size: 15px; font-weight: 600; text-decoration: underline;">${buttonLabel} &rarr;</a>
+                    </p>`
+                    : '';
+            return `
+                ${greeting}
+                ${renderCleanParagraphs(data.message || '')}
+                ${ctaBlock}
             `;
         },
     },

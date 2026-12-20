@@ -13,6 +13,12 @@ import { TechnicalJournal } from '../../dashboard/technical-journal.entity';
 import { AccountEntity } from '../../account/account.entity';
 import { RedisSecurityService } from '../../common/security/redis-security.service';
 import { PushCopyAiService } from './push-copy-ai.service';
+import {
+    AUTOMATED_PUSH_CATEGORIES,
+    claimAutomatedChannelCooldown,
+    isAutomatedChannelInCooldown,
+    recordLastExternalChannel,
+} from '../channel-cadence.util';
 
 export interface WebPushDispatchPayload {
     userId: string;
@@ -109,14 +115,15 @@ const CATEGORY_COOLDOWN_MS: Record<string, number> = {
     'calendar-reminder': 6 * 3600_000,
     'ai-import-insight': 15 * 60_000,
     'ai-periodic-insight': 12 * 3600_000,
+    'trading-coach': 24 * 3600_000,
     solutions: 24 * 3600_000,
     'test-push': 10_000,
     broadcast: 2 * 3600_000,
     welcome: 365 * 86_400_000,
 };
 
-const MAX_DAILY_PUSHES_PER_USER = 4;
-const GLOBAL_PUSH_COOLDOWN_MS = 20 * 60_000;
+const MAX_DAILY_PUSHES_PER_USER = 2;
+const GLOBAL_PUSH_COOLDOWN_MS = 4 * 3600_000;
 const COMMUNITY_ONLINE_SAMPLE_LIMIT = 8;
 
 @Injectable()
@@ -227,7 +234,11 @@ export class PushProducerService {
     async reservePushQuota(
         userId: string,
         category: string,
-        options?: { bypassDailyCap?: boolean; bypassGlobalCooldown?: boolean },
+        options?: {
+            bypassDailyCap?: boolean;
+            bypassGlobalCooldown?: boolean;
+            channelAlreadyClaimed?: boolean;
+        },
     ): Promise<boolean> {
         if (!userId) return false;
 
@@ -235,12 +246,21 @@ export class PushProducerService {
         if (activeSubs === 0) return false;
 
         const moderation = await this.evaluateUserPushModeration(userId);
+        const isAutomatedCategory = AUTOMATED_PUSH_CATEGORIES.has(category);
 
         if (!options?.bypassGlobalCooldown) {
             const globalCd = await this.redisSecurity.getValue(`push:cd:any:${userId}`);
             if (globalCd) return false;
             if (moderation.lastSentAt && Date.now() - moderation.lastSentAt < moderation.cooldownMs) {
                 return false;
+            }
+            if (isAutomatedCategory && !options?.channelAlreadyClaimed) {
+                const inSharedCd = await isAutomatedChannelInCooldown(
+                    this.redisSecurity,
+                    userId,
+                    'push',
+                );
+                if (inSharedCd) return false;
             }
         }
 
@@ -264,6 +284,10 @@ export class PushProducerService {
         await this.redisSecurity.setValue(catKey, '1', catCooldownMs);
         if (!options?.bypassGlobalCooldown) {
             await this.redisSecurity.setValue(`push:cd:any:${userId}`, '1', moderation.cooldownMs);
+            if (isAutomatedCategory && !options?.channelAlreadyClaimed) {
+                await claimAutomatedChannelCooldown(this.redisSecurity, userId, 'push', category);
+                await recordLastExternalChannel(this.redisSecurity, userId, 'push');
+            }
         }
         return true;
     }
@@ -821,11 +845,13 @@ export class PushProducerService {
         category: string;
         actionLabel?: string;
         bypassGlobalCooldown?: boolean;
+        channelAlreadyClaimed?: boolean;
         priority?: 'normal' | 'high';
     }): Promise<boolean> {
         if (!params.userId || !params.title || !params.body) return false;
         const allowed = await this.reservePushQuota(params.userId, params.category, {
             bypassGlobalCooldown: Boolean(params.bypassGlobalCooldown),
+            channelAlreadyClaimed: Boolean(params.channelAlreadyClaimed),
         });
         if (!allowed) return false;
 

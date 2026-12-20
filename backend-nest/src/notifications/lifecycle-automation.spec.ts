@@ -2,6 +2,11 @@ import {
     DEFAULT_CRM_SYSTEM_TEMPLATES,
     LifecycleAutomationService,
 } from './lifecycle-automation.service';
+import { evaluateTradingCoachSignals } from './trading-coach-evaluator.util';
+import {
+    getChannelCooldownKey,
+    markAutomatedChannelSent,
+} from './channel-cadence.util';
 
 describe('LifecycleAutomationService', () => {
     function createHarness() {
@@ -39,6 +44,7 @@ describe('LifecycleAutomationService', () => {
         };
         const tradeRepo: any = {
             findOne: jest.fn(async () => null),
+            find: jest.fn(async () => []),
         };
 
         const emailProducer: any = {
@@ -51,12 +57,21 @@ describe('LifecycleAutomationService', () => {
             create: jest.fn().mockResolvedValue({ id: 'notif-1' }),
         };
 
-        const cooldownCache = new Set<string>();
+        const valueCache = new Map<string, string>();
         const redisSecurity: any = {
-            setIfAbsent: jest.fn(async (key: string) => {
-                if (cooldownCache.has(key)) return false;
-                cooldownCache.add(key);
+            setIfAbsent: jest.fn(async (key: string, val: string) => {
+                if (valueCache.has(key)) return false;
+                valueCache.set(key, val);
                 return true;
+            }),
+            setValue: jest.fn(async (key: string, val: string) => {
+                valueCache.set(key, val);
+            }),
+            getValue: jest.fn(async (key: string) => valueCache.get(key) ?? null),
+            consumeOnce: jest.fn(async (key: string) => {
+                const v = valueCache.get(key) ?? null;
+                valueCache.delete(key);
+                return v;
             }),
         };
 
@@ -75,16 +90,35 @@ describe('LifecycleAutomationService', () => {
         const journalRepo: any = {
             count: jest.fn().mockResolvedValue(0),
         };
-        const valueCache = new Map<string, string>();
-        redisSecurity.setValue = jest.fn(async (key: string, val: string) => {
-            valueCache.set(key, val);
-        });
-        redisSecurity.getValue = jest.fn(async (key: string) => valueCache.get(key) ?? null);
-        redisSecurity.consumeOnce = jest.fn(async (key: string) => {
-            const v = valueCache.get(key) ?? null;
-            valueCache.delete(key);
-            return v;
-        });
+        const scoringService: any = {
+            calculateHealthScore: jest.fn().mockResolvedValue({
+                score: 82,
+                grade: 'A',
+                pillars: {
+                    riskDiscipline: 85,
+                    executionIntegrity: 80,
+                    journalSync: 80,
+                    behavioralStability: 85,
+                },
+                metrics: {
+                    tradesEvaluated: 6,
+                    slUsagePct: 100,
+                    slRespectedPct: 83,
+                    slWidenedTrades: 1,
+                    slRemovedTrades: 0,
+                    martingaleTrades: 0,
+                    journalCompletionPct: 80,
+                    avgRMultiple: 1.4,
+                    avgExitEfficiencyPct: 68,
+                    slViolationCostUsd: -120,
+                },
+                details: {
+                    totalAlerts: 1,
+                    penalties: { critical: 0, warning: 1, info: 0 },
+                    period: 'últimos 7 dias',
+                },
+            }),
+        };
 
         const service = new LifecycleAutomationService(
             templateRepo,
@@ -100,6 +134,7 @@ describe('LifecycleAutomationService', () => {
             pushLogRepo,
             subscriptionRepo,
             journalRepo,
+            scoringService,
         );
 
         return {
@@ -110,17 +145,21 @@ describe('LifecycleAutomationService', () => {
             tradeRepo,
             subscriptionRepo,
             journalRepo,
+            scoringService,
             emailProducer,
             alertsService,
             notificationsService,
             pushProducer,
+            pushSubRepo,
+            redisSecurity,
+            valueCache,
         };
     }
 
-    it('seeds all 29 CRM system templates cleanly without raw placeholders or technical terms', async () => {
+    it('seeds all 44 CRM system templates cleanly without raw placeholders or technical terms', async () => {
         const h = createHarness();
         const telemetry = await h.service.listTemplatesWithTelemetry();
-        expect(telemetry.templates).toHaveLength(29);
+        expect(telemetry.templates).toHaveLength(44);
         expect(telemetry.summary.activePushUsers).toBe(2);
         expect(telemetry.summary.pushClickRate).toBe(50);
 
@@ -137,6 +176,27 @@ describe('LifecycleAutomationService', () => {
         expect(preview.html).toContain('<!DOCTYPE html>');
         expect(preview.html).toContain('7 dias');
         expect(preview.pushTitle.length).toBeGreaterThan(5);
+
+        const coachKeys = DEFAULT_CRM_SYSTEM_TEMPLATES.filter(
+            (t) => t.category === 'TRADING_COACH',
+        ).map((t) => t.key);
+        expect(coachKeys).toHaveLength(11);
+        for (const key of [
+            ...coachKeys,
+            'PERSONAL_WELCOME_FOLLOWUP',
+            'PERSONAL_NO_PLAN_CONCIERGE',
+            'PERSONAL_INACTIVE_CHECKIN',
+            'SALES_PROPOSAL_OFFER',
+        ]) {
+            for (const loc of ['pt', 'en'] as const) {
+                const tplPreview = await h.service.previewTemplate(key, undefined, loc);
+                expect(tplPreview.subject).not.toContain('{{');
+                expect(tplPreview.headline).not.toContain('{{');
+                expect(tplPreview.message).not.toContain('{{');
+                expect(tplPreview.pushTitle).not.toContain('{{');
+                expect(tplPreview.pushBody).not.toContain('{{');
+            }
+        }
     });
 
     it('triggers highest 7-day inactivity milestone (D7) + stale sync with strict 1-message/day cap and cooldown', async () => {
@@ -192,7 +252,8 @@ describe('LifecycleAutomationService', () => {
         expect(sweep1.dispatchedByTrigger.SYNC_STALE_72H).toBe(1);
         expect(sweep1.dispatchedByTrigger.INACTIVE_NO_LOGIN_D1).toBeUndefined();
         expect(h.emailProducer.enqueue).toHaveBeenCalledTimes(2);
-        expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledTimes(2);
+        // Cross-channel staggering: non-urgent triggers emit at most 1 external channel (Email first, NOT simultaneous Push blast)
+        expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledTimes(0);
 
         // Second sweep immediately after should be deduplicated by cooldown / daily cap
         h.accountRepo.find
@@ -242,8 +303,20 @@ describe('LifecycleAutomationService', () => {
             expect.any(Object),
         );
 
+        // Distinct user with email already in cooldown so non-urgent win-discipline routes to Push (staggered cross-channel)
+        h.userRepo.findOne.mockResolvedValue({
+            id: 'u-behav-win',
+            name: 'Paulo FX',
+            email: 'paulo-win@example.com',
+            notificationPreferences: {},
+        });
+        await h.redisSecurity.setValue(
+            getChannelCooldownKey('u-behav-win', 'email'),
+            'PRIOR_EMAIL',
+            48 * 3600_000,
+        );
         await h.service.handleBehaviorPatternDetected({
-            userId: 'u-behav',
+            userId: 'u-behav-win',
             accountId: 'acc-1',
             patternCode: 'overconfidence_euphoria',
             severity: 'WARNING',
@@ -253,7 +326,7 @@ describe('LifecycleAutomationService', () => {
 
         expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledWith(
             expect.objectContaining({
-                userId: 'u-behav',
+                userId: 'u-behav-win',
                 tag: 'crm-behavior_win_discipline',
                 category: 'behavior-alert',
             }),
@@ -504,5 +577,478 @@ describe('LifecycleAutomationService', () => {
                 tag: 'crm-trade_calendar_reminder',
             }),
         );
+    });
+
+    it('evaluates all 8 Trading Coach signals and orders top priority correctly', () => {
+        const now = Date.now();
+        const mkTrade = (idx: number, patch: any) => ({
+            id: `t-${idx}`,
+            symbol: 'XAUUSD',
+            profit: 0,
+            netPnl: 0,
+            sl: 2000,
+            initialSl: 2000,
+            closeTime: new Date(now - idx * 3600_000),
+            ...patch,
+        });
+
+        // 1. SL violation takes top priority over fatigue, counter-trend, tight SL, FOMO
+        const multi = evaluateTradingCoachSignals({
+            recentTrades7d: [
+                mkTrade(1, {
+                    trendAlignment: 'COUNTER_TREND',
+                    volatilityRegime: 'HIGH',
+                    closeReason: 'SL',
+                    slToAtrRatio: 0.45,
+                    netPnl: -250,
+                    qualityFlags: {
+                        lifecycle: { slWidenedCount: 1 },
+                        marketContext: { extensionAtr: 2.5 },
+                    },
+                }),
+                mkTrade(2, {
+                    trendAlignment: 'COUNTER_TREND',
+                    volatilityRegime: 'EXTREME',
+                    closeReason: 'SL',
+                    slToAtrRatio: 0.55,
+                    netPnl: -150,
+                    qualityFlags: {
+                        lifecycle: { slRemoved: true },
+                        marketContext: { extensionAtr: 2.2 },
+                    },
+                }),
+                mkTrade(3, {
+                    trendAlignment: 'COUNTER_TREND',
+                    netPnl: -50,
+                }),
+            ],
+            score7d: { score: 58, grade: 'C', tradesEvaluated: 5 },
+            score30d: { score: 80, grade: 'A', tradesEvaluated: 12 },
+        });
+        expect(multi.signals.slViolationCost).toBe(true);
+        expect(multi.signals.fatigueDrop).toBe(true);
+        expect(multi.signals.counterTrendLeak).toBe(true);
+        expect(multi.signals.tightSlAtrStopouts).toBe(true);
+        expect(multi.signals.fomoExtendedEntries).toBe(true);
+        expect(multi.slViolationCount).toBe(2);
+        expect(multi.slViolationCostUsd).toBe(-400);
+        expect(multi.topPriorityTriggerKey).toBe('SL_VIOLATION_COST_ALERT');
+
+        // 2. Fatigue drop without SL violations
+        const fatigue = evaluateTradingCoachSignals({
+            recentTrades7d: [mkTrade(1, { netPnl: -40 })],
+            score7d: { score: 62, grade: 'C', tradesEvaluated: 4 },
+            score30d: { score: 78, grade: 'B', tradesEvaluated: 10 },
+        });
+        expect(fatigue.topPriorityTriggerKey).toBe('FATIGUE_CONSISTENCY_DROP_ALERT');
+
+        // 3. Early manual exits
+        const earlyExits = evaluateTradingCoachSignals({
+            recentTrades7d: [
+                mkTrade(1, { closeReason: 'MANUAL', netPnl: 30, qualityFlags: { lifecycle: { exitEfficiencyPct: 25 } } }),
+                mkTrade(2, { closeReason: 'MOBILE', netPnl: 20, qualityFlags: { lifecycle: { exitEfficiencyPct: 30 } } }),
+                mkTrade(3, { closeReason: 'MANUAL', netPnl: 40, qualityFlags: { lifecycle: { exitEfficiencyPct: 35 } } }),
+            ],
+        });
+        expect(earlyExits.signals.earlyManualExit).toBe(true);
+        expect(earlyExits.avgEarlyExitEfficiencyPct).toBe(30);
+        expect(earlyExits.topPriorityTriggerKey).toBe('EARLY_MANUAL_EXIT_PROFIT_LEAK');
+
+        // 4. Consistency milestone (10 clean SL trades) beats with-trend edge
+        const milestone = evaluateTradingCoachSignals({
+            recentTrades7d: Array.from({ length: 10 }, (_, i) =>
+                mkTrade(i, { trendAlignment: 'WITH_TREND', netPnl: 50 }),
+            ),
+        });
+        expect(milestone.signals.consistencyMilestone).toBe(true);
+        expect(milestone.signals.withTrendEdge).toBe(true);
+        expect(milestone.cleanSlStreak).toBe(10);
+        expect(milestone.topPriorityTriggerKey).toBe('CONSISTENCY_MILESTONE_CONGRATS');
+
+        // 5. With-trend edge alone
+        const edge = evaluateTradingCoachSignals({
+            recentTrades7d: Array.from({ length: 5 }, (_, i) =>
+                mkTrade(i, { trendAlignment: 'WITH_TREND', netPnl: 60 }),
+            ),
+        });
+        expect(edge.signals.withTrendEdge).toBe(true);
+        expect(edge.signals.consistencyMilestone).toBe(false);
+        expect(edge.topPriorityTriggerKey).toBe('WITH_TREND_EDGE_REINFORCEMENT');
+    });
+
+    it('handles live guardrail events (sl_widened, sl_removed, news_blackout_violation) with appropriate email gating', async () => {
+        const h = createHarness();
+        h.userRepo.findOne.mockResolvedValue({
+            id: 'u-gr',
+            name: 'Rui Risk',
+            email: 'rui@example.com',
+            preferredLocale: 'pt',
+            notificationPreferences: {},
+        });
+        h.accountRepo.find.mockResolvedValue([{ id: 'acc-gr', name: 'IC Markets' }]);
+        h.tradeRepo.find.mockResolvedValue([]);
+
+        // 1st sl_widened -> Push + In-App only (no email)
+        await h.service.handleGuardrailTriggered({
+            userId: 'u-gr',
+            accountId: 'acc-gr',
+            symbol: 'XAUUSD',
+            patternCode: 'sl_widened',
+            unrealizedPnl: -85,
+        });
+        expect(h.emailProducer.enqueue).not.toHaveBeenCalled();
+        expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledWith(
+            expect.objectContaining({
+                userId: 'u-gr',
+                tag: 'crm-sl_violation_cost_alert',
+                category: 'trading-coach',
+            }),
+        );
+
+        // sl_removed -> Email + Push + In-App (use bypass via a fresh user to avoid 48h trigger cooldown)
+        h.userRepo.findOne.mockResolvedValue({
+            id: 'u-gr2',
+            name: 'Ana Risk',
+            email: 'ana@example.com',
+            preferredLocale: 'pt',
+            notificationPreferences: {},
+        });
+        await h.service.handleGuardrailTriggered({
+            userId: 'u-gr2',
+            accountId: 'acc-gr',
+            symbol: 'EURUSD',
+            patternCode: 'sl_removed',
+            unrealizedPnl: -190,
+        });
+        expect(h.emailProducer.enqueue).toHaveBeenCalledWith(
+            'ana@example.com',
+            'BEHAVIORAL_TRIGGER_EMAIL',
+            expect.objectContaining({ ctaUrl: '/reports' }),
+            expect.any(Object),
+        );
+
+        // news_blackout_violation -> NEWS_BLACKOUT_GUARDRAIL_DIGEST (fresh user so 48h coaching email cap allows email)
+        h.emailProducer.enqueue.mockClear();
+        h.userRepo.findOne.mockResolvedValue({
+            id: 'u-gr3',
+            name: 'Luis News',
+            email: 'news@example.com',
+            preferredLocale: 'pt',
+            notificationPreferences: {},
+        });
+        await h.service.handleGuardrailTriggered({
+            userId: 'u-gr3',
+            accountId: 'acc-gr',
+            symbol: 'NAS100',
+            patternCode: 'news_blackout_violation',
+            eventTitle: 'CPI Release',
+            eventCurrency: 'USD',
+            eventTime: '13:30 UTC',
+        });
+        expect(h.emailProducer.enqueue).toHaveBeenCalledWith(
+            'news@example.com',
+            'BEHAVIORAL_TRIGGER_EMAIL',
+            expect.objectContaining({ ctaUrl: '/configuration' }),
+            expect.any(Object),
+        );
+    });
+
+    it('enforces the 48h coaching email cap while still sending Push and routing WEEKLY_PERFORMANCE_PULSE to Push after WEEKLY_SUMMARY', async () => {
+        const h = createHarness();
+        const user = {
+            id: 'u-cap',
+            name: 'Tiago Cap',
+            email: 'tiago@example.com',
+            preferredLocale: 'pt',
+            notificationPreferences: {},
+        };
+
+        // First non-urgent coach alert -> Email only (staggered, no simultaneous Push)
+        await h.service.dispatchTriggerForUser('COUNTER_TREND_LEAK_ALERT', user, {
+            topSymbol: 'XAUUSD',
+            withTrendWinRate: '70%',
+            counterTrendWinRate: '25%',
+            counterTrendPnlUsd: '-$300.00',
+            primaryFocusNote: 'evitar contra-tendência',
+        });
+        expect(h.emailProducer.enqueue).toHaveBeenCalledTimes(1);
+        expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledTimes(0);
+
+        // Second different coach alert inside 48h -> Email in cooldown, alternates to Push only
+        await h.service.dispatchTriggerForUser('TIGHT_SL_ATR_STOPOUT_ALERT', user, {
+            symbol: 'XAUUSD',
+            volatilityRegime: 'HIGH',
+            avgSlToAtr: '0.48',
+            highVolCount: 3,
+        });
+        expect(h.emailProducer.enqueue).toHaveBeenCalledTimes(1);
+        expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledTimes(1);
+
+        // PREMIUM user who already received Sunday 09:00 WEEKLY_SUMMARY Email gets WEEKLY_PERFORMANCE_PULSE via Push only
+        h.emailProducer.enqueue.mockClear();
+        h.pushProducer.enqueueSystemTriggerPush.mockClear();
+        const premUser = {
+            id: 'u-prem',
+            name: 'Sofia Premium',
+            email: 'sofia-prem@example.com',
+            preferredLocale: 'pt',
+            notificationPreferences: {},
+        };
+        await markAutomatedChannelSent(h.redisSecurity, premUser.id, 'email', 'WEEKLY_SUMMARY');
+        await h.service.dispatchTriggerForUser(
+            'WEEKLY_PERFORMANCE_PULSE',
+            premUser,
+            {
+                topSymbol: 'XAUUSD',
+                tradesCount: 7,
+                winRate: '57%',
+                consistencyScore: 80,
+                consistencyGrade: 'A',
+                consistencyDelta: '+4 pts',
+                withTrendWinRate: '70%',
+                counterTrendWinRate: '25%',
+                counterTrendPnlUsd: '-$300.00',
+                slViolationCount: 0,
+                slViolationCostUsd: '$0.00',
+                primaryFocusNote: 'manter o plano',
+            },
+            {
+                enforceDailyCap: false,
+                enforceCoachEmailCap: false,
+                enforceChannelCooldown: true,
+                allowMultiChannel: false,
+            },
+        );
+        expect(h.emailProducer.enqueue).toHaveBeenCalledTimes(0);
+        expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledTimes(1);
+
+        // Non-PREMIUM user without recent Email receives WEEKLY_PERFORMANCE_PULSE via Email
+        h.emailProducer.enqueue.mockClear();
+        h.pushProducer.enqueueSystemTriggerPush.mockClear();
+        const freeUser = {
+            id: 'u-basic',
+            name: 'Lucas Basic',
+            email: 'lucas-basic@example.com',
+            preferredLocale: 'pt',
+            notificationPreferences: {},
+        };
+        await h.service.dispatchTriggerForUser(
+            'WEEKLY_PERFORMANCE_PULSE',
+            freeUser,
+            {
+                topSymbol: 'EURUSD',
+                tradesCount: 5,
+                winRate: '60%',
+                consistencyScore: 84,
+                consistencyGrade: 'A',
+                consistencyDelta: '+6 pts',
+                withTrendWinRate: '75%',
+                counterTrendWinRate: '33%',
+                counterTrendPnlUsd: '-$120.00',
+                slViolationCount: 0,
+                slViolationCostUsd: '$0.00',
+                primaryFocusNote: 'manter o plano',
+            },
+            {
+                enforceDailyCap: false,
+                enforceCoachEmailCap: false,
+                enforceChannelCooldown: true,
+                allowMultiChannel: false,
+            },
+        );
+        expect(h.emailProducer.enqueue).toHaveBeenCalledTimes(1);
+        expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledTimes(0);
+    });
+
+    it('alternates Email -> Push -> Email across triggers and blocks duplicate sends on active channel cooldowns', async () => {
+        const h = createHarness();
+        const user = {
+            id: 'u-alt',
+            name: 'Carla Alt',
+            email: 'carla@example.com',
+            preferredLocale: 'pt',
+            notificationPreferences: {},
+        };
+        const clearDailyCap = () => {
+            const todayKey = new Date().toISOString().slice(0, 10);
+            h.valueCache.delete(`crm:daily_cap:${user.id}:${todayKey}`);
+        };
+
+        // Trigger 1 -> Email only
+        await h.service.dispatchTriggerForUser('INACTIVE_NO_LOGIN_D1', user, {
+            accountAgeDays: 1,
+        });
+        expect(h.emailProducer.enqueue).toHaveBeenCalledTimes(1);
+        expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledTimes(0);
+
+        // Trigger 2 (next logical step while Email 48h cooldown is active) -> alternates to Push only
+        clearDailyCap();
+        await h.service.dispatchTriggerForUser('INACTIVE_NO_LOGIN_D7', user, {
+            daysInactive: 7,
+        });
+        expect(h.emailProducer.enqueue).toHaveBeenCalledTimes(1);
+        expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledTimes(1);
+
+        // Trigger 3 immediately while BOTH Email (48h) and Push (24h) cooldowns are active -> 0 external sends
+        clearDailyCap();
+        await h.service.dispatchTriggerForUser('SOLUTION_TOREX_AI_COACH', user, {
+            symbol: 'XAUUSD',
+        });
+        expect(h.emailProducer.enqueue).toHaveBeenCalledTimes(1);
+        expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledTimes(1);
+
+        // Expire Email cooldown while lastExternalChannel is still 'push' -> Trigger 4 alternates back to Email
+        clearDailyCap();
+        h.valueCache.delete(getChannelCooldownKey(user.id, 'email'));
+        await h.service.dispatchTriggerForUser('INACTIVE_NO_LOGIN_D5', user, {
+            daysInactive: 5,
+        });
+        expect(h.emailProducer.enqueue).toHaveBeenCalledTimes(2);
+        expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledTimes(1);
+    });
+
+    it('falls back to Email for Push-first templates when user has 0 active Push devices', async () => {
+        const h = createHarness();
+        h.pushSubRepo.count = jest.fn().mockResolvedValue(0);
+        const user = {
+            id: 'u-nopush',
+            name: 'Pedro NoPush',
+            email: 'pedro@example.com',
+            preferredLocale: 'pt',
+            notificationPreferences: {},
+        };
+
+        await h.service.dispatchTriggerForUser('PRE_WEEKEND_ENTRY_REVIEW', user, {
+            tradesCount: 6,
+            winRate: '67%',
+            symbol: 'XAUUSD',
+            entryBehaviorNote: 'ritmo equilibrado',
+        });
+
+        expect(h.emailProducer.enqueue).toHaveBeenCalledTimes(1);
+        expect(h.pushProducer.enqueueSystemTriggerPush).toHaveBeenCalledTimes(0);
+    });
+
+    it('runs daily trading coach sweep, weekly pulse sweep, and post-import context review sweep', async () => {
+        const h = createHarness();
+        const now = Date.now();
+        const user = {
+            id: 'u-sweep',
+            name: 'Beatriz Coach',
+            email: 'beatriz@example.com',
+            preferredLocale: 'pt',
+            notificationPreferences: {},
+        };
+
+        const sweepTrades = [
+            {
+                id: 'st-1',
+                accountId: 'acc-sw',
+                symbol: 'XAUUSD',
+                profit: -120,
+                netPnl: -120,
+                trendAlignment: 'COUNTER_TREND',
+                volatilityRegime: 'HIGH',
+                closeTime: new Date(now - 3600_000),
+                created_at: new Date(now - 3 * 3600_000),
+                qualityFlags: { lifecycle: { slWidenedCount: 1 } },
+            },
+            {
+                id: 'st-2',
+                accountId: 'acc-sw',
+                symbol: 'XAUUSD',
+                profit: -80,
+                netPnl: -80,
+                trendAlignment: 'COUNTER_TREND',
+                volatilityRegime: 'HIGH',
+                closeTime: new Date(now - 7200_000),
+                created_at: new Date(now - 3 * 3600_000),
+                qualityFlags: { lifecycle: { slRemoved: true } },
+            },
+        ];
+
+        h.tradeRepo.find.mockResolvedValue(sweepTrades);
+        h.accountRepo.find.mockResolvedValue([
+            { id: 'acc-sw', userId: 'u-sweep', name: 'Exness Pro', mt5Id: '12345', broker: 'Exness' },
+        ]);
+        h.userRepo.findOne.mockResolvedValue(user);
+
+        const dailyRes = await h.service.runTradingCoachDailySweep();
+        expect(dailyRes.evaluatedUsers).toBe(1);
+        expect(dailyRes.dispatchedByTrigger.SL_VIOLATION_COST_ALERT).toBe(1);
+
+        // Clear shared channel cooldowns between independent sweep assertions
+        h.valueCache.delete(getChannelCooldownKey(user.id, 'email'));
+        h.valueCache.delete(getChannelCooldownKey(user.id, 'push'));
+        h.valueCache.delete(getChannelCooldownKey(user.id, 'inapp'));
+
+        const pulseRes = await h.service.runWeeklyPerformancePulseSweep();
+        expect(pulseRes.evaluatedUsers).toBe(1);
+        expect(pulseRes.sent).toBe(1);
+
+        h.valueCache.delete(getChannelCooldownKey(user.id, 'email'));
+        h.valueCache.delete(getChannelCooldownKey(user.id, 'push'));
+        h.valueCache.delete(getChannelCooldownKey(user.id, 'inapp'));
+
+        h.journalRepo.count.mockResolvedValue(0);
+        const postImportRes = await h.service.runPostImportContextReviewSweep();
+        expect(postImportRes.reviewed).toBe(1);
+        expect(postImportRes.sent).toBe(1);
+    });
+
+    it('sends personal 1-to-1 outreach from Dércio/Helidio with subtle onboarding context (30m-5h window) and sales@ for proposals', async () => {
+        const h = createHarness();
+        const now = Date.now();
+        const newUser = {
+            id: 'u-welcome-1h',
+            name: 'Marta New',
+            email: 'marta@example.com',
+            preferredLocale: 'pt',
+            createdAt: new Date(now - 90 * 60_000), // 1.5h ago
+            onboardingCompleted: true,
+            surveyAnswers: {
+                market: 'forex',
+                discipline: 'struggling',
+                preferredBroker: 'mt5',
+            },
+            notificationPreferences: {},
+        };
+        const tooFreshUser = {
+            id: 'u-fresh-5m',
+            name: 'Too Fresh',
+            email: 'fresh@example.com',
+            preferredLocale: 'pt',
+            createdAt: new Date(now - 5 * 60_000),
+            notificationPreferences: {},
+        };
+        const tooOldUser = {
+            id: 'u-old-9h',
+            name: 'Too Old',
+            email: 'old@example.com',
+            preferredLocale: 'pt',
+            createdAt: new Date(now - 9 * 3600_000),
+            notificationPreferences: {},
+        };
+
+        const allUsers = [newUser, tooFreshUser, tooOldUser];
+        h.userRepo.find.mockImplementation(async ({ where }: any = {}) =>
+            allUsers.filter((u: any) =>
+                where?.onboardingCompleted === false ? u.onboardingCompleted === false : true,
+            ),
+        );
+        await h.service.runConversionSweep();
+
+        expect(h.emailProducer.enqueue).toHaveBeenCalledTimes(1);
+        const [to, template, payload, opts] = h.emailProducer.enqueue.mock.calls[0];
+        expect(to).toBe('marta@example.com');
+        expect(template).toBe('PERSONAL_OUTREACH_EMAIL');
+        expect(['Dércio Matsope', 'Helidio Cossa']).toContain(payload.senderName);
+        expect(['dercio', 'helidio']).toContain(opts.senderRole);
+        expect(payload.message).toContain('Forex e Ouro');
+        expect(payload.message.toLowerCase()).not.toContain('vi que não');
+
+        const salesPreview = await h.service.previewTemplate('SALES_PROPOSAL_OFFER', undefined, 'pt');
+        expect(salesPreview.senderRole).toBe('sales');
+        expect(salesPreview.fromAddress).toContain('sales@torexjournal.com');
     });
 });

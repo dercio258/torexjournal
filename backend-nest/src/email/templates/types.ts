@@ -251,6 +251,17 @@ export interface EmailTemplatePayloadMap {
         pricingUrl?: string;
         subject?: string;
     };
+    PERSONAL_OUTREACH_EMAIL: {
+        userName?: string;
+        senderName: string;
+        senderRole?: string;
+        senderEmail: string;
+        headline?: string;
+        message: string;
+        ctaLabel?: string;
+        ctaUrl?: string;
+        subject?: string;
+    };
     GENERAL_NOTIFICATION: EmailTemplateData;
 }
 

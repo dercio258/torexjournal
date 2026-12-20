@@ -99,6 +99,24 @@ class DealData(BaseModel):
     comment: Optional[str] = ""
     time: datetime
     openTime: Optional[datetime] = None
+    sl: Optional[float] = None
+    tp: Optional[float] = None
+    initialSl: Optional[float] = None
+    initialTp: Optional[float] = None
+    closeReason: Optional[str] = None
+    orderType: Optional[str] = None
+    mfe: Optional[float] = None
+    mae: Optional[float] = None
+    spreadAtOpen: Optional[float] = None
+    slippagePips: Optional[float] = None
+    trendM15: Optional[str] = None
+    trendH1: Optional[str] = None
+    trendH4: Optional[str] = None
+    trendAlignment: Optional[str] = None
+    volatilityRegime: Optional[str] = None
+    atrAtOpen: Optional[float] = None
+    slToAtrRatio: Optional[float] = None
+    extensionAtr: Optional[float] = None
 
 
 class OrderData(BaseModel):
@@ -130,6 +148,11 @@ class PositionData(BaseModel):
     magic: Optional[int] = 0
     comment: Optional[str] = ""
     time: datetime
+    contractSize: Optional[float] = None
+    tickValue: Optional[float] = None
+    tickSize: Optional[float] = None
+    point: Optional[float] = None
+    digits: Optional[int] = None
 
 
 class SyncTradesPayload(BaseModel):

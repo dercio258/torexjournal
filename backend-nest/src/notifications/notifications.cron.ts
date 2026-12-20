@@ -19,6 +19,7 @@ import { RedisSecurityService } from '../common/security/redis-security.service'
 import { PushSubscriptionEntity } from './push/push-subscription.entity';
 import { PushProducerService } from './push/push-producer.service';
 import { LifecycleAutomationService } from './lifecycle-automation.service';
+import { isAutomatedChannelInCooldown } from './channel-cadence.util';
 import {
     EconomicEvent,
     EconomicEventImpact,
@@ -57,8 +58,8 @@ export class NotificationsCronService {
         private economicEventRepo?: Repository<EconomicEvent>,
     ) {}
 
-    // Runs every day at 08:00 AM server time
-    @Cron(CronExpression.EVERY_DAY_AT_8AM)
+    // Runs weekdays (Mon-Fri) at 08:30 UTC (staggered from retention & macro news)
+    @Cron('30 8 * * 1-5')
     async checkPendingJournals() {
         if (process.env.MT5_DEDICATED_SERVER === 'true') return;
         await this.redisSecurity.withLock('cron:pending_journals', 10 * 60 * 1000, async () => {
@@ -220,8 +221,8 @@ export class NotificationsCronService {
         });
     }
 
-    // Runs every day at 10:00 AM server time
-    @Cron('0 10 * * *')
+    // Runs Mon, Wed, Fri at 10:00 UTC (staggered from Push engagement & Trading Coach days)
+    @Cron('0 10 * * 1,3,5')
     async checkMarketingForInactiveUsers() {
         if (process.env.MT5_DEDICATED_SERVER === 'true') return;
         await this.redisSecurity.withLock('cron:marketing_inactive_users', 10 * 60 * 1000, async () => {
@@ -443,9 +444,10 @@ export class NotificationsCronService {
     }
 
     /**
-     * Ciclo diário inteligente de retenção, conexão transparente (+20 corretoras) e curiosidades reais via Web Push.
+     * Ciclo inteligente de retenção, conexão transparente (+20 corretoras) e curiosidades reais via Web Push.
+     * Ter, Qui, Sáb às 14:00 UTC (dias distintos da retenção por e-mail Seg/Qua/Sex).
      */
-    @Cron('0 14 * * *')
+    @Cron('0 14 * * 2,4,6')
     async handleSmartPushEngagement() {
         if (process.env.MT5_DEDICATED_SERVER === 'true') return;
         if (!this.pushProducer) return;
@@ -467,6 +469,13 @@ export class NotificationsCronService {
                 const fourteenDaysAgo = new Date(now - 14 * 86_400_000);
 
                 for (const user of users) {
+                    const pushInCooldown = await isAutomatedChannelInCooldown(
+                        this.redisSecurity,
+                        user.id,
+                        'push',
+                    );
+                    if (pushInCooldown) continue;
+
                     const accounts = await this.accountRepo.find({
                         where: { userId: user.id, isArchived: false },
                         select: ['id'],
@@ -570,6 +579,18 @@ export class NotificationsCronService {
             } catch (error) {
                 this.logger.error('Failed to run checkConversionRecoveryAndTrials cron', error);
             }
+
+            try {
+                const postImport =
+                    await this.lifecycleAutomation!.runPostImportContextReviewSweep();
+                if (postImport.sent > 0) {
+                    this.logger.log(
+                        `Post-import context review sweep complete: reviewed=${postImport.reviewed}, sent=${postImport.sent}`,
+                    );
+                }
+            } catch (error) {
+                this.logger.error('Failed to run runPostImportContextReviewSweep cron', error);
+            }
         });
     }
 
@@ -659,5 +680,49 @@ export class NotificationsCronService {
                 this.logger.error('Failed to run checkDailyEconomicCalendarAlerts cron', error);
             }
         });
+    }
+
+    /**
+     * Terça e quinta às 18:30 UTC: avalia sinais de tendência, volatilidade, ATR, FOMO e disciplina
+     * (dias distintos da retenção Seg/Qua/Sex e da revisão pré-fim de semana na sexta).
+     */
+    @Cron('30 18 * * 2,4')
+    async checkTradingCoachSignals() {
+        if (process.env.MT5_DEDICATED_SERVER === 'true') return;
+        if (!this.lifecycleAutomation) return;
+        await this.redisSecurity.withLock('cron:trading_coach_daily', 15 * 60 * 1000, async () => {
+            try {
+                const res = await this.lifecycleAutomation!.runTradingCoachDailySweep();
+                this.logger.log(
+                    `Trading coach daily sweep complete: evaluated=${res.evaluatedUsers}, dispatched=${res.totalDispatched}`,
+                );
+            } catch (error) {
+                this.logger.error('Failed to run checkTradingCoachSignals cron', error);
+            }
+        });
+    }
+
+    /**
+     * Domingo às 20:00 UTC: envia o Pulso Semanal de Consistência, Tendência e Foco.
+     */
+    @Cron('0 20 * * 0')
+    async sendWeeklyPerformancePulse() {
+        if (process.env.MT5_DEDICATED_SERVER === 'true') return;
+        if (!this.lifecycleAutomation) return;
+        await this.redisSecurity.withLock(
+            'cron:weekly_performance_pulse',
+            20 * 60 * 1000,
+            async () => {
+                try {
+                    const res =
+                        await this.lifecycleAutomation!.runWeeklyPerformancePulseSweep();
+                    this.logger.log(
+                        `Weekly performance pulse complete: evaluated=${res.evaluatedUsers}, sent=${res.sent}`,
+                    );
+                } catch (error) {
+                    this.logger.error('Failed to run sendWeeklyPerformancePulse cron', error);
+                }
+            },
+        );
     }
 }

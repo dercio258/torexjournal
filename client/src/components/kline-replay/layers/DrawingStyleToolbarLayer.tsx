@@ -311,6 +311,7 @@ export const DrawingStyleToolbarLayer: React.FC<DrawingStyleToolbarLayerProps> =
     const isVisible = selectedItem.visible !== false;
     const isPositionTool = selectedItem.name === 'tvLongPosition' || selectedItem.name === 'tvShortPosition';
     const isEmojiTool = selectedItem.name === 'tvEmojiMarker';
+    const isCommentTool = selectedItem.name === 'tvTextAnnotation' || selectedItem.name === 'tvPriceCallout';
 
     return (
         <>
@@ -343,6 +344,20 @@ export const DrawingStyleToolbarLayer: React.FC<DrawingStyleToolbarLayerProps> =
                 >
                     <GripVertical size={14} />
                 </div>
+
+                {/* Inline Comment Editor when a text comment / callout is selected */}
+                {isCommentTool && (
+                    <div className="flex items-center pr-1 mr-0.5 border-r border-line">
+                        <input
+                            type="text"
+                            value={styleState.extendData}
+                            onChange={(e) => onUpdateStyle({ extendData: e.target.value })}
+                            onKeyDown={(e) => e.stopPropagation()}
+                            placeholder={isEn ? 'Edit comment...' : 'Editar comentário...'}
+                            className="w-36 sm:w-44 px-2 py-1 rounded-lg border border-line bg-surface-2 text-xs text-fg focus:outline-none focus:border-[#2962ff]"
+                        />
+                    </div>
+                )}
 
                 {/* 2. Quick Templates (4-squares icon) */}
                 <div className="relative">

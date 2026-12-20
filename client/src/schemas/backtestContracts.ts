@@ -81,6 +81,9 @@ export const ReplayOrderSchema = z
         journalLesson: z.string().optional(),
         journalRating: z.number().min(0).max(5).optional(),
         journalNotes: z.string().optional(),
+        planFollowed: z.boolean().optional(),
+        checklistScore: z.number().min(0).max(100).optional(),
+        checklistCheckedRules: z.array(z.string()).max(12).optional(),
     })
     .passthrough();
 

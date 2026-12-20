@@ -49,6 +49,49 @@ export function isProOrHigherPlanTier(rawTier?: string | null): boolean {
     return normalized === 'PRO' || normalized === 'PREMIUM';
 }
 
+export const BASIC_BACKTEST_MAX_SESSIONS = 1;
+
+/**
+ * Maximum number of saved Backtest/Replay sessions allowed per tier.
+ * - FREE: 0
+ * - BASIC: 1 (single real test session using any market or imported data)
+ * - PRO / PREMIUM: null (governed by monthly quota)
+ */
+export function getMaxBacktestSessionsForTier(rawTier?: string | null): number | null {
+    const normalized = normalizePlanTier(rawTier);
+    if (normalized === 'PRO' || normalized === 'PREMIUM') return null;
+    if (normalized === 'BASIC') return BASIC_BACKTEST_MAX_SESSIONS;
+    return 0;
+}
+
+export function canAccessLimitedBacktest(rawTier?: string | null): boolean {
+    const normalized = normalizePlanTier(rawTier);
+    return normalized === 'BASIC' || normalized === 'PRO' || normalized === 'PREMIUM';
+}
+
+export function canCreateNewBacktestSession(
+    rawTier: string | null | undefined,
+    existingSessionCount: number,
+): boolean {
+    const maxSessions = getMaxBacktestSessionsForTier(rawTier);
+    if (maxSessions === null) return true;
+    return Math.max(0, existingSessionCount) < maxSessions;
+}
+
+export function canOpenBacktestSession(
+    rawTier: string | null | undefined,
+    sessionId: string | undefined,
+    existingSessionIds: string[],
+): boolean {
+    const maxSessions = getMaxBacktestSessionsForTier(rawTier);
+    if (maxSessions === null) return true;
+    if (maxSessions <= 0) return false;
+    if (existingSessionIds.length < maxSessions) return true;
+    if (!sessionId) return false;
+    const allowedIds = existingSessionIds.slice(0, maxSessions);
+    return allowedIds.includes(sessionId);
+}
+
 export function getStoredUserPlanTier(): PlanTierClient {
     try {
         if (typeof localStorage === 'undefined') return 'FREE';

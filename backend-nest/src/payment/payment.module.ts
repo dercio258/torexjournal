@@ -15,9 +15,13 @@ import { SubscriptionRenewalInvoice } from './subscription-renewal-invoice.entit
 import { FinanceExchangeRateEntity } from './finance-exchange-rate.entity';
 import { FinancialLedgerEntryEntity } from './financial-ledger-entry.entity';
 import { FinancialLedgerService } from './financial-ledger.service';
+import { DiscountCouponEntity } from './entities/discount-coupon.entity';
+import { CouponRedemptionEntity } from './entities/coupon-redemption.entity';
+import { CouponService } from './coupon.service';
 import { ExchangeRateService } from './exchange-rate.service';
 import { NowPaymentsService } from './paymentgateways/nowpayment';
 import { EPayService } from './paymentgateways/epay.service';
+import { PaySuiteService } from './paymentgateways/paysuite.service';
 import { StripeService } from './paymentgateways/stripe.service';
 import { DebitoPayService } from './paymentgateways/debitopay.service';
 import { CheckoutGeoIpService } from './checkout-geoip.service';
@@ -47,6 +51,8 @@ import { PlanGuard } from './plan.guard';
             SubscriptionRenewalInvoice,
             FinanceExchangeRateEntity,
             FinancialLedgerEntryEntity,
+            DiscountCouponEntity,
+            CouponRedemptionEntity,
             UserEntity,
         ]),
         BullModule.registerQueue(
@@ -70,11 +76,13 @@ import { PlanGuard } from './plan.guard';
         PaymentService,
         NowPaymentsService,
         EPayService,
+        PaySuiteService,
         StripeService,
         DebitoPayService,
         CheckoutGeoIpService,
         ExchangeRateService,
         FinancialLedgerService,
+        CouponService,
         SubscriptionService,
         PlanPermissionService,
         ...(process.env.MT5_DEDICATED_SERVER === 'true' ? [] : [SubscriptionProcessor]),
@@ -87,11 +95,13 @@ import { PlanGuard } from './plan.guard';
         PlanGuard,
         NowPaymentsService,
         EPayService,
+        PaySuiteService,
         StripeService,
         DebitoPayService,
         CheckoutGeoIpService,
         ExchangeRateService,
         FinancialLedgerService,
+        CouponService,
     ],
 })
 export class PaymentModule { }

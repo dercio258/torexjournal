@@ -22,6 +22,23 @@ export const AI_DAILY_CREDITS_BY_TIER: Record<PlanTier, number> = {
 
 export const AI_MONTHLY_CREDITS_BY_TIER = AI_DAILY_CREDITS_BY_TIER;
 
+/**
+ * Maximum total saved backtest/replay sessions allowed per plan tier.
+ * - FREE: 0 (no backtesting)
+ * - BASIC: 1 (single real test session using any market or imported data)
+ * - PRO / PREMIUM: null (governed by monthly run quotas: 10 / 100)
+ */
+export const BACKTEST_MAX_SESSIONS_BY_TIER: Record<PlanTier, number | null> = {
+    [PlanTier.FREE]: 0,
+    [PlanTier.BASIC]: 1,
+    [PlanTier.PRO]: null,
+    [PlanTier.PREMIUM]: null,
+};
+
+export function getBacktestSessionLimitForTier(tier: PlanTier): number | null {
+    return BACKTEST_MAX_SESSIONS_BY_TIER[tier] ?? 0;
+}
+
 export const TIER_RANK: Record<PlanTier, number> = {
     [PlanTier.FREE]: 0,
     [PlanTier.BASIC]: 1,

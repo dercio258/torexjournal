@@ -1,0 +1,163 @@
+---
+import { APP_URL, SOLUTIONS, appHref, type Locale } from '../data/site';
+
+interface Props {
+  locale: Locale;
+  alternatePath: string;
+}
+
+const { locale, alternatePath } = Astro.props;
+const isEn = locale === 'en';
+const homeHref = isEn ? '/en' : '/';
+const solutionsHubHref = isEn ? '/en/solutions' : '/solucoes';
+const brokersHref = isEn ? '/en/brokers' : '/corretoras';
+const pricingHref = isEn ? '/en/pricing' : '/precos';
+const universityHref = isEn ? '/en/university' : '/universidade';
+const contactHref = isEn ? '/en/contact' : '/contacto';
+const loginHref = appHref('/login', locale);
+const registerHref = appHref('/register', locale);
+---
+
+<header class="sticky top-0 z-50 border-b border-slate-800/80 bg-[#02040a]/90 backdrop-blur-md">
+  <div class="mx-auto flex h-16 max-w-7xl items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+    <!-- Brand -->
+    <a href={homeHref} class="flex items-center gap-2.5 shrink-0" aria-label="Torex Journal Home">
+      <img
+        src="/pwa-192x192.png"
+        alt="Torex Journal"
+        width="32"
+        height="32"
+        class="h-8 w-8 rounded-lg object-cover ring-1 ring-emerald-500/30"
+      />
+      <span class="text-sm font-black tracking-wider uppercase text-white">
+        TOREX <span class="text-emerald-400">JOURNAL</span>
+      </span>
+    </a>
+
+    <!-- Desktop Navigation -->
+    <nav class="hidden lg:flex items-center gap-6 text-sm font-medium text-slate-300" aria-label={isEn ? 'Primary Navigation' : 'Navegação Principal'}>
+      <div class="relative group">
+        <a
+          href={solutionsHubHref}
+          class="inline-flex items-center gap-1 py-2 hover:text-white transition-colors"
+        >
+          <span>{isEn ? 'Solutions' : 'Soluções'}</span>
+          <svg class="h-4 w-4 text-slate-400 group-hover:text-emerald-400 transition-colors" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true">
+            <path fill-rule="evenodd" d="M5.23 7.21a.75.75 0 011.06.02L10 11.168l3.71-3.938a.75.75 0 111.08 1.04l-4.25 4.5a.75.75 0 01-1.08 0l-4.25-4.5a.75.75 0 01.02-1.06z" clip-rule="evenodd" />
+          </svg>
+        </a>
+        <div class="invisible opacity-0 group-hover:visible group-hover:opacity-100 focus-within:visible focus-within:opacity-100 transition-all duration-150 absolute left-0 top-full pt-2 w-[360px]">
+          <div class="rounded-2xl border border-slate-800 bg-[#070b14] p-3 shadow-2xl shadow-black/60">
+            <div class="grid gap-1">
+              {SOLUTIONS.map((sol) => {
+                const copy = isEn ? sol.en : sol.pt;
+                const href = isEn ? sol.enPath : sol.ptPath;
+                return (
+                  <a
+                    href={href}
+                    class="rounded-xl px-3 py-2.5 hover:bg-slate-800/70 transition-colors block"
+                  >
+                    <div class="text-xs font-semibold text-white">{copy.shortTitle}</div>
+                    <div class="text-[11px] text-slate-400 line-clamp-1 mt-0.5">{copy.badge}</div>
+                  </a>
+                );
+              })}
+            </div>
+            <div class="mt-2 pt-2 border-t border-slate-800/80 px-2">
+              <a href={solutionsHubHref} class="text-xs font-semibold text-emerald-400 hover:text-emerald-300">
+                {isEn ? 'Explore all solutions →' : 'Ver todas as soluções →'}
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <a href={brokersHref} class="hover:text-white transition-colors">
+        {isEn ? 'Supported Brokers' : 'Corretoras'}
+      </a>
+      <a href={pricingHref} class="hover:text-white transition-colors">
+        {isEn ? 'Pricing' : 'Preços'}
+      </a>
+      <a href={universityHref} class="hover:text-white transition-colors">
+        {isEn ? 'University' : 'Universidade'}
+      </a>
+      <a href={contactHref} class="hover:text-white transition-colors">
+        {isEn ? 'Contact' : 'Contacto'}
+      </a>
+    </nav>
+
+    <!-- Desktop Right Actions -->
+    <div class="hidden lg:flex items-center gap-3">
+      <a
+        href={alternatePath}
+        class="rounded-lg border border-slate-800 px-2.5 py-1.5 text-xs font-semibold text-slate-300 hover:border-slate-700 hover:text-white transition-colors"
+        aria-label={isEn ? 'Mudar para Português' : 'Switch to English'}
+      >
+        {isEn ? 'PT' : 'EN'}
+      </a>
+      <a
+        href={loginHref}
+        class="rounded-xl border border-slate-700/90 px-4 py-2 text-xs font-semibold text-slate-100 hover:border-slate-500 hover:bg-slate-800/60 transition-colors"
+      >
+        {isEn ? 'Log In' : 'Entrar'}
+      </a>
+      <a
+        href={registerHref}
+        class="rounded-xl bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 transition-colors shadow-lg shadow-emerald-500/20"
+      >
+        {isEn ? 'Get Started Free' : 'Criar Conta Grátis'}
+      </a>
+    </div>
+
+    <!-- Mobile Quick Auth + Native Details Menu (0 KB JS) -->
+    <div class="flex lg:hidden items-center gap-2">
+      <a
+        href={loginHref}
+        class="rounded-lg border border-slate-700 px-2.5 py-1.5 text-xs font-semibold text-slate-100"
+      >
+        {isEn ? 'Log In' : 'Entrar'}
+      </a>
+      <a
+        href={registerHref}
+        class="rounded-lg bg-emerald-500 px-2.5 py-1.5 text-xs font-bold text-slate-950"
+      >
+        {isEn ? 'Register' : 'Criar Conta'}
+      </a>
+      <details class="relative">
+        <summary
+          class="list-none cursor-pointer rounded-lg border border-slate-800 p-2 text-slate-300 hover:text-white"
+          aria-label={isEn ? 'Open navigation menu' : 'Abrir menu de navegação'}
+        >
+          <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+            <path stroke-linecap="round" stroke-linejoin="round" d="M4 6h16M4 12h16M4 18h16" />
+          </svg>
+        </summary>
+        <div class="absolute right-0 mt-2 w-64 rounded-2xl border border-slate-800 bg-[#070b14] p-3 shadow-2xl">
+          <div class="flex flex-col gap-1 text-sm">
+            <a href={solutionsHubHref} class="rounded-lg px-3 py-2 text-slate-200 hover:bg-slate-800/70">
+              {isEn ? 'Solutions' : 'Soluções'}
+            </a>
+            <a href={brokersHref} class="rounded-lg px-3 py-2 text-slate-200 hover:bg-slate-800/70">
+              {isEn ? 'Supported Brokers' : 'Corretoras'}
+            </a>
+            <a href={pricingHref} class="rounded-lg px-3 py-2 text-slate-200 hover:bg-slate-800/70">
+              {isEn ? 'Pricing' : 'Preços'}
+            </a>
+            <a href={universityHref} class="rounded-lg px-3 py-2 text-slate-200 hover:bg-slate-800/70">
+              {isEn ? 'University' : 'Universidade'}
+            </a>
+            <a href={contactHref} class="rounded-lg px-3 py-2 text-slate-200 hover:bg-slate-800/70">
+              {isEn ? 'Contact' : 'Contacto'}
+            </a>
+            <a href={alternatePath} class="rounded-lg px-3 py-2 text-emerald-400 hover:bg-slate-800/70 font-semibold">
+              {isEn ? 'Mudar para Português (PT)' : 'Switch to English (EN)'}
+            </a>
+            <a href={`${APP_URL}/dashboard`} class="mt-1 border-t border-slate-800 pt-2 rounded-lg px-3 py-2 text-slate-300 hover:bg-slate-800/70 text-xs">
+              {isEn ? 'Open App Dashboard →' : 'Abrir App Dashboard →'}
+            </a>
+          </div>
+        </div>
+      </details>
+    </div>
+  </div>
+</header>

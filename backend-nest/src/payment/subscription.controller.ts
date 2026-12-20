@@ -12,6 +12,7 @@ import {
     SubscribePayFastDto,
     SubscribeStripeMethodDto,
     RedeemReferralCreditsDto,
+    ValidateCouponDto,
 } from './dto/subscription.dto';
 import { extractTrustedClientIp } from '../common/security/security.config';
 
@@ -51,6 +52,24 @@ export class SubscriptionController {
     }
 
     @UseGuards(JwtAuthGuard)
+    @Throttle({ default: { limit: 15, ttl: 60000 } })
+    @Post('coupons/validate')
+    async validateCheckoutCoupon(@Request() req, @Body() body: ValidateCouponDto) {
+        return this.subscriptionService.validateCheckoutCoupon(req.user.id, {
+            couponCode: body.couponCode,
+            existingCodes: body.existingCodes,
+            tier: body.tier,
+            cycle: (body.cycle || 'MONTHLY').toUpperCase() as any,
+            paymentMethod: body.paymentMethod,
+            countryCode: body.countryCode,
+            checkoutSessionId: body.checkoutSessionId,
+            locale: body.locale,
+            isRevalidation: body.isRevalidation,
+            clientIp: extractTrustedClientIp(req),
+        });
+    }
+
+    @UseGuards(JwtAuthGuard)
     @Throttle({ default: { limit: 10, ttl: 60000 } })
     @Post('subscribe/mobile')
     async subscribeMobile(@Request() req, @Body() body: SubscribeMobileDto) {
@@ -66,6 +85,10 @@ export class SubscriptionController {
                 ip: extractTrustedClientIp(req),
                 userAgent: req?.headers?.['user-agent'],
                 origin: req?.headers?.origin,
+            },
+            {
+                couponCodes: body.couponCodes,
+                countryCode: body.countryCode,
             },
         );
     }
@@ -87,6 +110,10 @@ export class SubscriptionController {
                 userAgent: req?.headers?.['user-agent'],
                 origin: req?.headers?.origin,
             },
+            {
+                couponCodes: body.couponCodes,
+                countryCode: body.countryCode,
+            },
         );
     }
 
@@ -105,6 +132,10 @@ export class SubscriptionController {
                 ip: extractTrustedClientIp(req),
                 userAgent: req?.headers?.['user-agent'],
                 origin: req?.headers?.origin,
+            },
+            {
+                couponCodes: body.couponCodes,
+                countryCode: body.countryCode,
             },
         );
     }
@@ -125,6 +156,9 @@ export class SubscriptionController {
                 returnUrl: body.returnUrl,
                 cancelUrl: body.cancelUrl,
                 useReferralCredits: body.useReferralCredits,
+                couponCodes: body.couponCodes,
+                countryCode: body.countryCode,
+                clientIp: extractTrustedClientIp(req),
             },
         );
     }
@@ -140,6 +174,11 @@ export class SubscriptionController {
             body.cryptocurrency,
             body.useReferralCredits,
             body.forceNew,
+            {
+                couponCodes: body.couponCodes,
+                countryCode: body.countryCode,
+                clientIp: extractTrustedClientIp(req),
+            },
         );
     }
 
@@ -171,12 +210,21 @@ export class SubscriptionController {
         @Query('tier') tier: string,
         @Query('cycle') cycle: string,
         @Query('useReferralCredits') useReferralCredits?: string,
+        @Query('couponCodes') couponCodesRaw?: string,
+        @Query('countryCode') countryCode?: string,
     ) {
+        const couponCodes = couponCodesRaw
+            ? couponCodesRaw
+                  .split(',')
+                  .map((s) => s.trim())
+                  .filter(Boolean)
+            : undefined;
         return this.subscriptionService.getPixQuote(
             req.user.id,
             tier,
             (cycle || 'MONTHLY').toUpperCase() as any,
             useReferralCredits === 'true' || useReferralCredits === '1',
+            { couponCodes, countryCode },
         );
     }
 
@@ -192,6 +240,11 @@ export class SubscriptionController {
             body.payerName,
             body.useReferralCredits,
             body.forceNew,
+            {
+                couponCodes: body.couponCodes,
+                countryCode: body.countryCode,
+                clientIp: extractTrustedClientIp(req),
+            },
         );
     }
 

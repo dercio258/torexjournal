@@ -42,7 +42,8 @@ interface CrmSystemTemplate {
         | 'WINBACK_EXPIRED'
         | 'TRIAL_INVITE'
         | 'SOLUTIONS'
-        | 'CALENDAR';
+        | 'CALENDAR'
+        | 'TRADING_COACH';
     triggerUnit: 'days' | 'hours' | 'trades' | 'event';
     triggerValue: number;
     cooldownHours: number;
@@ -80,14 +81,19 @@ interface TemplatePreviewData {
     pushTitle: string;
     pushBody: string;
     ctaUrl: string;
+    fromAddress?: string;
+    senderRole?: string;
+    replyTo?: string;
 }
 
 type StudioTab = 'preview' | 'html' | 'text' | 'push';
 
 const TONE_ACCENT_BAR: Record<string, string> = {
     emerald: 'bg-[#0d8a3f]',
+    blue: 'bg-blue-600',
     indigo: 'bg-indigo-600',
     amber: 'bg-amber-500',
+    crimson: 'bg-rose-600',
     rose: 'bg-rose-600',
     slate: 'bg-slate-600',
 };
@@ -96,6 +102,10 @@ const CATEGORY_GROUPS: Array<{
     title: string;
     categories: CrmSystemTemplate['category'][];
 }> = [
+    {
+        title: 'Coach de Execução & Mercado',
+        categories: ['TRADING_COACH'],
+    },
     {
         title: 'Onboarding & Convites',
         categories: ['ONBOARDING', 'TRIAL_INVITE', 'SYNC'],
@@ -643,8 +653,16 @@ export const AdminEmailTemplates = () => {
                         {/* Envelope Metadata Card */}
                         <div className="rounded-2xl border border-line/15 bg-surface px-5 py-4 shadow-[0_1px_2px_rgba(0,0,0,0.04)] space-y-1">
                             <div className="text-xs text-fg-muted">
-                                De: <span className="font-medium text-fg">Torex Journal</span>{' '}
-                                &lt;info@torexjournal.com&gt;
+                                De:{' '}
+                                <span className="font-medium text-fg">
+                                    {preview?.fromAddress ||
+                                        'Equipa Torex Journal <team@torexjournal.com>'}
+                                </span>
+                                {preview?.replyTo ? (
+                                    <span className="ml-2 text-fg-subtle">
+                                        (Responder para: {preview.replyTo})
+                                    </span>
+                                ) : null}
                             </div>
                             <div className="text-sm font-semibold text-fg">
                                 {preview?.subject || draft.subject}

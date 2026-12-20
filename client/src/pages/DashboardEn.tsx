@@ -29,6 +29,7 @@ import { useDashboardFilters } from '../context/DashboardFilterContext';
 import { PropFirmProgressCard } from '../components/dashboard/PropFirmProgressCard';
 import { ConsolidatedDashboardView } from '../components/dashboard/ConsolidatedDashboardView';
 import { AiDashboardInsightsCard } from '../components/dashboard/AiDashboardInsightsCard';
+import { ConsistencyScoreWidget } from '../components/trading/ConsistencyScoreWidget';
 import { PlanModal } from '../components/dashboard/PlanModal';
 import { IdleAccountWarningBanner } from '../components/dashboard/IdleAccountWarningBanner';
 import { TrialCelebrationModal } from '../components/subscription/TrialCelebrationModal';
@@ -345,6 +346,9 @@ export const DashboardEn = () => {
                         locale="en"
                         totalTrades={currentStats.totalTrades}
                     />
+
+                    {/* OPERATIONAL CONSISTENCY SCORE (4 PILLARS) */}
+                    <ConsistencyScoreWidget accountId={selectedAccountId} isEn={true} />
 
                     {/* MAIN PERFORMANCE ROW */}
                     {isInitialLoading ? (

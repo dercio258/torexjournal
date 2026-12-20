@@ -1055,20 +1055,24 @@ export const PlanSummary = ({
     total,
     baseTotal,
     appliedCredit = 0,
+    couponDiscountUsd = 0,
     specialOfferOriginalTotal = null,
     bonusDays = 0,
     isEn = false,
     onChangeBillingCycle,
+    couponSlot,
 }: {
     plan: any;
     billingCycle: string;
     total: number;
     baseTotal?: number;
     appliedCredit?: number;
+    couponDiscountUsd?: number;
     specialOfferOriginalTotal?: number | null;
     bonusDays?: number;
     isEn?: boolean;
     onChangeBillingCycle?: (cycle: WorkspaceBillingCycle) => void;
+    couponSlot?: React.ReactNode;
 }) => {
     const [showMobileFeatures, setShowMobileFeatures] = useState(false);
 
@@ -1212,6 +1216,12 @@ export const PlanSummary = ({
                         <span className="font-mono">- $ {discount.toFixed(2)} USD</span>
                     </div>
                 )}
+                {couponDiscountUsd > 0 && (
+                    <div className="flex justify-between text-emerald-700 font-semibold bg-emerald-50 px-2.5 py-2 rounded-xl border border-emerald-200 text-xs sm:text-sm">
+                        <span>{isEn ? 'Coupon Discount' : 'Desconto de Cupom'}</span>
+                        <span className="font-mono">- $ {couponDiscountUsd.toFixed(2)} USD</span>
+                    </div>
+                )}
                 {appliedCredit > 0 && (
                     <div className="flex justify-between text-indigo-700 font-semibold bg-indigo-50 px-2.5 py-2 rounded-xl border border-indigo-200 text-xs sm:text-sm">
                         <span>{isEn ? 'Affiliate Credits' : 'Créditos de Afiliado'}</span>
@@ -1257,15 +1267,22 @@ export const PlanSummary = ({
                         </span>
                     </div>
                 )}
+                {couponSlot && <div className="pt-1">{couponSlot}</div>}
                 <div className="flex justify-between items-baseline pt-2.5 border-t border-slate-200 text-slate-900">
                     <span className="font-bold">{isEn ? 'Total Due' : 'Total a Pagar'}</span>
                     <div className="text-right">
-                        {specialOfferOriginalTotal != null &&
-                            specialOfferOriginalTotal > total && (
-                                <span className="text-xs font-mono text-slate-400 line-through block">
-                                    $ {specialOfferOriginalTotal.toFixed(2)} USD
-                                </span>
-                            )}
+                        {(specialOfferOriginalTotal != null &&
+                            specialOfferOriginalTotal > total) ||
+                        (couponDiscountUsd > 0 && effectiveBaseTotal > total) ? (
+                            <span className="text-xs font-mono text-slate-400 line-through block">
+                                ${' '}
+                                {Math.max(
+                                    specialOfferOriginalTotal ?? 0,
+                                    effectiveBaseTotal,
+                                ).toFixed(2)}{' '}
+                                USD
+                            </span>
+                        ) : null}
                         <span className="text-xl sm:text-2xl font-black font-mono text-slate-900">
                             $ {total.toFixed(2)} USD
                         </span>

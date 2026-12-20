@@ -2,7 +2,7 @@ import React, { useState, useRef, useEffect, useCallback, memo } from 'react';
 import {
     Play, Pause, SkipForward, SkipBack, FastForward,
     ChevronDown, Scissors, Plus, FileText, Upload, CheckCircle2, Calendar,
-    Pin, PinOff,
+    Pin, PinOff, FileBarChart2,
 } from 'lucide-react';
 import { useLocale } from '../../../context/LocaleContext';
 
@@ -75,6 +75,7 @@ interface FloatingReplayBarLayerProps {
     onToggleTradeDrawer: () => void;
     onToggleJournalDrawer: () => void;
     onSaveSession: () => void;
+    onOpenSessionReport?: () => void;
 }
 
 export const FloatingReplayBarLayer: React.FC<FloatingReplayBarLayerProps> = memo(({
@@ -97,6 +98,7 @@ export const FloatingReplayBarLayer: React.FC<FloatingReplayBarLayerProps> = mem
     onToggleTradeDrawer,
     onToggleJournalDrawer,
     onSaveSession,
+    onOpenSessionReport,
 }) => {
     const { locale } = useLocale();
     const isEn = locale === 'en';
@@ -505,6 +507,19 @@ export const FloatingReplayBarLayer: React.FC<FloatingReplayBarLayerProps> = mem
             >
                 {savedSuccess ? <CheckCircle2 size={15} className="text-accent-fg" /> : <Upload size={15} />}
             </button>
+
+            {/* End Session / Strategy Report */}
+            {onOpenSessionReport && (
+                <button
+                    type="button"
+                    onClick={onOpenSessionReport}
+                    className="flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-bold border border-accent/35 bg-accent/12 text-accent-fg hover:bg-accent/20 transition-colors cursor-pointer"
+                    title={isEn ? 'End Session & Strategy Report' : 'Relatório da Sessão & Estratégia'}
+                >
+                    <FileBarChart2 size={13} />
+                    <span>{isEn ? 'Report' : 'Relatório'}</span>
+                </button>
+            )}
         </div>
     );
 });

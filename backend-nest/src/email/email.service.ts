@@ -18,6 +18,7 @@ import {
     signUnsubscribeToken,
 } from './email-deliverability.util';
 import { EmailUnsubscribeService } from './email-unsubscribe.service';
+import { EmailSenderRole, resolveSenderIdentity } from './email-sender-identity.util';
 import {
     BASE_LAYOUT,
     EmailLocale,
@@ -196,13 +197,26 @@ export class EmailService implements OnModuleDestroy {
             headers?: Record<string, string>;
             channelClass?: EmailChannelClass;
             locale?: EmailLocale;
+            senderRole?: EmailSenderRole;
         } = {},
     ): Promise<boolean> {
         const startedAt = Date.now();
         const templateLabel = options.templateName || 'RAW';
+        const sender = resolveSenderIdentity({
+            role: options.senderRole,
+            templateName: templateLabel,
+            utmCampaign: options.utmCampaign,
+            utmMedium: options.utmMedium,
+            userId: options.userId,
+            locale: options.locale,
+            configGet: (k) => this.configService.get<string>(k),
+        });
         const isMarketingChannel =
             options.channelClass === 'marketing' || options.channelClass === 'digest';
-        const useMarketingTransport = Boolean(isMarketingChannel && this.marketingTransporter);
+        const useMarketingTransport = Boolean(
+            (sender.useMarketingTransport || (isMarketingChannel && !sender.isPersonal)) &&
+                this.marketingTransporter,
+        );
 
         const primaryUser =
             this.configService.get<string>('MAIL_USER') ||
@@ -250,18 +264,9 @@ export class EmailService implements OnModuleDestroy {
                 : this.transporter;
 
         try {
-            const defaultFrom =
-                this.configService.get<string>('MAIL_FROM') ||
-                this.configService.get<string>('SMTP_FROM') ||
-                `"Torex Journal" <${user}>`;
-            const marketingFrom =
-                isMarketingChannel && this.configService.get<string>('MAIL_MARKETING_FROM')
-                    ? this.configService.get<string>('MAIL_MARKETING_FROM')
-                    : undefined;
-            const from = marketingFrom || defaultFrom;
-
             const info = await activeTransporter.sendMail({
-                from,
+                from: sender.from,
+                ...(sender.replyTo ? { replyTo: sender.replyTo } : {}),
                 to,
                 subject,
                 text: resolvedText,
@@ -275,7 +280,7 @@ export class EmailService implements OnModuleDestroy {
             const durationMs = Date.now() - startedAt;
             this.telemetry?.recordEmailSent(templateLabel, durationMs, false);
             this.logger.log(
-                `Delivered email template=${templateLabel} to=${to} msgId=${info.messageId} (${durationMs}ms)`,
+                `Delivered email template=${templateLabel} from=${sender.address} to=${to} msgId=${info.messageId} (${durationMs}ms)`,
             );
             return true;
         } catch (error: any) {
@@ -390,6 +395,7 @@ export class EmailService implements OnModuleDestroy {
             utmCampaign?: string;
             utmMedium?: string;
             locale?: EmailLocale;
+            senderRole?: EmailSenderRole;
         } = {},
     ): Promise<boolean> {
         const channelClass = getEmailChannelClass(template);
@@ -490,6 +496,7 @@ export class EmailService implements OnModuleDestroy {
             headers,
             channelClass,
             locale,
+            senderRole: options.senderRole,
         });
     }
 

@@ -13,6 +13,7 @@ import { Throttle } from '@nestjs/throttler';
 import { SubscriptionService } from './subscription.service';
 import { NowPaymentsService } from './paymentgateways/nowpayment';
 import { EPayService } from './paymentgateways/epay.service';
+import { PaySuiteService } from './paymentgateways/paysuite.service';
 import { StripeService } from './paymentgateways/stripe.service';
 import { DebitoPayService } from './paymentgateways/debitopay.service';
 import { ConfigService } from '@nestjs/config';
@@ -35,6 +36,7 @@ export class WebhookController {
         @Optional() private readonly stripeService?: StripeService,
         @Optional() private readonly debitoPayService?: DebitoPayService,
         @Optional() private readonly ePayService?: EPayService,
+        @Optional() private readonly paySuiteService?: PaySuiteService,
     ) {}
 
     private verifySignature(req: any, signature: string) {
@@ -433,6 +435,59 @@ export class WebhookController {
             dedupKey,
             () => this.subscriptionService.processPaymentWebhook(body),
             `Duplicate Debito Pay webhook ignored safely (${paymentId}:${eventName})`,
+        );
+    }
+
+    @Post('paysuite')
+    @Throttle({ default: { limit: 120, ttl: 60000 } })
+    async handlePaySuiteInternalWebhook(
+        @Req() req: any,
+        @Body() body: Record<string, any>,
+    ) {
+        this.logger.log('Received PaySuite internal Playwright callback.');
+
+        if (!body || typeof body !== 'object' || Array.isArray(body)) {
+            throw new BadRequestException('Invalid PaySuite callback payload');
+        }
+
+        const isProd = this.configService.get<string>('NODE_ENV') === 'production';
+        const rawBody = req?.rawBody || JSON.stringify(body);
+        if (this.paySuiteService) {
+            const verification = this.paySuiteService.verifyInternalSignature(
+                req?.headers || {},
+                rawBody,
+            );
+            if (!verification.valid) {
+                if (verification.reason === 'missing_secret' && !isProd) {
+                    this.logger.warn(
+                        'PAYSUITE_API_SECRET_KEY not configured in non-production. Proceeding with internal callback.',
+                    );
+                } else {
+                    this.logger.error(
+                        `Rejected PaySuite internal callback (${verification.reason || 'invalid_signature'}).`,
+                    );
+                    throw new UnauthorizedException('Invalid PaySuite internal callback signature');
+                }
+            }
+        }
+
+        const checkoutId = String(body?.checkout_id || body?.transaction_id || '').trim();
+        const statusStr = String(body?.status || body?.event || '').trim().toLowerCase();
+        const dedupKey = this.redisSecurity
+            ? `paysuite_webhook_dedup:${crypto
+                  .createHash('sha256')
+                  .update(
+                      checkoutId && statusStr
+                          ? `paysuite:${checkoutId}:${statusStr}`
+                          : this.computeEventDedupKey(req, body),
+                  )
+                  .digest('hex')}`
+            : null;
+
+        return this.executeWithDedup(
+            dedupKey,
+            () => this.subscriptionService.processPaySuiteInternalCallback(body),
+            `Duplicate PaySuite internal callback ignored safely (${checkoutId}:${statusStr})`,
         );
     }
 }

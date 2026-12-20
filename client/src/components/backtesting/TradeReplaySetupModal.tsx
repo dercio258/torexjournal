@@ -70,8 +70,8 @@ export interface TradeReplaySourceData {
     volume: number;
     openPrice: number;
     closePrice: number;
-    sl?: number;
-    tp?: number;
+    sl?: number | null;
+    tp?: number | null;
     openTime: string;
     closeTime?: string;
     profit: number;

@@ -336,6 +336,7 @@ export class BehavioralProcessor extends WorkerHost {
                 tradeNoteMap.get(String(t.id)) ||
                 (t.ticket ? tradeNoteMap.get(String(t.ticket)) : undefined);
             const psych = note?.psychCheck || {};
+            const lifecycle = (t.qualityFlags && typeof t.qualityFlags === 'object' ? (t.qualityFlags as any).lifecycle : null) || {};
             return {
                 id: String(t.id),
                 ticket: t.ticket ?? undefined,
@@ -346,6 +347,18 @@ export class BehavioralProcessor extends WorkerHost {
                 closePrice: Number(t.closePrice) || 0,
                 sl: t.sl !== null && t.sl !== undefined ? Number(t.sl) : undefined,
                 tp: t.tp !== null && t.tp !== undefined ? Number(t.tp) : undefined,
+                initialSl: t.initialSl !== null && t.initialSl !== undefined ? Number(t.initialSl) : undefined,
+                initialTp: t.initialTp !== null && t.initialTp !== undefined ? Number(t.initialTp) : undefined,
+                closeReason: t.closeReason ?? undefined,
+                orderType: t.orderType ?? undefined,
+                plannedRiskUsd: t.plannedRiskUsd !== null && t.plannedRiskUsd !== undefined ? Number(t.plannedRiskUsd) : undefined,
+                plannedRiskPct: t.plannedRiskPct !== null && t.plannedRiskPct !== undefined ? Number(t.plannedRiskPct) : undefined,
+                rMultiple: t.rMultiple !== null && t.rMultiple !== undefined ? Number(t.rMultiple) : undefined,
+                slMovedCount: Number(lifecycle.slMovedCount || 0),
+                slWidenedCount: Number(lifecycle.slWidenedCount || 0),
+                slRemoved: Boolean(lifecycle.slRemoved),
+                scaledInAgainstLoss: Boolean(lifecycle.scaledInAgainstLoss),
+                exitEfficiencyPct: typeof lifecycle.exitEfficiencyPct === 'number' ? lifecycle.exitEfficiencyPct : undefined,
                 profit: Number(t.profit) || 0,
                 commission: Number(t.commission) || 0,
                 swap: Number(t.swap) || 0,
@@ -380,6 +393,10 @@ export class BehavioralProcessor extends WorkerHost {
                 dailyLossLimit: rules.dailyLossLimit ? Number(rules.dailyLossLimit) : undefined,
                 maxDrawdown: rules.maxDrawdown ? Number(rules.maxDrawdown) : undefined,
                 profitTarget: rules.profitTarget ? Number(rules.profitTarget) : undefined,
+                maxRiskPerTradePct: rules.maxRiskPerTradePct ? Number(rules.maxRiskPerTradePct) : undefined,
+                drawdownMode: account?.drawdownMode || 'STATIC',
+                dayStartEquity: account?.dayStartEquity !== null && account?.dayStartEquity !== undefined ? Number(account.dayStartEquity) : undefined,
+                highWaterMarkEquity: account?.highWaterMarkEquity !== null && account?.highWaterMarkEquity !== undefined ? Number(account.highWaterMarkEquity) : undefined,
             },
             historicalTrades: historicalTrades.map(serializeTrade),
             newTrades: targetTrades.map(serializeTrade),

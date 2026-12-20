@@ -1077,6 +1077,21 @@ export function ensureCustomOverlays() {
             },
         });
 
+        // Helper to guarantee opaque/legible badge fill for text annotations & callouts
+        // (prevents 16% polygon default opacity from making white comment text invisible on light themes)
+        const resolveOpaqueBadgeBg = (overlay: any, fallbackColor: string): string => {
+            const polyColor = typeof overlay?.styles?.polygon?.color === 'string' ? overlay.styles.polygon.color.trim() : '';
+            if (polyColor) {
+                const rgbaMatch = polyColor.match(/rgba\(\s*\d+\s*,\s*\d+\s*,\s*\d+\s*,\s*([0-9.]+)\s*\)/i);
+                if (!rgbaMatch) return polyColor;
+                const alpha = parseFloat(rgbaMatch[1]);
+                if (Number.isFinite(alpha) && alpha >= 0.55) return polyColor;
+            }
+            const textBg = typeof overlay?.styles?.text?.backgroundColor === 'string' ? overlay.styles.text.backgroundColor.trim() : '';
+            if (textBg && textBg !== 'transparent') return textBg;
+            return fallbackColor;
+        };
+
         // 16. 1-point Institutional Text / Note / SMC Badge
         registerOverlay({
             name: 'tvTextAnnotation',
@@ -1091,13 +1106,13 @@ export function ensureCustomOverlays() {
                     lineSize: 1.5,
                     fillColor: '#2563eb',
                     textColor: '#ffffff',
-                    textSize: 11,
+                    textSize: 12,
                 });
                 const p = coordinates[0];
                 const rawText = typeof overlay.extendData === 'string' && overlay.extendData.trim().length > 0
                     ? overlay.extendData.trim()
-                    : 'BOS / Nota';
-                const badgeBg = overlay?.styles?.polygon?.color || st.lineColor;
+                    : 'Comentário';
+                const badgeBg = resolveOpaqueBadgeBg(overlay, st.lineColor);
 
                 return [
                     {
@@ -1139,11 +1154,11 @@ export function ensureCustomOverlays() {
                             borderSize: 1,
                             size: st.textSize,
                             weight: 'bold',
-                            paddingLeft: 7,
-                            paddingRight: 7,
+                            paddingLeft: 8,
+                            paddingRight: 8,
                             paddingTop: 4,
                             paddingBottom: 4,
-                            borderRadius: 4,
+                            borderRadius: 5,
                         },
                     },
                 ];
@@ -1164,7 +1179,7 @@ export function ensureCustomOverlays() {
                     lineSize: 1.5,
                     fillColor: '#0284c7',
                     textColor: '#ffffff',
-                    textSize: 11,
+                    textSize: 12,
                 });
                 const p1 = coordinates[0];
                 const p2 = coordinates[1] || { x: p1.x + 55, y: p1.y - 35 };
@@ -1175,7 +1190,7 @@ export function ensureCustomOverlays() {
                 const label = typeof overlay.extendData === 'string' && overlay.extendData.trim().length > 0
                     ? overlay.extendData.trim()
                     : 'Zona Chave';
-                const badgeBg = overlay?.styles?.polygon?.color || st.lineColor;
+                const badgeBg = resolveOpaqueBadgeBg(overlay, st.lineColor);
 
                 return [
                     {

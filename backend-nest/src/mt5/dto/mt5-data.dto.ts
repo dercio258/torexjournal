@@ -34,6 +34,38 @@ class PositionDto {
 
     @IsNumber() // Changed to Number for Timestamp
     openTime: number; // camelCase
+
+    @IsOptional()
+    @IsNumber()
+    swap?: number;
+
+    @IsOptional()
+    @IsNumber()
+    magic?: number;
+
+    @IsOptional()
+    @IsString()
+    comment?: string;
+
+    @IsOptional()
+    @IsNumber()
+    contractSize?: number;
+
+    @IsOptional()
+    @IsNumber()
+    tickValue?: number;
+
+    @IsOptional()
+    @IsNumber()
+    tickSize?: number;
+
+    @IsOptional()
+    @IsNumber()
+    point?: number;
+
+    @IsOptional()
+    @IsNumber()
+    digits?: number;
 }
 
 export class Mt5DataDto {
@@ -110,4 +142,44 @@ export class TradeDto {
 
     @IsString()
     comment: string;
+
+    @IsOptional()
+    @IsNumber()
+    sl?: number;
+
+    @IsOptional()
+    @IsNumber()
+    tp?: number;
+
+    @IsOptional()
+    @IsNumber()
+    initial_sl?: number;
+
+    @IsOptional()
+    @IsNumber()
+    initial_tp?: number;
+
+    @IsOptional()
+    @IsString()
+    close_reason?: string;
+
+    @IsOptional()
+    @IsString()
+    order_type?: string;
+
+    @IsOptional()
+    @IsNumber()
+    mfe?: number;
+
+    @IsOptional()
+    @IsNumber()
+    mae?: number;
+
+    @IsOptional()
+    @IsNumber()
+    spread_at_open?: number;
+
+    @IsOptional()
+    @IsNumber()
+    slippage_pips?: number;
 }

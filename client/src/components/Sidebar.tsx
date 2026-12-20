@@ -20,7 +20,7 @@ import {
 import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
 import { cn } from '../lib/cn';
-import { isBasicPlanTier, openWorkspacePlansModal } from '../lib/planGate';
+import { isBasicPlanTier, normalizePlanTier, openWorkspacePlansModal } from '../lib/planGate';
 
 const DevelopmentModal = ({
     featureName,
@@ -103,6 +103,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     const [devFeature, setDevFeature] = useState<string | null>(null);
 
     const isBasic = isBasicPlanTier(user?.tier);
+    const isBasicTierOnly = normalizePlanTier(user?.tier) === 'BASIC';
 
     const links = isEn
         ? [
@@ -111,7 +112,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               { to: '/trades', icon: <CandlestickChart size={15} />, label: 'Trades' },
               { to: '/journal', icon: <BookOpen size={15} />, label: 'Journal' },
               { to: '/reports', icon: <TrendingUp size={15} />, label: 'Reports' },
-              { to: '/backtesting', icon: <FlaskConical size={15} />, label: 'Backtesting', requiresPremium: true },
+              { to: '/backtesting', icon: <FlaskConical size={15} />, label: 'Backtesting', basicTestBadge: true },
               { to: '/calendar', icon: <CalendarDays size={15} />, label: 'Economic Calendar', requiresPremium: true },
               { to: '/leaderboard', icon: <Trophy size={15} />, label: 'Leaderboard' },
               { to: '/network', icon: <Users size={15} />, label: 'Community & Desk' },
@@ -122,7 +123,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               { to: '/trades', icon: <CandlestickChart size={15} />, label: 'Trades' },
               { to: '/journal', icon: <BookOpen size={15} />, label: 'Diário' },
               { to: '/reports', icon: <TrendingUp size={15} />, label: 'Relatórios' },
-              { to: '/backtesting', icon: <FlaskConical size={15} />, label: 'Backtesting', requiresPremium: true },
+              { to: '/backtesting', icon: <FlaskConical size={15} />, label: 'Backtesting', basicTestBadge: true },
               { to: '/calendar', icon: <CalendarDays size={15} />, label: 'Calendário Econ.', requiresPremium: true },
               { to: '/leaderboard', icon: <Trophy size={15} />, label: 'Leaderboard' },
               { to: '/network', icon: <Users size={15} />, label: 'Comunidade & Aulas' },
@@ -138,12 +139,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
         icon,
         label,
         requiresPremium,
+        basicTestBadge,
         inDevelopment,
     }: {
         to: string;
         icon: React.ReactNode;
         label: string;
         requiresPremium?: boolean;
+        basicTestBadge?: boolean;
         inDevelopment?: boolean;
     }) =>
         inDevelopment ? (
@@ -207,6 +210,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                             </span>
                             {!collapsed && <span className="truncate">{label}</span>}
                         </div>
+                        {basicTestBadge && isBasicTierOnly && !collapsed && (
+                            <span
+                                title={isEn ? '1 real test session included in Basic' : '1 sessão real de teste incluída no Básico'}
+                                className="ml-1 rounded px-1.5 py-0.5 text-[9px] font-bold uppercase tracking-wider bg-amber-500/15 text-amber-400 border border-amber-500/30 shrink-0"
+                            >
+                                {isEn ? '1x Test' : '1x Teste'}
+                            </span>
+                        )}
                         {requiresPremium && isBasic && (
                             <span
                                 role="button"

@@ -33,6 +33,7 @@ import { useLocale } from '../context/LocaleContext';
 import { PropFirmProgressCard } from '../components/dashboard/PropFirmProgressCard';
 import { ConsolidatedDashboardView } from '../components/dashboard/ConsolidatedDashboardView';
 import { AiDashboardInsightsCard } from '../components/dashboard/AiDashboardInsightsCard';
+import { ConsistencyScoreWidget } from '../components/trading/ConsistencyScoreWidget';
 import { PlanModal } from '../components/dashboard/PlanModal';
 import { IdleAccountWarningBanner } from '../components/dashboard/IdleAccountWarningBanner';
 import { DashboardAppInstallCard } from '../components/pwa/DashboardAppInstallCard';
@@ -382,6 +383,9 @@ const DashboardPt = () => {
                         locale="pt"
                         totalTrades={currentStats.totalTrades}
                     />
+
+                    {/* OPERATIONAL CONSISTENCY SCORE (4 PILLARS) */}
+                    <ConsistencyScoreWidget accountId={selectedAccountId} isEn={false} />
 
                     {/* MAIN PERFORMANCE ROW */}
                     {isInitialLoading ? (

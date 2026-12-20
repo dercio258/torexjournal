@@ -173,6 +173,20 @@ void SendHistory() {
          double vol = HistoryDealGetDouble(ticket, DEAL_VOLUME);
          string commStr = EscapeJSON(HistoryDealGetString(ticket, DEAL_COMMENT));
          long magicNum = HistoryDealGetInteger(ticket, DEAL_MAGIC);
+         long dealReasonCode = HistoryDealGetInteger(ticket, DEAL_REASON);
+         string closeReason = "MANUAL";
+         if(dealReasonCode == DEAL_REASON_SL) closeReason = "SL";
+         else if(dealReasonCode == DEAL_REASON_TP) closeReason = "TP";
+         else if(dealReasonCode == DEAL_REASON_SO) closeReason = "STOP_OUT";
+         else if(dealReasonCode == DEAL_REASON_EXPERT) closeReason = "EXPERT";
+         else if(dealReasonCode == DEAL_REASON_MOBILE) closeReason = "MOBILE";
+         else if(dealReasonCode == DEAL_REASON_WEB) closeReason = "WEB";
+
+         double initialSl = 0.0;
+         double initialTp = 0.0;
+         double finalSl = 0.0;
+         double finalTp = 0.0;
+         string orderTypeStr = "MARKET";
 
          if(posId > 0 && HistorySelectByPosition(posId)) {
             int pTotal = HistoryDealsTotal();
@@ -187,6 +201,27 @@ void SendHistory() {
                   break;
                }
             }
+            int oTotal = HistoryOrdersTotal();
+            for(int o = 0; o < oTotal; o++) {
+               ulong oTk = HistoryOrderGetTicket(o);
+               if(oTk > 0) {
+                  double oSl = HistoryOrderGetDouble(oTk, ORDER_SL);
+                  double oTp = HistoryOrderGetDouble(oTk, ORDER_TP);
+                  if(o == 0) {
+                     initialSl = oSl;
+                     initialTp = oTp;
+                     long oType = HistoryOrderGetInteger(oTk, ORDER_TYPE);
+                     if(oType == ORDER_TYPE_BUY_LIMIT) orderTypeStr = "BUY_LIMIT";
+                     else if(oType == ORDER_TYPE_SELL_LIMIT) orderTypeStr = "SELL_LIMIT";
+                     else if(oType == ORDER_TYPE_BUY_STOP) orderTypeStr = "BUY_STOP";
+                     else if(oType == ORDER_TYPE_SELL_STOP) orderTypeStr = "SELL_STOP";
+                  }
+                  if(oSl > 0) finalSl = oSl;
+                  if(oTp > 0) finalTp = oTp;
+               }
+            }
+            if(initialSl <= 0 && finalSl > 0) initialSl = finalSl;
+            if(initialTp <= 0 && finalTp > 0) initialTp = finalTp;
          }
 
          long openTimeUtcMs = (openTimeSrv - serverOffsetSec) * 1000;
@@ -202,6 +237,12 @@ void SendHistory() {
             "\"volume\":%.2f,"
             "\"open_price\":%.5f,"
             "\"close_price\":%.5f,"
+            "\"sl\":%.5f,"
+            "\"tp\":%.5f,"
+            "\"initial_sl\":%.5f,"
+            "\"initial_tp\":%.5f,"
+            "\"close_reason\":\"%s\","
+            "\"order_type\":\"%s\","
             "\"profit\":%.2f,"
             "\"commission\":%.2f,"
             "\"swap\":%.2f,"
@@ -216,6 +257,12 @@ void SendHistory() {
             vol,
             openPrice,
             closePrice,
+            finalSl,
+            finalTp,
+            initialSl,
+            initialTp,
+            closeReason,
+            orderTypeStr,
             profit,
             totalComm,
             swapVal,

@@ -10,6 +10,9 @@ import { UserEntity } from '../users/user.entity';
 import { DashboardService } from './dashboard.service';
 import { RedisSecurityService } from '../common/security/redis-security.service';
 import { PlanPermissionService, PlanTier } from '../payment/plan-permission.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { NotificationType } from '../notifications/notification.entity';
+import { markAutomatedChannelSent } from '../notifications/channel-cadence.util';
 
 @Injectable()
 export class WeeklyReportService {
@@ -26,6 +29,8 @@ export class WeeklyReportService {
         private readonly redisSecurity?: RedisSecurityService,
         @Optional()
         private readonly planPermissionService?: PlanPermissionService,
+        @Optional()
+        private readonly notificationsService?: NotificationsService,
     ) {}
 
     private async dispatchScheduledPeriodReports(params: {
@@ -105,6 +110,18 @@ export class WeeklyReportService {
 
         if (batch.length > 0) {
             const queued = await this.emailProducer.enqueueBulk(batch as any, { priority: 3 });
+            if (queued > 0 && this.redisSecurity) {
+                for (const item of batch) {
+                    if (item.trackingMeta?.userId) {
+                        await markAutomatedChannelSent(
+                            this.redisSecurity,
+                            item.trackingMeta.userId,
+                            'email',
+                            templateName,
+                        );
+                    }
+                }
+            }
             this.logger.log(
                 `Enqueued ${queued} ${params.frequency.toLowerCase()} performance reports (${params.allowedTier}) in Redis.`,
             );
@@ -234,5 +251,72 @@ export class WeeklyReportService {
             frequency,
             tier,
         };
+    }
+
+    async dispatchWeeklyEvolutionForUser(userId: string, sendEmail: boolean = false) {
+        if (!this.notificationsService) {
+            return { success: false, skipped: true };
+        }
+        const user = await this.userRepo.findOne({ where: { id: userId } });
+        const locale = normalizeEmailLocale(user?.preferredLocale) === 'en' ? 'en' : 'pt';
+        const digest = await this.dashboardService.getWeeklyEvolutionDigest(userId, locale);
+        if (!digest.hasActivity) {
+            return { success: false, skipped: true, reason: 'NO_ACTIVITY', digest };
+        }
+
+        const totalNet = digest.real.netPnl + digest.replay.netPnl;
+        const notifType =
+            totalNet > 0 ? NotificationType.TRADE_SUCCESS : NotificationType.MENTAL_INSIGHT;
+
+        const created = await this.notificationsService.create(
+            userId,
+            {
+                title: digest.title,
+                message: digest.message,
+                type: notifType,
+                actionUrl: '/backtesting',
+                actionLabel: locale === 'en' ? 'Open Backtest & Reports' : 'Abrir Backtest e Relatórios',
+                metadata: {
+                    source: 'WEEKLY_EVOLUTION',
+                    activeDaysCount: digest.activeDaysCount,
+                    real: digest.real,
+                    replay: digest.replay,
+                },
+            },
+            { skipEmail: !sendEmail }
+        );
+
+        return {
+            success: true,
+            notificationId: created?.id ?? null,
+            digest,
+        };
+    }
+
+    @Cron('0 10 * * 6') // Saturday 10:00 UTC — Weekly Strategy Evolution Notification (In-App only, staggered from Sunday emails)
+    async handleWeeklyEvolutionDigest() {
+        if (process.env.MT5_DEDICATED_SERVER === 'true' || !this.notificationsService) return;
+        const exec = async () => {
+            this.logger.log('Running weekly strategy evolution digest (Replay + MT5)...');
+            const users = await this.userRepo.find({ select: ['id', 'preferredLocale'] });
+            let sentCount = 0;
+            for (const u of users) {
+                try {
+                    const res = await this.dispatchWeeklyEvolutionForUser(u.id, false);
+                    if (res.success) sentCount += 1;
+                } catch (err: any) {
+                    this.logger.warn(
+                        `Weekly evolution digest skipped for user ${u.id}: ${err?.message || err}`
+                    );
+                }
+            }
+            this.logger.log(`Weekly strategy evolution digest dispatched to ${sentCount} active trader(s).`);
+        };
+
+        if (this.redisSecurity) {
+            await this.redisSecurity.withLock('cron:weekly_evolution_digest', 25 * 60_000, exec);
+        } else {
+            await exec();
+        }
     }
 }

@@ -7,7 +7,14 @@ import { ALL_BACKTEST_SYMBOLS } from '../../services/backtestWorkspaceStore';
 import { prefetchSessionViaSharedDemoAccount } from '../../services/historicalBatchCache';
 import { useBacktestWorkspace } from './BacktestWorkspaceContext';
 import { cn } from '../../lib/cn';
+import { useAuth } from '../../context/AuthContext';
 import { useLocale } from '../../context/LocaleContext';
+import { FeatureUpgradeGateCard } from '../../components/subscription/FeatureUpgradeGateCard';
+import {
+    BASIC_BACKTEST_MAX_SESSIONS,
+    canCreateNewBacktestSession,
+    openWorkspacePlansModal,
+} from '../../lib/planGate';
 
 const TIMEFRAMES = ['1m', '5m', '15m', '1h', '4h', 'D'];
 const CATEGORIES = ['Forex', 'Metais', 'Índices', 'Cripto'] as const;
@@ -47,9 +54,11 @@ const Section = ({
 export const NewSessionPage = () => {
     const navigate = useNavigate();
     const [params] = useSearchParams();
+    const { user } = useAuth();
     const { locale } = useLocale();
     const isEn = locale === 'en';
     const { strategies, sessions, createSession } = useBacktestWorkspace();
+    const canCreateSession = canCreateNewBacktestSession(user?.tier, sessions.length);
 
     const [strategyId, setStrategyId] = useState(() => params.get('strategy') || strategies[0]?.id || '');
     const strategy = useMemo(
@@ -100,6 +109,39 @@ export const NewSessionPage = () => {
         setPairs(orderedStrategySymbols);
         setName(`${isEn ? 'Session' : 'Sessão'} ${nextSessionNumber} — ${orderedStrategySymbols[0] || 'XAUUSD'}`);
     }, [strategy?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+    if (!canCreateSession) {
+        return (
+            <FeatureUpgradeGateCard
+                featureKey="backtest_session_limit"
+                title="Limite de 1 sessão de teste atingido no Plano Básico"
+                titleEn="Basic Plan 1-Session Test Limit Reached"
+                description="O plano Básico permite manter 1 sessão real de Backtest/Replay ativa para testes. Faça upgrade para o plano Pro ou Premium para criar múltiplas sessões, ou abra/exclua a sua sessão atual."
+                descriptionEn="Your Basic plan includes 1 real Backtest/Replay test session. Upgrade to Pro or Premium to create multiple sessions, or manage your current session."
+                bullets={[
+                    'Plano Básico: 1 sessão real de teste (qualquer ativo ou dados importados)',
+                    'Plano Pro: 10 sessões automáticas de backteste / mês',
+                    'Plano Premium: 100 sessões automáticas de backteste / mês + Modo Offline',
+                    'Playbooks, métricas e diário visual integrados',
+                ]}
+                bulletsEn={[
+                    'Basic Plan: 1 real test session (any symbol or imported data)',
+                    'Pro Plan: 10 automated backtesting runs / month',
+                    'Premium Plan: 100 automated runs / month + Offline Mode',
+                    'Integrated playbooks, analytics & visual journal',
+                ]}
+                onBack={() =>
+                    navigate(
+                        sessions[0]
+                            ? `/backtesting/replay/${sessions[0].id}`
+                            : '/backtesting/sessions',
+                    )
+                }
+                backLabel={sessions[0] ? 'Abrir minha sessão de teste' : 'Ver sessões'}
+                backLabelEn={sessions[0] ? 'Open my test session' : 'View sessions'}
+            />
+        );
+    }
 
     if (!strategy) {
         return (
@@ -159,6 +201,13 @@ export const NewSessionPage = () => {
 
     const submit = (openReplay: boolean) => {
         setTouched(true);
+        if (!canCreateSession) {
+            openWorkspacePlansModal('backtest_session_limit', {
+                usedSessions: sessions.length,
+                maxSessions: BASIC_BACKTEST_MAX_SESSIONS,
+            });
+            return;
+        }
         if (!valid || !strategy || isCreatingSession) return;
         setIsCreatingSession(true);
 

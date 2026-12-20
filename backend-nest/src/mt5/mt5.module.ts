@@ -6,6 +6,7 @@ import { JwtModule } from '@nestjs/jwt';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { Mt5Controller } from './mt5.controller';
 import { Mt5Service } from './mt5.service';
+import { TradeLifecycleTrackerService } from './trade-lifecycle-tracker.service';
 import { Mt5Processor } from './mt5.processor';
 import { TradeImportProcessor } from './trade-import.processor';
 import { BehavioralProcessor } from './behavioral.processor';
@@ -94,6 +95,7 @@ import { AlertEntity } from '../alerts/alert.entity';
     controllers: [Mt5Controller, ImportController, Mt5WorkerController],
     providers: [
         Mt5Service,
+        TradeLifecycleTrackerService,
         Mt5Gateway,
         Mt5Processor,
         TradeImportProcessor,
@@ -109,6 +111,7 @@ import { AlertEntity } from '../alerts/alert.entity';
     ],
     exports: [
         Mt5Service,
+        TradeLifecycleTrackerService,
         Mt5InstanceService,
         Mt5WorkerService,
         Mt5ClusterBalancerService,

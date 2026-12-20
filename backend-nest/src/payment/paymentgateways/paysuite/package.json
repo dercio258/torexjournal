@@ -1,0 +1,15 @@
+{
+  "name": "torex-paysuite-playwright",
+  "version": "1.0.0",
+  "description": "Playwright server-side checkout automation microservice for PaySuite permanent open-amount payment links",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "server": "node src/server.js"
+  },
+  "type": "commonjs",
+  "dependencies": {
+    "dotenv": "^18.0.5",
+    "playwright": "^1.63.0"
+  }
+}

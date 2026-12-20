@@ -107,6 +107,10 @@ export class NotificationsService {
                 if (isAlertEnabled) {
                     // Redis Queue Email Dispatch (100% non-blocking)
                     if (user.email && !options.skipEmail) {
+                        const isSocialNotification =
+                            data.metadata?.source === 'network' ||
+                            data.metadata?.source === 'community' ||
+                            String(data.actionUrl || '').startsWith('/network');
                         await this.emailProducer.enqueue(
                             user.email,
                             'SYSTEM_ALERT',
@@ -118,7 +122,12 @@ export class NotificationsService {
                                 actionUrl: data.actionUrl,
                                 actionLabel: data.actionLabel,
                             },
-                            { jobId: `notif-alert:${saved?.id || `${userId}:${Date.now()}`}` },
+                            {
+                                jobId: `notif-alert:${saved?.id || `${userId}:${Date.now()}`}`,
+                                ...(isSocialNotification
+                                    ? { senderRole: 'notifications_noreply' as const }
+                                    : {}),
+                            },
                         );
                     }
                 }

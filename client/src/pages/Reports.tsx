@@ -32,6 +32,7 @@ import {
 } from '../components/dashboard/OperationalBreakdown';
 import { TradingCalendarView } from '../components/reports/TradingCalendarView';
 import { ShareablePerformanceCard } from '../components/reports/ShareablePerformanceCard';
+import { TrendAndExecutionReports } from '../components/reports/TrendAndExecutionReports';
 import { exportTradingDocument, DocumentFormat, TOREX_LOGO_URL } from '../utils/documentExporter';
 import { formatTradeDate, formatTradeTime, getLocalWeekdayIndex, toLocalDateKey } from '../utils/timezone';
 import { Skeleton, TableRowsSkeleton } from '../components/ui/Skeleton';
@@ -1273,6 +1274,16 @@ export const Reports = () => {
 
                             <OperationalBreakdown {...breakdown} locale={locale} />
                         </div>
+
+                        {/* Tendência de Mercado, Volatilidade, Motivo de Fecho & Evolução Semanal */}
+                        <TrendAndExecutionReports
+                            byTrendAlignment={reportData.byTrendAlignment}
+                            byVolatilityRegime={reportData.byVolatilityRegime}
+                            byCloseReason={reportData.byCloseReason}
+                            executionAnalytics={reportData.executionAnalytics}
+                            weeklyTrend={reportData.weeklyTrend}
+                            isEn={isEn}
+                        />
 
                         {/* Trade Ledger Table */}
                         <div className="bg-canvas-subtle rounded-xl border border-line-subtle overflow-hidden">

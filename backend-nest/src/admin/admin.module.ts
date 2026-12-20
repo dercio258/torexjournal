@@ -6,6 +6,7 @@ import { AdminFinanceController } from './admin-finance.controller';
 import { AdminCrmController } from './admin-crm.controller';
 import { AdminCompanyController } from './admin-company.controller';
 import { AdminMailController, PublicContactController } from './admin-mail.controller';
+import { AdminCouponsController } from './admin-coupons.controller';
 import { AdminIntelligenceService } from './admin-intelligence.service';
 import { AdminAuditService } from './admin-audit.service';
 import { AdminFinanceService } from './admin-finance.service';
@@ -99,6 +100,7 @@ import { BroadcastNotificationEntity } from '../notifications/broadcast-notifica
         AdminCrmController,
         AdminCompanyController,
         AdminMailController,
+        AdminCouponsController,
         PublicContactController,
     ],
     providers: [

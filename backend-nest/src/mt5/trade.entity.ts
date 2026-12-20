@@ -71,6 +71,48 @@ export class TradeEntity {
     @Column('decimal', { precision: 18, scale: 5, nullable: true, transformer: numericTransformer })
     tp: number;
 
+    @Column('decimal', { precision: 18, scale: 5, nullable: true, name: 'initial_sl', transformer: numericTransformer })
+    initialSl: number | null;
+
+    @Column('decimal', { precision: 18, scale: 5, nullable: true, name: 'initial_tp', transformer: numericTransformer })
+    initialTp: number | null;
+
+    @Column({ type: 'varchar', length: 32, nullable: true, name: 'close_reason' })
+    closeReason: string | null;
+
+    @Column({ type: 'varchar', length: 32, nullable: true, name: 'order_type' })
+    orderType: string | null;
+
+    @Column('decimal', { precision: 15, scale: 2, nullable: true, name: 'balance_at_open', transformer: numericTransformer })
+    balanceAtOpen: number | null;
+
+    @Column('decimal', { precision: 18, scale: 2, nullable: true, name: 'planned_risk_usd', transformer: numericTransformer })
+    plannedRiskUsd: number | null;
+
+    @Column('decimal', { precision: 10, scale: 4, nullable: true, name: 'planned_risk_pct', transformer: numericTransformer })
+    plannedRiskPct: number | null;
+
+    @Column('decimal', { precision: 10, scale: 3, nullable: true, name: 'r_multiple', transformer: numericTransformer })
+    rMultiple: number | null;
+
+    @Column('decimal', { precision: 12, scale: 4, nullable: true, name: 'spread_at_open', transformer: numericTransformer })
+    spreadAtOpen: number | null;
+
+    @Column('decimal', { precision: 12, scale: 4, nullable: true, name: 'slippage_pips', transformer: numericTransformer })
+    slippagePips: number | null;
+
+    @Column({ type: 'varchar', length: 24, nullable: true, name: 'trend_alignment' })
+    trendAlignment: string | null;
+
+    @Column({ type: 'varchar', length: 24, nullable: true, name: 'volatility_regime' })
+    volatilityRegime: string | null;
+
+    @Column('decimal', { precision: 18, scale: 5, nullable: true, name: 'atr_at_open', transformer: numericTransformer })
+    atrAtOpen: number | null;
+
+    @Column('decimal', { precision: 10, scale: 3, nullable: true, name: 'sl_to_atr_ratio', transformer: numericTransformer })
+    slToAtrRatio: number | null;
+
     @Column('decimal', { precision: 18, scale: 2, default: 0, transformer: numericTransformer })
     commission: number;
 

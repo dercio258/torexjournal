@@ -196,12 +196,22 @@ describe('Institutional Email Templates Registry (18 Situations)', () => {
             userName: 'Carlos Silva',
             pricingUrl: '/dashboard?plans=1',
         },
+        PERSONAL_OUTREACH_EMAIL: {
+            userName: 'Carlos Silva',
+            senderName: 'Helidio Cossa',
+            senderRole: 'Equipa Torex Journal',
+            senderEmail: 'helidio@torexjournal.com',
+            message:
+                'Parabéns por dar um passo em direção à melhoria do seu desempenho nas negociações.\nSugiro começar importando o seu lote de negociações em Adicionar trades.',
+            ctaLabel: 'Adicionar trades',
+            ctaUrl: '/add-trades',
+        },
     };
 
     const allTemplateNames = Object.keys(EmailTemplateRegistry) as EmailTemplateName[];
 
-    it('registers all 24 institutional templates', () => {
-        expect(allTemplateNames).toHaveLength(24);
+    it('registers all 25 institutional templates', () => {
+        expect(allTemplateNames).toHaveLength(25);
     });
 
     it.each(allTemplateNames)(

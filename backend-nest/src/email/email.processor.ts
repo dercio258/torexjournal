@@ -5,6 +5,7 @@ import { runWithCorrelation } from '../common/observability/correlation.context'
 import { TelemetryService } from '../common/observability/telemetry.service';
 import { EmailService } from './email.service';
 import { EmailLocale, EmailTemplateName, EmailTemplatePayload } from './templates';
+import { EmailSenderRole } from './email-sender-identity.util';
 import { isBlockedStubBroadcast } from '../notifications/broadcast.service';
 
 interface SendTemplateJobPayload<K extends EmailTemplateName = EmailTemplateName> {
@@ -13,6 +14,7 @@ interface SendTemplateJobPayload<K extends EmailTemplateName = EmailTemplateName
     data: EmailTemplatePayload<K>;
     correlationId?: string;
     locale?: EmailLocale;
+    senderRole?: EmailSenderRole;
     trackingMeta?: {
         broadcastId?: string;
         userId?: string;
@@ -65,7 +67,7 @@ export class EmailProcessor extends WorkerHost {
      * Re-throws transient SMTP errors so BullMQ executes exponential backoff retries.
      */
     async handleSendTemplate(job: Job<SendTemplateJobPayload>) {
-        const { to, template, data, correlationId, trackingMeta, locale } = job.data;
+        const { to, template, data, correlationId, trackingMeta, locale, senderRole } = job.data;
         if (
             template === 'GENERAL_NOTIFICATION' &&
             isBlockedStubBroadcast((data as any)?.title || (data as any)?.subject, (data as any)?.message)
@@ -83,6 +85,7 @@ export class EmailProcessor extends WorkerHost {
                 utmCampaign: trackingMeta?.utmCampaign,
                 utmMedium: trackingMeta?.utmMedium,
                 locale,
+                senderRole,
             });
         });
     }

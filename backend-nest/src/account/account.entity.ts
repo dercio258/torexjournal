@@ -60,8 +60,35 @@ export class AccountEntity {
         maxDrawdown?: number;
         minTradingDays?: number;
         rulesDescription?: string;
+        maxRiskPerTradePct?: number;
+        requireStopLoss?: boolean;
+        noSlGraceSec?: number;
+        maxTradesPerDay?: number;
+        maxOpenPositions?: number;
+        maxConsecutiveLosses?: number;
+        allowedSessions?: string[];
+        allowedSymbols?: string[];
+        newsBlackoutMinutes?: number;
         [key: string]: any;
     } | null;
+
+    @Column('decimal', { precision: 15, scale: 2, nullable: true, name: 'day_start_balance', transformer: new ColumnNumericTransformer() })
+    dayStartBalance: number | null;
+
+    @Column('decimal', { precision: 15, scale: 2, nullable: true, name: 'day_start_equity', transformer: new ColumnNumericTransformer() })
+    dayStartEquity: number | null;
+
+    @Column({ type: 'varchar', length: 16, nullable: true, name: 'day_start_date' })
+    dayStartDate: string | null;
+
+    @Column({ type: 'varchar', length: 64, default: 'UTC', name: 'day_reset_timezone' })
+    dayResetTimezone: string;
+
+    @Column('decimal', { precision: 15, scale: 2, nullable: true, name: 'high_water_mark_equity', transformer: new ColumnNumericTransformer() })
+    highWaterMarkEquity: number | null;
+
+    @Column({ type: 'varchar', length: 24, default: 'STATIC', name: 'drawdown_mode' })
+    drawdownMode: 'STATIC' | 'TRAILING_BALANCE' | 'TRAILING_EQUITY';
 
     @Column({ name: 'mt5_id', nullable: true })
     mt5Id: string;

@@ -1,0 +1,91 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { COMPANY_INFO, appHref, type Locale } from '../data/site';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const isEn = locale === 'en';
+---
+
+<BaseLayout
+  title={isEn ? 'Contact & Global Support — Torex Journal' : 'Contacto & Suporte Global — Torex Journal'}
+  description={
+    isEn
+      ? 'Reach the Torex Journal team in Maputo, Mozambique with worldwide 24/7 platform coverage for broker sync, billing, partnerships, and enterprise support.'
+      : 'Fale com a equipa Torex Journal (Maputo, Moçambique · Operação Global 24/7) sobre sincronização MT5/Deriv, faturação, parcerias e suporte técnico.'
+  }
+  locale={locale}
+  canonicalPath={isEn ? '/en/contact' : '/contacto'}
+  ptPath="/contacto"
+  enPath="/en/contact"
+>
+  <section class="mx-auto max-w-5xl px-4 py-16 sm:px-6 lg:px-8">
+    <p class="text-xs font-bold uppercase tracking-widest text-emerald-400">
+      {isEn ? 'GLOBAL SUPPORT' : 'SUPORTE GLOBAL'}
+    </p>
+    <h1 class="mt-3 text-3xl sm:text-5xl font-black text-white">
+      {isEn ? 'Talk to the Torex Journal team' : 'Fale com a equipa Torex Journal'}
+    </h1>
+    <p class="mt-4 max-w-2xl text-sm sm:text-base text-slate-300 leading-relaxed">
+      {isEn
+        ? 'Need help connecting MetaTrader 5 / Deriv, managing billing, or setting up mentor spaces? Reach out directly.'
+        : 'Precisa de apoio na ligação MetaTrader 5 / Deriv, faturação ou parcerias? Entre em contacto direto com a nossa equipa.'}
+    </p>
+
+    <div class="mt-10 grid grid-cols-1 gap-5 md:grid-cols-3">
+      <div class="rounded-2xl border border-slate-800 bg-[#070b14] p-6">
+        <div class="text-xs font-bold uppercase tracking-wider text-emerald-400">Email</div>
+        <a href={`mailto:${COMPANY_INFO.email}`} class="mt-2 block text-base font-bold text-white hover:text-emerald-300">
+          {COMPANY_INFO.email}
+        </a>
+        <p class="mt-2 text-xs text-slate-400">
+          {isEn ? 'Direct response for account, billing & technical inquiries.' : 'Resposta direta para conta, faturação e suporte técnico.'}
+        </p>
+      </div>
+
+      <div class="rounded-2xl border border-slate-800 bg-[#070b14] p-6">
+        <div class="text-xs font-bold uppercase tracking-wider text-emerald-400">
+          {isEn ? 'Headquarters & Coverage' : 'Sede & Cobertura'}
+        </div>
+        <div class="mt-2 text-base font-bold text-white">
+          {isEn ? COMPANY_INFO.headquarters.en : COMPANY_INFO.headquarters.pt}
+        </div>
+        <p class="mt-2 text-xs text-slate-400">
+          {isEn ? COMPANY_INFO.regions.en : COMPANY_INFO.regions.pt}
+        </p>
+      </div>
+
+      <div class="rounded-2xl border border-slate-800 bg-[#070b14] p-6">
+        <div class="text-xs font-bold uppercase tracking-wider text-emerald-400">
+          {isEn ? 'Support Hours' : 'Horário de Atendimento'}
+        </div>
+        <div class="mt-2 text-base font-bold text-white">
+          {isEn ? COMPANY_INFO.supportHours.en : COMPANY_INFO.supportHours.pt}
+        </div>
+        <p class="mt-2 text-xs text-slate-400">
+          {isEn ? 'Portuguese & English support.' : 'Atendimento em Português e Inglês.'}
+        </p>
+      </div>
+    </div>
+
+    <div class="mt-10 rounded-2xl border border-emerald-500/30 bg-emerald-500/5 p-7 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+      <div>
+        <h2 class="text-lg font-bold text-white">
+          {isEn ? 'Send a ticket inside the App' : 'Prefere enviar mensagem pelo formulário interativo?'}
+        </h2>
+        <p class="mt-1 text-xs text-slate-300">
+          {isEn ? 'Open our interactive contact portal on app.torexjournal.com.' : 'Aceda ao nosso portal interativo de contacto em app.torexjournal.com.'}
+        </p>
+      </div>
+      <a
+        href={appHref('/contact', locale)}
+        class="shrink-0 rounded-xl bg-emerald-500 px-5 py-3 text-xs font-bold text-slate-950 hover:bg-emerald-400 text-center"
+      >
+        {isEn ? 'Open Contact Form →' : 'Abrir Formulário →'}
+      </a>
+    </div>
+  </section>
+</BaseLayout>

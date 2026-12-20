@@ -43,6 +43,9 @@ import { RightSidePanelLayer, RightDrawerMode, DrawnObjectItem } from './kline-r
 import { BottomDockLayer } from './kline-replay/layers/BottomDockLayer';
 import { DrawingStyleToolbarLayer, DrawingStyleState, OverlayPointCoord } from './kline-replay/layers/DrawingStyleToolbarLayer';
 import { PostTradeQuickTagCard } from './kline-replay/layers/PostTradeQuickTagCard';
+import { ReplaySessionReportModal } from './kline-replay/layers/ReplaySessionReportModal';
+import { buildSessionStrategyReport, buildTradeCloseDiagnostic } from './kline-replay/strategyReportEngine';
+import { computeDisciplineStreak } from './kline-replay/checklistDiscipline';
 import { ReplayStateSnapshot } from '../store/useReplaySessionStore';
 import {
     clearLocalReplaySnapshot,
@@ -393,9 +396,9 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
     }, []);
 
     const applyYAxisRange = useCallback(
-        (chart: Chart | null, rawFrom: number, rawTo: number) => {
+        (chart: Chart | null, rawFrom: number, rawTo: number, commitReactState: boolean = true) => {
             const ctx = getCandlePaneAndYAxis(chart);
-            if (!ctx || !Number.isFinite(rawFrom) || !Number.isFinite(rawTo)) return;
+            if (!ctx || !Number.isFinite(rawFrom) || !Number.isFinite(rawTo)) return null;
             const { yAxis } = ctx;
             const from = Math.min(rawFrom, rawTo);
             const to = Math.max(rawFrom, rawTo);
@@ -406,15 +409,16 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
 
             yAxis.setRange({ from, to, range, realFrom, realTo, realRange });
             (chart as any).adjustPaneViewport?.(false, true, true, true, true);
+            const nextCustom = { from: Number(from.toFixed(6)), to: Number(to.toFixed(6)) };
             if (chart === chartRef.current) {
-                if (yAxisAutoScaleRef.current) {
-                    yAxisAutoScaleRef.current = false;
-                    setYAxisAutoScale(false);
-                }
-                const nextCustom = { from: Number(from.toFixed(6)), to: Number(to.toFixed(6)) };
+                yAxisAutoScaleRef.current = false;
                 yAxisCustomRangeRef.current = nextCustom;
-                setYAxisCustomRange(nextCustom);
+                if (commitReactState) {
+                    setYAxisAutoScale(false);
+                    setYAxisCustomRange(nextCustom);
+                }
             }
+            return nextCustom;
         },
         [getCandlePaneAndYAxis]
     );
@@ -477,13 +481,17 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
         (el: HTMLElement, chart: Chart) => {
             let activeDrag: {
                 mode: 'yaxis-scale' | 'canvas-pan';
+                allowVerticalPan: boolean;
                 startX: number;
+                lastX: number;
                 startY: number;
                 startFrom: number;
                 startTo: number;
                 startRange: number;
                 paneHeight: number;
                 unlockedVertical: boolean;
+                moved: boolean;
+                pendingYRange: { from: number; to: number } | null;
             } | null = null;
 
             const getGeometry = (clientX: number, clientY: number) => {
@@ -502,7 +510,21 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
                     localY <= paneHeight;
                 const isInsideMainCandlePane =
                     localX >= 0 && localX < el.clientWidth - yAxisWidth && localY >= 0 && localY <= paneHeight;
-                return { localX, localY, paneHeight, yAxisWidth, isInsideYAxis, isInsideMainCandlePane, ctx };
+                const isInsidePanArea =
+                    localX >= 0 &&
+                    localX < el.clientWidth - yAxisWidth &&
+                    localY >= 0 &&
+                    localY < Math.max(paneHeight, el.clientHeight - 28);
+                return {
+                    localX,
+                    localY,
+                    paneHeight,
+                    yAxisWidth,
+                    isInsideYAxis,
+                    isInsideMainCandlePane,
+                    isInsidePanArea,
+                    ctx,
+                };
             };
 
             const isOverlayBusy = () => {
@@ -510,7 +532,14 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
                 if (!overlayStore) return Boolean(pendingOverlayIdRef.current);
                 if (overlayStore.isDrawing?.()) return true;
                 const pressed = overlayStore.getPressedInstanceInfo?.();
-                return Boolean(pressed?.instance);
+                if (pressed?.instance && !pressed.instance.lock) return true;
+                return false;
+            };
+
+            const isHoveringDraggableOverlay = () => {
+                const overlayStore = (chart as any)._chartStore?.getOverlayStore?.();
+                const hovered = overlayStore?.getHoverInstanceInfo?.()?.instance;
+                return Boolean(hovered && !hovered.lock);
             };
 
             const onHoverMove = (e: MouseEvent) => {
@@ -530,38 +559,79 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
                     const scaleFactor = Math.exp(deltaY * 0.0055);
                     const mid = (activeDrag.startFrom + activeDrag.startTo) / 2;
                     const half = Math.max(1e-8, (activeDrag.startRange * scaleFactor) / 2);
-                    applyYAxisRange(chart, mid - half, mid + half);
+                    const nextRange = applyYAxisRange(chart, mid - half, mid + half, false);
+                    if (nextRange) activeDrag.pendingYRange = nextRange;
                     return;
                 }
 
                 if (activeDrag.mode === 'canvas-pan') {
                     if (isOverlayBusy() || zoomAreaModeRef.current || cutCandleModeBridgeRef.current) {
                         activeDrag = null;
+                        if (el.style.cursor === 'grabbing') el.style.cursor = '';
                         return;
                     }
+                    const deltaX = e.clientX - activeDrag.startX;
+                    const stepDx = e.clientX - activeDrag.lastX;
                     const deltaY = e.clientY - activeDrag.startY;
-                    if (!activeDrag.unlockedVertical && Math.abs(deltaY) >= 5) {
-                        activeDrag.unlockedVertical = true;
+
+                    if (!activeDrag.moved && (Math.abs(deltaX) >= 3 || Math.abs(deltaY) >= 3)) {
+                        activeDrag.moved = true;
+                        el.style.cursor = 'grabbing';
                     }
-                    if (activeDrag.unlockedVertical) {
-                        const priceShift =
-                            (deltaY / Math.max(100, activeDrag.paneHeight)) * activeDrag.startRange;
-                        applyYAxisRange(chart, activeDrag.startFrom + priceShift, activeDrag.startTo + priceShift);
+
+                    if (!activeDrag.moved) return;
+
+                    // Prevent klinecharts internal mousemove handler from double-scrolling or fighting Y-axis pan
+                    e.stopPropagation();
+                    e.preventDefault();
+
+                    // 1) Smooth 1:1 Horizontal Pan (works everywhere regardless of pane boundary or Y-axis lock)
+                    if (stepDx !== 0) {
+                        chart.setScrollEnabled(true);
+                        chart.scrollByDistance(stepDx, 0);
+                        activeDrag.lastX = e.clientX;
+                    }
+
+                    // 2) Smooth 1:1 Vertical Pan (only when drag started in main candle pane; no React re-render per pixel)
+                    if (activeDrag.allowVerticalPan) {
+                        if (!activeDrag.unlockedVertical && Math.abs(deltaY) >= 5) {
+                            activeDrag.unlockedVertical = true;
+                        }
+                        if (activeDrag.unlockedVertical) {
+                            const priceShift =
+                                (deltaY / Math.max(100, activeDrag.paneHeight)) * activeDrag.startRange;
+                            const nextRange = applyYAxisRange(
+                                chart,
+                                activeDrag.startFrom + priceShift,
+                                activeDrag.startTo + priceShift,
+                                false
+                            );
+                            if (nextRange) activeDrag.pendingYRange = nextRange;
+                        }
                     }
                 }
             };
 
             const onWindowMouseUp = () => {
                 if (activeDrag) {
+                    const pendingY = activeDrag.pendingYRange;
                     activeDrag = null;
+                    if (el.style.cursor === 'grabbing') el.style.cursor = '';
                     window.removeEventListener('mousemove', onWindowMouseMove, true);
                     window.removeEventListener('mouseup', onWindowMouseUp, true);
+                    if (pendingY && chart === chartRef.current) {
+                        setYAxisAutoScale(false);
+                        setYAxisCustomRange(pendingY);
+                    }
                 }
             };
 
             const onMouseDownCapture = (e: MouseEvent) => {
                 if (e.button !== 0 || zoomAreaModeRef.current || cutCandleModeBridgeRef.current) return;
-                const { isInsideYAxis, isInsideMainCandlePane, paneHeight, ctx } = getGeometry(e.clientX, e.clientY);
+                const { isInsideYAxis, isInsideMainCandlePane, isInsidePanArea, paneHeight, ctx } = getGeometry(
+                    e.clientX,
+                    e.clientY
+                );
                 if (!ctx) return;
                 const curRange = ctx.yAxis.getRange?.();
                 if (!curRange || !Number.isFinite(curRange.from) || !Number.isFinite(curRange.to)) return;
@@ -571,29 +641,37 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
                     e.preventDefault();
                     activeDrag = {
                         mode: 'yaxis-scale',
+                        allowVerticalPan: true,
                         startX: e.clientX,
+                        lastX: e.clientX,
                         startY: e.clientY,
                         startFrom: curRange.from,
                         startTo: curRange.to,
                         startRange: Math.max(1e-8, curRange.to - curRange.from),
                         paneHeight,
                         unlockedVertical: true,
+                        moved: true,
+                        pendingYRange: null,
                     };
                     window.addEventListener('mousemove', onWindowMouseMove, true);
                     window.addEventListener('mouseup', onWindowMouseUp, true);
                     return;
                 }
 
-                if (isInsideMainCandlePane && !isOverlayBusy()) {
+                if (isInsidePanArea && !isOverlayBusy() && !isHoveringDraggableOverlay()) {
                     activeDrag = {
                         mode: 'canvas-pan',
+                        allowVerticalPan: isInsideMainCandlePane,
                         startX: e.clientX,
+                        lastX: e.clientX,
                         startY: e.clientY,
                         startFrom: curRange.from,
                         startTo: curRange.to,
                         startRange: Math.max(1e-8, curRange.to - curRange.from),
                         paneHeight,
-                        unlockedVertical: !ctx.yAxis.getAutoCalcTickFlag?.(),
+                        unlockedVertical: isInsideMainCandlePane && !ctx.yAxis.getAutoCalcTickFlag?.(),
+                        moved: false,
+                        pendingYRange: null,
                     };
                     window.addEventListener('mousemove', onWindowMouseMove, true);
                     window.addEventListener('mouseup', onWindowMouseUp, true);
@@ -618,7 +696,28 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
 
             const onWheelCapture = (e: WheelEvent) => {
                 const { localY, paneHeight, isInsideYAxis, isInsideMainCandlePane } = getGeometry(e.clientX, e.clientY);
-                if (isInsideYAxis || (isInsideMainCandlePane && (e.ctrlKey || e.altKey || e.shiftKey))) {
+
+                // Horizontal trackpad swipe OR Shift + Wheel => Smooth Horizontal Pan
+                if (!isInsideYAxis && Math.abs(e.deltaX) > Math.abs(e.deltaY) && Math.abs(e.deltaX) > 0) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    chart.setScrollEnabled(true);
+                    chart.scrollByDistance(-e.deltaX, 0);
+                    return;
+                }
+                if (isInsideMainCandlePane && e.shiftKey && !e.ctrlKey && !e.altKey) {
+                    const horizDelta = Math.abs(e.deltaX) > 0 ? e.deltaX : e.deltaY;
+                    if (horizDelta !== 0) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        chart.setScrollEnabled(true);
+                        chart.scrollByDistance(-horizDelta * 1.25, 0);
+                        return;
+                    }
+                }
+
+                // Vertical Y-axis scale: Wheel over Y-axis OR Ctrl/Alt + Wheel over candle pane
+                if (isInsideYAxis || (isInsideMainCandlePane && (e.ctrlKey || e.altKey))) {
                     e.preventDefault();
                     e.stopPropagation();
                     const zoomOut = e.deltaY > 0;
@@ -1069,6 +1168,14 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
     loadChartDataRef.current = loadChartData;
     syncAuxChartsRef.current = syncAllAuxCharts;
 
+    const [sessionReportOpen, setSessionReportOpen] = useState<boolean>(false);
+    const [sessionReportReachedEnd, setSessionReportReachedEnd] = useState<boolean>(false);
+    const [reportNotifySending, setReportNotifySending] = useState<boolean>(false);
+    const [reportNotifySent, setReportNotifySent] = useState<boolean>(false);
+    const notifiedClosedOrderIdsRef = useRef<Set<string>>(new Set());
+    const lastAutoEndNotifiedKeyRef = useRef<string>('');
+    const handleReplayReachedEndRef = useRef<() => void>(() => {});
+
     // 4) HOOK: Replay Playback
     const playback = useReplayPlayback({
         chartRef,
@@ -1090,6 +1197,7 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
         setLimitEntryPrice,
         initialReplayActive: deepLinkTimestamp !== undefined ? true : saved?.replayActive ?? initialReplayActive ?? true,
         deepLinkTradeId,
+        onReplayReachedEnd: () => handleReplayReachedEndRef.current(),
     });
 
     const {
@@ -1316,24 +1424,35 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
                 }
             });
 
+            // Capture any live overlay points before clearing/remounting so recently placed comments are never lost
+            const livePointsBeforeClear: Record<string, OverlayPointCoord[]> = {};
+            const candles = chart.getDataList() || [];
             drawnOverlayIdsRef.current.forEach((id) => {
                 try {
+                    const existingOv = chart.getOverlayById(id) as any;
+                    if (existingOv && Array.isArray(existingOv.points) && existingOv.points.length > 0) {
+                        livePointsBeforeClear[id] = existingOv.points;
+                    }
                     chart.removeOverlay(id);
                 } catch (_) {}
             });
             drawnOverlayIdsRef.current = [];
 
-            const candles = chart.getDataList() || [];
             const restoredItems: DrawnObjectItem[] = [];
             const restoredStyles: Record<string, DrawingStyleState> = {};
             const restoredGeoms: Record<string, OverlayPointCoord[]> = {};
 
             items.forEach((item) => {
-                const pts = overlayGeometriesRef.current[item.id];
+                const pts =
+                    (Array.isArray(overlayGeometriesRef.current[item.id]) && overlayGeometriesRef.current[item.id].length > 0
+                        ? overlayGeometriesRef.current[item.id]
+                        : livePointsBeforeClear[item.id]) || [];
+                const isCommentTool = item.name === 'tvTextAnnotation' || item.name === 'tvPriceCallout';
                 const styleState = stylesMap[item.id] || {
                     ...DEFAULT_DRAWING_STYLE,
                     lineColor: item.color || DEFAULT_DRAWING_STYLE.lineColor,
                     fillColor: item.color || DEFAULT_DRAWING_STYLE.fillColor,
+                    fillOpacity: isCommentTool ? 94 : DEFAULT_DRAWING_STYLE.fillOpacity,
                     extendData: item.extendData ?? '',
                 };
 
@@ -1358,6 +1477,7 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
                             id: newId,
                             locked: effectiveLock,
                             visible: effectiveVis,
+                            extendData: styleState.extendData ?? item.extendData,
                         });
                         restoredStyles[newId] = styleState;
                         restoredGeoms[newId] = resolvedPts;
@@ -1677,6 +1797,152 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
         zustandExecutionFeed,
         zustandDismissExecutionEvent,
     } = syncController;
+
+    const disciplineStats = useMemo(() => computeDisciplineStreak(orders), [orders]);
+
+    const quickTagDiagnostic = useMemo(() => {
+        if (!quickTagOrder) return null;
+        return buildTradeCloseDiagnostic({
+            trade: quickTagOrder,
+            stats,
+            strategyName,
+            rrTarget,
+            isEn,
+        });
+    }, [quickTagOrder, stats, strategyName, rrTarget, isEn]);
+
+    const sessionStrategyReport = useMemo(
+        () =>
+            buildSessionStrategyReport({
+                sessionName,
+                strategyName,
+                symbol: currentSymbol.ticker,
+                timeframe: currentPeriod.text,
+                initialBalance,
+                currentBalance: Number((simBalance + floatingPnl).toFixed(2)),
+                orders,
+                stats,
+                rrTarget,
+                isEn,
+            }),
+        [
+            sessionName,
+            strategyName,
+            currentSymbol.ticker,
+            currentPeriod.text,
+            initialBalance,
+            simBalance,
+            floatingPnl,
+            orders,
+            stats,
+            rrTarget,
+            isEn,
+        ]
+    );
+
+    // Automatically notify backend Notification Center whenever a trade closes via SL, TP, Manual, or Partial
+    useEffect(() => {
+        if (!quickTagOrder || !quickTagDiagnostic) return;
+        if (isHydratingCanvasRef.current || isRestoringSnapshotRef.current) return;
+        if (notifiedClosedOrderIdsRef.current.has(quickTagOrder.id)) return;
+        notifiedClosedOrderIdsRef.current.add(quickTagOrder.id);
+
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        void api
+            .post('/dashboard/backtest/report-notify', {
+                eventKind: 'TRADE_CLOSED',
+                tone: quickTagDiagnostic.tone,
+                title: quickTagDiagnostic.notificationTitle,
+                message: quickTagDiagnostic.notificationMessage,
+                sessionId,
+                sessionName,
+                strategyName,
+                symbol: quickTagOrder.symbol,
+                timeframe: currentPeriod.text,
+                sendEmail: false,
+                metadata: {
+                    orderId: quickTagOrder.id,
+                    side: quickTagOrder.side,
+                    exitReason: quickTagDiagnostic.exitReason,
+                    pnl: quickTagOrder.pnl,
+                    rMultiple: quickTagOrder.rMultiple ?? null,
+                    winRate: stats.winRate,
+                    profitFactor: stats.profitFactor,
+                    tradesCount: stats.trades,
+                },
+            })
+            .catch(() => {});
+    }, [
+        quickTagOrder,
+        quickTagDiagnostic,
+        sessionId,
+        sessionName,
+        strategyName,
+        currentPeriod.text,
+        stats.winRate,
+        stats.profitFactor,
+        stats.trades,
+    ]);
+
+    const handleSendSessionReportNotification = useCallback(
+        async (sendEmail: boolean) => {
+            if (!sessionStrategyReport) return;
+            setReportNotifySending(true);
+            try {
+                const tone =
+                    sessionStrategyReport.verdictCode === 'STRONG_EDGE' ||
+                    sessionStrategyReport.verdictCode === 'PROMISING'
+                        ? 'positive'
+                        : sessionStrategyReport.verdictCode === 'HIGH_RISK'
+                          ? 'negative'
+                          : 'neutral';
+                await api.post('/dashboard/backtest/report-notify', {
+                    eventKind: 'SESSION_REPORT',
+                    tone,
+                    title: sessionStrategyReport.notificationTitle,
+                    message: sessionStrategyReport.notificationMessage,
+                    sessionId,
+                    sessionName: sessionStrategyReport.sessionName,
+                    strategyName: sessionStrategyReport.strategyName,
+                    symbol: sessionStrategyReport.symbol,
+                    timeframe: sessionStrategyReport.timeframe,
+                    sendEmail,
+                    metadata: {
+                        verdictCode: sessionStrategyReport.verdictCode,
+                        verdictLabel: sessionStrategyReport.verdictLabel,
+                        totalTrades: sessionStrategyReport.totalTrades,
+                        winRate: sessionStrategyReport.winRate,
+                        profitFactor: sessionStrategyReport.profitFactor,
+                        expectancy: sessionStrategyReport.expectancy,
+                        avgR: sessionStrategyReport.avgR,
+                        netProfit: sessionStrategyReport.netProfit,
+                        returnPct: sessionStrategyReport.returnPct,
+                        maxDrawdownPct: sessionStrategyReport.maxDrawdownPct,
+                        tpCount: sessionStrategyReport.tpCount,
+                        slCount: sessionStrategyReport.slCount,
+                        manualCount: sessionStrategyReport.manualCount,
+                    },
+                });
+                setReportNotifySent(true);
+                setTimeout(() => setReportNotifySent(false), 3500);
+            } catch (_) {
+                // Offline fallback: report remains visible and copyable in modal
+            } finally {
+                setReportNotifySending(false);
+            }
+        },
+        [sessionStrategyReport, sessionId]
+    );
+
+    handleReplayReachedEndRef.current = () => {
+        setSessionReportReachedEnd(true);
+        setSessionReportOpen(true);
+        const autoKey = `${sessionId || 'sess'}:${sessionStrategyReport.totalTrades}`;
+        if (sessionStrategyReport.totalTrades > 0 && lastAutoEndNotifiedKeyRef.current !== autoKey) {
+            lastAutoEndNotifiedKeyRef.current = autoKey;
+            void handleSendSessionReportNotification(false);
+        }
+    };
 
     // Fetch Replay Limits & Ingested MT5 Broker Feeds on mount
     useEffect(() => {
@@ -2109,6 +2375,12 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
             if (e.code === 'Space') {
                 e.preventDefault();
                 handleTogglePlay();
+            } else if ((e.altKey || e.ctrlKey) && e.key === 'ArrowRight') {
+                e.preventDefault();
+                chartRef.current?.scrollByDistance(-80, 120);
+            } else if ((e.altKey || e.ctrlKey) && e.key === 'ArrowLeft') {
+                e.preventDefault();
+                chartRef.current?.scrollByDistance(80, 120);
             } else if (e.key === 'ArrowRight' && e.shiftKey) {
                 e.preventDefault();
                 handleFastForward();
@@ -3109,6 +3381,10 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
                         onToggleTradeDrawer={() => setRightDrawer((d) => (d === 'trade' ? 'none' : 'trade'))}
                         onToggleJournalDrawer={() => setRightDrawer((d) => (d === 'journal' ? 'none' : 'journal'))}
                         onSaveSession={handleSaveReplaySession}
+                        onOpenSessionReport={() => {
+                            setSessionReportReachedEnd(false);
+                            setSessionReportOpen(true);
+                        }}
                     />
                 </div>
 
@@ -3149,6 +3425,7 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
                         onSetRrTarget={setRrTarget}
                         onSetJournalNotes={setJournalNotes}
                         onExecuteOrder={handleExecuteOrder}
+                        disciplineStats={disciplineStats}
                         onSaveSession={handleSaveReplaySession}
                         onClearDrawings={handleClearDrawings}
                         onRemoveDrawingById={handleRemoveDrawingById}
@@ -3164,12 +3441,29 @@ export const KLineChartProTerminal: React.FC<KLineChartProTerminalProps> = ({
                 )}
             </div>
 
-            {/* POST-TRADE INLINE QUICK-TAGGING FLOATING CARD */}
+            {/* POST-TRADE INLINE QUICK-TAGGING + STRATEGY DIAGNOSTIC CARD */}
             <PostTradeQuickTagCard
                 trade={quickTagOrder}
+                diagnostic={quickTagDiagnostic}
                 availableSetups={availableSetups}
                 onSaveTag={handleUpdateOrderQuickTag}
+                onOpenSessionReport={() => {
+                    setSessionReportReachedEnd(false);
+                    setSessionReportOpen(true);
+                }}
                 onDismiss={handleDismissQuickTag}
+            />
+
+            {/* END-OF-SESSION BACKTEST / REPLAY STRATEGY REPORT MODAL */}
+            <ReplaySessionReportModal
+                open={sessionReportOpen}
+                report={sessionStrategyReport}
+                reachedEndOfData={sessionReportReachedEnd}
+                notifySending={reportNotifySending}
+                notifySent={reportNotifySent}
+                onClose={() => setSessionReportOpen(false)}
+                onSendNotification={handleSendSessionReportNotification}
+                onBackToHub={onBackToHub ? handleBackToHubWithFlush : undefined}
             />
 
             {/* LAYER 6: BOTTOM POSITIONS / PENDING / HISTORY DOCK */}

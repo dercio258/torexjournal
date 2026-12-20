@@ -81,6 +81,7 @@ const AdminFinance = lazy(() => import('./pages/admin/AdminFinance').then(m => (
 const AdminCrm = lazy(() => import('./pages/admin/AdminCrm').then(m => ({ default: m.AdminCrm })));
 const AdminCompany = lazy(() => import('./pages/admin/AdminCompany').then(m => ({ default: m.AdminCompany })));
 const AdminPlans = lazy(() => import('./pages/admin/AdminPlans').then(m => ({ default: m.AdminPlans })));
+const AdminCoupons = lazy(() => import('./pages/admin/AdminCoupons').then(m => ({ default: m.AdminCoupons })));
 const AdminLessons = lazy(() => import('./pages/admin/AdminLessons').then(m => ({ default: m.AdminLessons })));
 const AdminTech = lazy(() => import('./pages/admin/AdminTech').then(m => ({ default: m.AdminTech })));
 const AdminGovernance = lazy(() => import('./pages/admin/AdminGovernance').then(m => ({ default: m.AdminGovernance })));
@@ -585,6 +586,7 @@ function App() {
                                 <Route path="/admin/crm" element={<AdminCrm />} />
                                 <Route path="/admin/finance" element={<AdminFinance />} />
                                 <Route path="/admin/plans" element={<AdminPlans />} />
+                                <Route path="/admin/coupons" element={<AdminCoupons />} />
                                 <Route path="/admin/company" element={<AdminCompany />} />
                                 <Route path="/admin/tech" element={<AdminTech />} />
                                 <Route path="/admin/governance" element={<AdminGovernance />} />

@@ -255,7 +255,14 @@ export function useOrderExecution({
     );
 
     const executeOrderWithSide = useCallback(
-        (forcedSide?: 'BUY' | 'SELL') => {
+        (
+            forcedSide?: 'BUY' | 'SELL',
+            compliance?: {
+                planFollowed?: boolean;
+                checklistScore?: number;
+                checklistCheckedRules?: string[];
+            }
+        ) => {
             if (!latestBar) return;
             const side = forcedSide || orderSide;
             const bid = latestBar.close;
@@ -275,7 +282,7 @@ export function useOrderExecution({
                 riskAmount
             );
 
-            const order = createOrder(
+            const baseOrder = createOrder(
                 {
                     symbol: currentSymbol.ticker,
                     side,
@@ -293,6 +300,21 @@ export function useOrderExecution({
                 },
                 `#${Math.floor(100000 + Math.random() * 900000)}`
             );
+
+            const order: ReplayOrder =
+                compliance && typeof compliance.planFollowed === 'boolean'
+                    ? {
+                          ...baseOrder,
+                          planFollowed: compliance.planFollowed,
+                          checklistScore: compliance.checklistScore,
+                          checklistCheckedRules: compliance.checklistCheckedRules,
+                          psychCheck: {
+                              ...(baseOrder.psychCheck || {}),
+                              followingPlan: compliance.planFollowed ? 'Sim' : 'Não',
+                              entryDriver: compliance.planFollowed ? 'Estratégia' : 'Impulso',
+                          },
+                      }
+                    : baseOrder;
 
             setOrders((prev) => [order, ...prev]);
         },
@@ -312,9 +334,16 @@ export function useOrderExecution({
         ]
     );
 
-    const handleExecuteOrder = useCallback(() => {
-        executeOrderWithSide();
-    }, [executeOrderWithSide]);
+    const handleExecuteOrder = useCallback(
+        (compliance?: {
+            planFollowed?: boolean;
+            checklistScore?: number;
+            checklistCheckedRules?: string[];
+        }) => {
+            executeOrderWithSide(undefined, compliance);
+        },
+        [executeOrderWithSide]
+    );
 
     const handleMoveOrderToBreakEven = useCallback(
         (id: string) => {

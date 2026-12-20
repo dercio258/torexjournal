@@ -30,6 +30,7 @@ import {
     ShieldAlert,
     ThumbsUp,
     ThumbsDown,
+    RotateCcw,
 } from 'lucide-react';
 import html2canvas from 'html2canvas';
 import api from '../api';
@@ -40,7 +41,18 @@ import { useLocale } from '../context/LocaleContext';
 import { TradeChart } from '../components/charts/TradeChart';
 import { TradeDetailsSkeleton } from '../components/ui/Skeleton';
 import { TradeReplaySetupModal } from '../components/backtesting/TradeReplaySetupModal';
-import { BacktestReplaySession, BacktestStrategy } from '../services/backtestWorkspaceStore';
+import {
+    BacktestReplaySession,
+    BacktestStrategy,
+    loadBacktestSessions,
+} from '../services/backtestWorkspaceStore';
+import { launchQuickReplayForRealTrade } from '../services/tradeReplayLauncher';
+import {
+    BASIC_BACKTEST_MAX_SESSIONS,
+    canAccessLimitedBacktest,
+    canCreateNewBacktestSession,
+    openWorkspacePlansModal,
+} from '../lib/planGate';
 import {
     DAILY_PSYCH_DIMENSIONS,
     DailyNotePayload,
@@ -56,6 +68,7 @@ import {
     TradeBehaviorFeedbackInfo,
     TradeBehaviorMlInfo,
 } from '../components/trades/BehaviorMlBadge';
+import { TradeLifecycleCard } from '../components/trading/TradeLifecycleCard';
 import { DocumentFormat, exportTradingDocument } from '../utils/documentExporter';
 import { formatTradeDateTime, getUserUtcOffsetLabel, parseTradeTimestamp } from '../utils/timezone';
 import { sanitizeRichHtml } from '../utils/sanitizeHtml';
@@ -69,8 +82,6 @@ interface TradeDetail {
         volume: number;
         openPrice: number;
         closePrice: number;
-        sl?: number;
-        tp?: number;
         openTime: string;
         closeTime: string;
         profit: number;
@@ -86,6 +97,16 @@ interface TradeDetail {
         lesson?: string;
         mfe?: number | null;
         mae?: number | null;
+        sl?: number | null;
+        tp?: number | null;
+        initialSl?: number | null;
+        initialTp?: number | null;
+        closeReason?: string | null;
+        orderType?: string | null;
+        plannedRiskUsd?: number | null;
+        plannedRiskPct?: number | null;
+        rMultiple?: number | null;
+        slippagePips?: number | null;
         marketBias?: string | null;
         journalNotes?: string;
         annotationSource?: 'trade' | 'daily' | 'none';
@@ -186,6 +207,7 @@ export const TradeDetails = () => {
     });
     const [hasCachedMarketData, setHasCachedMarketData] = useState(false);
     const [isReplayModalOpen, setIsReplayModalOpen] = useState(false);
+    const [launchingQuickReplay, setLaunchingQuickReplay] = useState(false);
     const [savedBacktestInfo, setSavedBacktestInfo] = useState<{
         session: BacktestReplaySession;
         strategy: BacktestStrategy;
@@ -204,6 +226,9 @@ export const TradeDetails = () => {
         mood: '',
         rating: 0,
         lesson: '',
+        sl: '',
+        tp: '',
+        closeReason: '',
     });
     const [isSaving, setIsSaving] = useState(false);
 
@@ -305,12 +330,64 @@ export const TradeDetails = () => {
                 mood: data.trade.mood || '',
                 rating: data.trade.rating || 0,
                 lesson: data.trade.lesson || '',
+                sl: data.trade.sl && Number(data.trade.sl) > 0 ? String(data.trade.sl) : data.trade.initialSl ? String(data.trade.initialSl) : '',
+                tp: data.trade.tp && Number(data.trade.tp) > 0 ? String(data.trade.tp) : data.trade.initialTp ? String(data.trade.initialTp) : '',
+                closeReason: data.trade.closeReason || '',
             });
         }
     }, [data]);
 
     const handleOpenReplayModal = () => {
+        if (!canAccessLimitedBacktest(user?.tier)) {
+            openWorkspacePlansModal('backtest_trade_replay');
+            return;
+        }
+        const existingSessions = loadBacktestSessions();
+        if (!canCreateNewBacktestSession(user?.tier, existingSessions.length)) {
+            openWorkspacePlansModal('backtest_trade_replay_limit', {
+                usedSessions: existingSessions.length,
+                maxSessions: BASIC_BACKTEST_MAX_SESSIONS,
+            });
+            return;
+        }
         setIsReplayModalOpen(true);
+    };
+
+    const handleQuickReplayTrade = async () => {
+        if (!data?.trade || launchingQuickReplay) return;
+        if (!canAccessLimitedBacktest(user?.tier)) {
+            openWorkspacePlansModal('backtest_trade_replay');
+            return;
+        }
+        const existingSessions = loadBacktestSessions();
+        const tradeIdStr = String(data.trade.id);
+        const alreadyHasSessionForThisTrade = existingSessions.some((s) =>
+            (s.orders || []).some((o: any) => String(o?.realTradeId || o?.id || '').includes(tradeIdStr)),
+        );
+        if (
+            !alreadyHasSessionForThisTrade &&
+            !canCreateNewBacktestSession(user?.tier, existingSessions.length)
+        ) {
+            openWorkspacePlansModal('backtest_trade_replay_limit', {
+                usedSessions: existingSessions.length,
+                maxSessions: BASIC_BACKTEST_MAX_SESSIONS,
+            });
+            return;
+        }
+        setLaunchingQuickReplay(true);
+        try {
+            const matchedAcc = accounts.find((a) => String(a.id) === String(data.trade.accountId));
+            const { replayPath } = await launchQuickReplayForRealTrade({
+                trade: data.trade,
+                technicalStrategyUsed: data.technicalJournal?.strategyUsed,
+                accountCurrency: matchedAcc?.currency || selectedAccount?.currency,
+                accountInitialBalance: matchedAcc?.initialBalance || selectedAccount?.initialBalance,
+                isEn,
+            });
+            navigate(replayPath);
+        } finally {
+            setLaunchingQuickReplay(false);
+        }
     };
 
     const handleSavedToBacktest = ({
@@ -342,13 +419,24 @@ export const TradeDetails = () => {
         if (!id) return;
         try {
             setIsSaving(true);
-            const res = await updateTradeMetaOfflineAware(id, editForm);
+            const parsedSl = editForm.sl.trim() ? Number(editForm.sl) : null;
+            const parsedTp = editForm.tp.trim() ? Number(editForm.tp) : null;
+            const payload = {
+                setup: editForm.setup,
+                mood: editForm.mood,
+                rating: editForm.rating,
+                lesson: editForm.lesson,
+                sl: parsedSl !== null && Number.isFinite(parsedSl) && parsedSl > 0 ? parsedSl : null,
+                tp: parsedTp !== null && Number.isFinite(parsedTp) && parsedTp > 0 ? parsedTp : null,
+                closeReason: editForm.closeReason || null,
+            };
+            const res = await updateTradeMetaOfflineAware(id, payload);
             if (res.offlineQueued) {
                 setData((prev) =>
                     prev
                         ? {
                               ...prev,
-                              trade: { ...prev.trade, ...editForm },
+                              trade: { ...prev.trade, ...payload },
                           }
                         : null
                 );
@@ -688,11 +776,25 @@ export const TradeDetails = () => {
                 <div className="flex flex-wrap items-center gap-1.5">
                     <button
                         type="button"
-                        onClick={handleOpenReplayModal}
-                        className="h-8 px-3 bg-accent hover:bg-accent-hover text-accent-on rounded-lg transition-colors flex items-center gap-1.5 font-bold text-xs cursor-pointer"
+                        disabled={launchingQuickReplay}
+                        onClick={handleQuickReplayTrade}
+                        title={
+                            isEn
+                                ? 'Open Replay 20 candles before entry with Entry, Initial SL, Moved SL, TP & Exit marked'
+                                : 'Abrir Replay 20 velas antes da entrada real com Entrada, SL Inicial, SL Movido, TP e Saída desenhados'
+                        }
+                        className="h-8 px-3 bg-accent hover:bg-accent-hover text-accent-on rounded-lg transition-colors flex items-center gap-1.5 font-bold text-xs cursor-pointer disabled:opacity-60"
                     >
-                        <Play size={13} fill="currentColor" />
-                        <span>{isEn ? 'Launch Replay' : 'Fazer Replay'}</span>
+                        <RotateCcw size={13} className={launchingQuickReplay ? 'animate-spin' : ''} />
+                        <span>{isEn ? 'Re-Play This Trade' : 'Rejogar este Trade'}</span>
+                    </button>
+                    <button
+                        type="button"
+                        onClick={handleOpenReplayModal}
+                        className="h-8 px-3 bg-surface hover:bg-surface-2 border border-line text-fg rounded-lg transition-colors flex items-center gap-1.5 font-semibold text-xs cursor-pointer"
+                    >
+                        <Play size={12} fill="currentColor" className="text-accent-fg" />
+                        <span className="hidden sm:inline">{isEn ? 'Replay Setup' : 'Configurar Replay'}</span>
                     </button>
                     <button
                         type="button"
@@ -909,6 +1011,14 @@ export const TradeDetails = () => {
                     </div>
                 </div>
 
+                {/* MT5 Execution, SL/TP Lifecycle & Modifications Timeline (with clear fallback for manual/CSV trades) */}
+                <TradeLifecycleCard
+                    trade={trade}
+                    isEn={isEn}
+                    onEditMetadata={() => setIsEditing(true)}
+                    onQuickReplay={handleQuickReplayTrade}
+                />
+
                 {isEditing && (
                     <div className="bg-surface border border-accent/30 rounded-xl p-4 sm:p-5 animate-in fade-in">
                         <h3 className="text-xs font-bold uppercase tracking-wider text-fg mb-3 flex items-center gap-1.5">
@@ -970,6 +1080,49 @@ export const TradeDetails = () => {
                                 </button>
                             </div>
                         </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
+                            <div>
+                                <label className="text-[10px] uppercase font-semibold text-fg-subtle mb-1 block">
+                                    Stop Loss ({isEn ? 'optional' : 'opcional'})
+                                </label>
+                                <input
+                                    type="number"
+                                    step="0.00001"
+                                    className="w-full h-8 bg-canvas-subtle border border-line rounded-lg text-xs font-mono px-2.5 text-fg outline-none focus:border-accent/50 transition-colors"
+                                    value={editForm.sl}
+                                    onChange={(e) => setEditForm({ ...editForm, sl: e.target.value })}
+                                    placeholder="0.00000"
+                                />
+                            </div>
+                            <div>
+                                <label className="text-[10px] uppercase font-semibold text-fg-subtle mb-1 block">
+                                    Take Profit ({isEn ? 'optional' : 'opcional'})
+                                </label>
+                                <input
+                                    type="number"
+                                    step="0.00001"
+                                    className="w-full h-8 bg-canvas-subtle border border-line rounded-lg text-xs font-mono px-2.5 text-fg outline-none focus:border-accent/50 transition-colors"
+                                    value={editForm.tp}
+                                    onChange={(e) => setEditForm({ ...editForm, tp: e.target.value })}
+                                    placeholder="0.00000"
+                                />
+                            </div>
+                            <div>
+                                <label className="text-[10px] uppercase font-semibold text-fg-subtle mb-1 block">
+                                    {isEn ? 'Exit Reason' : 'Motivo do Fecho'}
+                                </label>
+                                <select
+                                    className="w-full h-8 bg-canvas-subtle border border-line rounded-lg text-xs px-2.5 text-fg outline-none focus:border-accent/50 transition-colors"
+                                    value={editForm.closeReason}
+                                    onChange={(e) => setEditForm({ ...editForm, closeReason: e.target.value })}
+                                >
+                                    <option value="">{isEn ? 'Auto (from SL/TP)' : 'Auto (por SL/TP)'}</option>
+                                    <option value="TP">Take Profit (TP)</option>
+                                    <option value="SL">Stop Loss (SL)</option>
+                                    <option value="MANUAL">{isEn ? 'Manual Close' : 'Fecho Manual'}</option>
+                                </select>
+                            </div>
+                        </div>
                         <div>
                             <label className="text-[10px] uppercase font-semibold text-fg-subtle mb-1 block">
                                 {isEn ? 'Key Takeaways' : 'Lições Aprendidas'}
@@ -1008,14 +1161,25 @@ export const TradeDetails = () => {
                             </p>
                         </div>
 
-                        <button
-                            type="button"
-                            onClick={handleOpenReplayModal}
-                            className="h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-accent-on text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors"
-                        >
-                            <Play size={12} fill="currentColor" />
-                            <span>{isEn ? 'Replay This Execution →' : 'Fazer Replay deste Trade →'}</span>
-                        </button>
+                        <div className="flex items-center gap-1.5">
+                            <button
+                                type="button"
+                                disabled={launchingQuickReplay}
+                                onClick={handleQuickReplayTrade}
+                                className="h-8 px-3 rounded-lg bg-accent hover:bg-accent-hover text-accent-on text-xs font-bold flex items-center gap-1.5 cursor-pointer transition-colors disabled:opacity-60"
+                            >
+                                <RotateCcw size={12} />
+                                <span>{isEn ? 'Re-Play (-20 Candles)' : 'Rejogar (-20 Velas)'}</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={handleOpenReplayModal}
+                                className="h-8 px-3 rounded-lg bg-surface-2 hover:bg-surface-3 border border-line text-fg text-xs font-semibold flex items-center gap-1.5 cursor-pointer transition-colors"
+                            >
+                                <Play size={12} fill="currentColor" className="text-accent-fg" />
+                                <span>{isEn ? 'Setup' : 'Configurar'}</span>
+                            </button>
+                        </div>
                     </div>
 
                     <TradeChart

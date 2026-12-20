@@ -9,6 +9,10 @@ import {
 } from './email-deliverability.util';
 import { EmailService } from './email.service';
 import { EmailUnsubscribeService } from './email-unsubscribe.service';
+import {
+    pickPersonalAdvisorForUser,
+    resolveSenderIdentity,
+} from './email-sender-identity.util';
 
 describe('Email Deliverability (RFC 8058, Suppression, Hard Bounce & Auto-Locale)', () => {
     const createConfigService = (overrides: Record<string, string> = {}) =>
@@ -214,7 +218,8 @@ describe('Email Deliverability (RFC 8058, Suppression, Hard Bounce & Auto-Locale
         });
         expect(sendMailMock).toHaveBeenCalledTimes(1);
         const sentDigest = sendMailMock.mock.calls[0][0];
-        expect(sentDigest.from).toContain('news@news.torexjournal.com');
+        expect(sentDigest.from).toContain('report@torexjournal.com');
+        expect(sentDigest.replyTo).toContain('support@torexjournal.com');
         expect(sentDigest.subject).toContain('Your weekly summary');
         expect(sentDigest.html).toContain('<html lang="en">');
         expect(sentDigest.html).toContain('/en/unsubscribe?token=');
@@ -232,8 +237,45 @@ describe('Email Deliverability (RFC 8058, Suppression, Hard Bounce & Auto-Locale
         });
         expect(sendMailMock).toHaveBeenCalledTimes(1);
         const sentOtp = sendMailMock.mock.calls[0][0];
+        expect(sentOtp.from).toContain('security@torexjournal.com');
+        expect(sentOtp.replyTo).toBeUndefined();
         expect(sentOtp.subject).toContain('Your verification code: 991122');
         expect(sentOtp.headers).toBeUndefined();
+    });
+
+    it('routes all 13 multi-sender roles accurately with proper reply-to and info@ fallback', () => {
+        const cfg = (k: string) =>
+            k === 'MAIL_SENDER_DOMAIN' ? 'torexjournal.com' : undefined;
+
+        const cases: Array<[Parameters<typeof resolveSenderIdentity>[0], string, string | undefined]> = [
+            [{ templateName: 'OTP_CODE', configGet: cfg }, 'security@torexjournal.com', undefined],
+            [{ templateName: 'MT5_STATUS', configGet: cfg }, 'noreply@torexjournal.com', undefined],
+            [{ templateName: 'SYSTEM_ALERT', utmMedium: 'network', configGet: cfg }, 'notifications-noreply@torexjournal.com', undefined],
+            [{ templateName: 'PAYMENT_SUCCESS', configGet: cfg }, 'billing@torexjournal.com', 'support@torexjournal.com'],
+            [{ templateName: 'REMARKETING_FOLLOWUP', utmCampaign: 'SALES_PROPOSAL_OFFER', configGet: cfg }, 'sales@torexjournal.com', 'support@torexjournal.com'],
+            [{ templateName: 'WEEKLY_SUMMARY', configGet: cfg }, 'report@torexjournal.com', 'support@torexjournal.com'],
+            [{ templateName: 'BEHAVIORAL_TRIGGER_EMAIL', configGet: cfg }, 'insights@torexjournal.com', 'support@torexjournal.com'],
+            [{ templateName: 'TRADE_IMPORTED', configGet: cfg }, 'journal@torexjournal.com', 'support@torexjournal.com'],
+            [{ templateName: 'GENERAL_NOTIFICATION', configGet: cfg }, 'news@torexjournal.com', 'support@torexjournal.com'],
+            [{ role: 'support', configGet: cfg }, 'support@torexjournal.com', 'support@torexjournal.com'],
+            [{ templateName: 'WELCOME_EMAIL', configGet: cfg }, 'team@torexjournal.com', 'support@torexjournal.com'],
+            [{ role: 'dercio', configGet: cfg }, 'dercio@torexjournal.com', 'dercio@torexjournal.com'],
+            [{ role: 'helidio', configGet: cfg }, 'helidio@torexjournal.com', 'helidio@torexjournal.com'],
+        ];
+
+        for (const [input, expectedAddr, expectedReplyTo] of cases) {
+            const resolved = resolveSenderIdentity(input);
+            expect(resolved.address).toBe(expectedAddr);
+            expect(resolved.replyTo).toBe(expectedReplyTo);
+        }
+
+        expect(resolveSenderIdentity({ templateName: 'GENERAL_NOTIFICATION', utmCampaign: 'SALES_PROPOSAL_OFFER', configGet: cfg }).useMarketingTransport).toBe(true);
+        expect(resolveSenderIdentity({ role: 'dercio', configGet: cfg }).useMarketingTransport).toBe(false);
+        expect(resolveSenderIdentity({ role: 'notifications_noreply', configGet: cfg }).address).toBe('notifications-noreply@torexjournal.com');
+
+        const advisor = pickPersonalAdvisorForUser('user-abc-123');
+        expect(['dercio', 'helidio']).toContain(advisor.role);
+        expect(pickPersonalAdvisorForUser('user-abc-123').role).toBe(advisor.role);
     });
 
     it('detects permanent SMTP 550 5.1.1 hard bounces and suppresses future non-essential emails', async () => {

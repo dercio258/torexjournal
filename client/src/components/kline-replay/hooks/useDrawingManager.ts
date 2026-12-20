@@ -42,6 +42,8 @@ export function useDrawingManager({
     const drawnOverlayIdsRef = useRef<string[]>([]);
     const pendingOverlayIdRef = useRef<string | null>(null);
     const [drawnItems, setDrawnItems] = useState<DrawnObjectItem[]>(initialDrawnItems);
+    const drawnItemsRef = useRef<DrawnObjectItem[]>(initialDrawnItems);
+    drawnItemsRef.current = drawnItems;
     const overlayGeometriesRef = useRef<Record<string, OverlayPointCoord[]>>(initialOverlayGeometries);
     const [zoomAreaMode, setZoomAreaMode] = useState<boolean>(false);
     const zoomAreaModeRef = useRef<boolean>(false);
@@ -49,8 +51,12 @@ export function useDrawingManager({
     const [selectedDrawingId, setSelectedDrawingId] = useState<string | null>(null);
     const [drawingStylesById, setDrawingStylesById] =
         useState<Record<string, DrawingStyleState>>(initialDrawingStylesById);
+    const drawingStylesByIdRef = useRef<Record<string, DrawingStyleState>>(initialDrawingStylesById);
+    drawingStylesByIdRef.current = drawingStylesById;
     const [pointsTick, setPointsTick] = useState<number>(0);
     const [magnetMode, setMagnetMode] = useState<boolean>(initialMagnetMode);
+    const magnetModeRef = useRef<boolean>(initialMagnetMode);
+    magnetModeRef.current = magnetMode;
     const [drawingsLocked, setDrawingsLocked] = useState<boolean>(initialDrawingsLocked);
     const [drawingsVisible, setDrawingsVisible] = useState<boolean>(initialDrawingsVisible);
 
@@ -108,15 +114,9 @@ export function useDrawingManager({
                 lock: opts.lock,
                 visible: opts.visible,
                 styles: buildOverlayStylesPayload(opts.styleState) as any,
-                onDrawing: () => {
-                    return false;
-                },
-                onDrawEnd: (event: any) => {
+                onDrawing: (event: any) => {
                     const ov = event?.overlay;
-                    if (ov && pendingOverlayIdRef.current === ov.id) {
-                        pendingOverlayIdRef.current = null;
-                    }
-                    if (ov?.id && Array.isArray(ov.points)) {
+                    if (ov?.id && Array.isArray(ov.points) && ov.points.length > 0) {
                         const liveCandles = chart.getDataList() || [];
                         overlayGeometriesRef.current[ov.id] = reconcileCapturedOverlayPoints(
                             ov.points,
@@ -124,8 +124,28 @@ export function useDrawingManager({
                             liveCandles
                         );
                     }
+                    return false;
+                },
+                onDrawEnd: (event: any) => {
+                    const ov = event?.overlay;
+                    if (ov && pendingOverlayIdRef.current === ov.id) {
+                        pendingOverlayIdRef.current = null;
+                    }
+                    if (ov?.id && Array.isArray(ov.points) && ov.points.length > 0) {
+                        const liveCandles = chart.getDataList() || [];
+                        overlayGeometriesRef.current[ov.id] = reconcileCapturedOverlayPoints(
+                            ov.points,
+                            overlayGeometriesRef.current[ov.id],
+                            liveCandles
+                        );
+                        setSelectedDrawingId(ov.id);
+                    }
                     setPointsTick((t) => t + 1);
                     return false;
+                },
+                onRightClick: () => {
+                    // Prevent klinecharts v9 default right-click auto-removal of placed comments/overlays
+                    return true;
                 },
                 onPressedMoveEnd: (event: any) => {
                     const ov = event?.overlay;
@@ -180,33 +200,63 @@ export function useDrawingManager({
         [isRestoringSnapshotRef, isHydratingCanvasRef]
     );
 
-    const reanchorMountedOverlays = useCallback((chart: Chart | null) => {
-        if (!chart || drawnOverlayIdsRef.current.length === 0) return;
-        const candles = chart.getDataList() || [];
-        if (candles.length === 0) return;
+    const reanchorMountedOverlays = useCallback(
+        (chart: Chart | null) => {
+            if (!chart || drawnOverlayIdsRef.current.length === 0) return;
+            const candles = chart.getDataList() || [];
+            if (candles.length === 0) return;
 
-        let updatedAny = false;
-        drawnOverlayIdsRef.current.forEach((id) => {
-            const savedPts = overlayGeometriesRef.current[id];
-            const ov = chart.getOverlayById(id) as any;
-            const basePts: OverlayPointCoord[] =
-                Array.isArray(savedPts) && savedPts.length > 0
-                    ? savedPts
-                    : Array.isArray(ov?.points)
-                      ? ov.points
-                      : [];
-            if (basePts.length > 0) {
-                const mountPts = resolveOverlayPointsAgainstCandles(basePts, candles, { forChartMount: true });
-                const canonicalPts = resolveOverlayPointsAgainstCandles(basePts, candles);
-                chart.overrideOverlay({ id, points: mountPts } as any);
-                overlayGeometriesRef.current[id] = canonicalPts;
-                updatedAny = true;
+            let updatedAny = false;
+            drawnOverlayIdsRef.current.forEach((id) => {
+                const savedPts = overlayGeometriesRef.current[id];
+                const ov = chart.getOverlayById(id) as any;
+                const basePts: OverlayPointCoord[] =
+                    Array.isArray(savedPts) && savedPts.length > 0
+                        ? savedPts
+                        : Array.isArray(ov?.points)
+                          ? ov.points
+                          : [];
+                if (basePts.length > 0) {
+                    const mountPts = resolveOverlayPointsAgainstCandles(basePts, candles, { forChartMount: true });
+                    const canonicalPts = resolveOverlayPointsAgainstCandles(basePts, candles);
+                    if (ov) {
+                        chart.overrideOverlay({ id, points: mountPts } as any);
+                    } else {
+                        // Self-heal: if klinecharts dropped an overlay during reload/step, re-mount it cleanly
+                        const item = drawnItemsRef.current.find((it) => it.id === id);
+                        if (item) {
+                            const styleState = drawingStylesByIdRef.current[id] || {
+                                ...DEFAULT_DRAWING_STYLE,
+                                lineColor: item.color || DEFAULT_DRAWING_STYLE.lineColor,
+                                fillColor: item.color || DEFAULT_DRAWING_STYLE.fillColor,
+                                fillOpacity:
+                                    item.name === 'tvTextAnnotation' || item.name === 'tvPriceCallout'
+                                        ? 94
+                                        : DEFAULT_DRAWING_STYLE.fillOpacity,
+                                extendData: item.extendData ?? '',
+                            };
+                            mountOverlayWithHandlers(chart, {
+                                preferredId: id,
+                                name: item.name,
+                                points: mountPts,
+                                extendData: styleState.extendData ?? item.extendData,
+                                mode: magnetModeRef.current ? OverlayMode.WeakMagnet : OverlayMode.Normal,
+                                lock: Boolean(item.locked),
+                                visible: item.visible !== false,
+                                styleState,
+                            });
+                        }
+                    }
+                    overlayGeometriesRef.current[id] = canonicalPts;
+                    updatedAny = true;
+                }
+            });
+            if (updatedAny) {
+                setPointsTick((t) => t + 1);
             }
-        });
-        if (updatedAny) {
-            setPointsTick((t) => t + 1);
-        }
-    }, []);
+        },
+        [mountOverlayWithHandlers]
+    );
 
     const handleSelectDrawingTool = useCallback(
         (overlayName: string, extendData?: string, label?: string, replacePending?: boolean) => {
@@ -239,6 +289,16 @@ export function useDrawingManager({
                 pendingOverlayIdRef.current = null;
             }
 
+            const isCommentOverlay = overlayName === 'tvTextAnnotation' || overlayName === 'tvPriceCallout';
+            const resolvedExtendData =
+                typeof extendData === 'string' && extendData.trim().length > 0
+                    ? extendData.trim()
+                    : isCommentOverlay
+                      ? isEn
+                          ? 'Comment'
+                          : 'Comentário'
+                      : extendData || '';
+
             const initialStyle: DrawingStyleState = {
                 ...DEFAULT_DRAWING_STYLE,
                 lineColor:
@@ -246,20 +306,25 @@ export function useDrawingManager({
                         ? '#ef4444'
                         : overlayName === 'tvLongPosition'
                           ? '#10b981'
-                          : '#2962ff',
+                          : overlayName === 'tvPriceCallout'
+                            ? '#0284c7'
+                            : '#2962ff',
                 fillColor:
                     overlayName === 'tvShortPosition'
                         ? '#ef4444'
                         : overlayName === 'tvLongPosition'
                           ? '#10b981'
-                          : '#2962ff',
+                          : overlayName === 'tvPriceCallout'
+                            ? '#0284c7'
+                            : '#2962ff',
+                fillOpacity: isCommentOverlay ? 94 : DEFAULT_DRAWING_STYLE.fillOpacity,
                 textSize: overlayName === 'tvEmojiMarker' ? 24 : 12,
-                extendData: extendData || '',
+                extendData: resolvedExtendData,
             };
 
             const id = mountOverlayWithHandlers(chart, {
                 name: overlayName,
-                extendData,
+                extendData: resolvedExtendData,
                 mode: magnetMode ? OverlayMode.WeakMagnet : OverlayMode.Normal,
                 lock: drawingsLocked,
                 visible: drawingsVisible,
@@ -374,24 +439,34 @@ export function useDrawingManager({
             const id = selectedDrawingId;
             if (!chart || !id) return;
 
-            setDrawingStylesById((prev) => {
-                const current = prev[id] || DEFAULT_DRAWING_STYLE;
-                const next: DrawingStyleState = { ...current, ...patch };
-                const stylesPayload = buildOverlayStylesPayload(next);
-                chart.overrideOverlay({
-                    id,
-                    extendData: next.extendData,
-                    styles: stylesPayload as any,
-                });
-                setDrawnItems((items) =>
-                    items.map((it) =>
-                        it.id === id ? { ...it, color: next.lineColor, extendData: next.extendData } : it
-                    )
-                );
-                return { ...prev, [id]: next };
+            const current = drawingStylesByIdRef.current[id] || DEFAULT_DRAWING_STYLE;
+            const next: DrawingStyleState = { ...current, ...patch };
+            const stylesPayload = buildOverlayStylesPayload(next);
+            chart.overrideOverlay({
+                id,
+                extendData: next.extendData,
+                styles: stylesPayload as any,
             });
+            setDrawingStylesById((prev) => ({ ...prev, [id]: next }));
+            setDrawnItems((items) =>
+                items.map((it) => {
+                    if (it.id !== id) return it;
+                    const isTextOverlay = it.name === 'tvTextAnnotation' || it.name === 'tvPriceCallout';
+                    const updatedLabel =
+                        isTextOverlay && typeof patch.extendData === 'string' && patch.extendData.trim()
+                            ? `${isEn ? 'Comment' : 'Comentário'}: ${patch.extendData.trim()}`
+                            : it.label;
+                    return {
+                        ...it,
+                        label: updatedLabel,
+                        color: next.lineColor,
+                        extendData: next.extendData,
+                    };
+                })
+            );
+            setPointsTick((t) => t + 1);
         },
-        [chartRef, selectedDrawingId]
+        [chartRef, selectedDrawingId, isEn]
     );
 
     const handleUpdateDrawingLabel = useCallback((id: string, newLabel: string) => {
@@ -491,6 +566,7 @@ export function useDrawingManager({
             const chart = chartRef.current;
             if (!chart) return;
             const item = drawnItems.find((it) => it.id === id);
+            const isCommentOverlay = item?.name === 'tvTextAnnotation' || item?.name === 'tvPriceCallout';
             const resetStyle: DrawingStyleState = {
                 ...DEFAULT_DRAWING_STYLE,
                 lineColor:
@@ -498,13 +574,18 @@ export function useDrawingManager({
                         ? '#ef4444'
                         : item?.name === 'tvLongPosition'
                           ? '#10b981'
-                          : '#2962ff',
+                          : item?.name === 'tvPriceCallout'
+                            ? '#0284c7'
+                            : '#2962ff',
                 fillColor:
                     item?.name === 'tvShortPosition'
                         ? '#ef4444'
                         : item?.name === 'tvLongPosition'
                           ? '#10b981'
-                          : '#2962ff',
+                          : item?.name === 'tvPriceCallout'
+                            ? '#0284c7'
+                            : '#2962ff',
+                fillOpacity: isCommentOverlay ? 94 : DEFAULT_DRAWING_STYLE.fillOpacity,
                 textSize: item?.name === 'tvEmojiMarker' ? 24 : 12,
                 extendData: drawingStylesById[id]?.extendData || '',
             };

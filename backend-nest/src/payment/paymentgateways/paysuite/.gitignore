@@ -1,0 +1,4 @@
+.env
+.paysuite-sessions.json
+*.tmp
+node_modules/

@@ -1,0 +1,121 @@
+---
+import '../styles/global.css';
+import Navbar from '../components/Navbar.astro';
+import Footer from '../components/Footer.astro';
+import { COMPANY_INFO, SITE_URL, type Locale } from '../data/site';
+
+interface Props {
+  title: string;
+  description: string;
+  keywords?: string;
+  locale: Locale;
+  canonicalPath: string;
+  ptPath: string;
+  enPath: string;
+  ogImage?: string;
+  jsonLd?: Record<string, unknown> | Array<Record<string, unknown>>;
+}
+
+const {
+  title,
+  description,
+  keywords,
+  locale,
+  canonicalPath,
+  ptPath,
+  enPath,
+  ogImage = '/og-invite-banner.jpg',
+  jsonLd,
+} = Astro.props;
+
+const canonicalUrl = `${SITE_URL}${canonicalPath === '/' ? '' : canonicalPath}`;
+const ptUrl = `${SITE_URL}${ptPath === '/' ? '' : ptPath}`;
+const enUrl = `${SITE_URL}${enPath}`;
+const absoluteOgImage = ogImage.startsWith('http') ? ogImage : `${SITE_URL}${ogImage}`;
+const htmlLang = locale === 'en' ? 'en' : 'pt';
+const alternatePath = locale === 'en' ? ptPath : enPath;
+
+const baseOrgSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'Organization',
+  name: COMPANY_INFO.brand,
+  url: SITE_URL,
+  logo: `${SITE_URL}/pwa-512x512.png`,
+  email: COMPANY_INFO.email,
+  address: {
+    '@type': 'PostalAddress',
+    addressLocality: 'Maputo',
+    addressCountry: 'MZ',
+  },
+  areaServed: 'Worldwide',
+};
+
+const baseAppSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'SoftwareApplication',
+  name: 'Torex Journal',
+  applicationCategory: 'FinanceApplication',
+  operatingSystem: 'Web, Windows, macOS, Android, iOS',
+  url: SITE_URL,
+  description,
+  offers: {
+    '@type': 'AggregateOffer',
+    priceCurrency: 'USD',
+    lowPrice: '9',
+    highPrice: '49',
+  },
+};
+
+const schemas = [
+  baseOrgSchema,
+  baseAppSchema,
+  ...(Array.isArray(jsonLd) ? jsonLd : jsonLd ? [jsonLd] : []),
+];
+---
+
+<!doctype html>
+<html lang={htmlLang}>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {keywords && <meta name="keywords" content={keywords} />}
+    <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1" />
+    <meta name="theme-color" content="#02040a" />
+
+    <link rel="canonical" href={canonicalUrl} />
+    <link rel="alternate" hreflang="pt" href={ptUrl} />
+    <link rel="alternate" hreflang="en" href={enUrl} />
+    <link rel="alternate" hreflang="x-default" href={ptUrl} />
+
+    <link rel="icon" type="image/png" href="/pwa-192x192.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+
+    <!-- Open Graph -->
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Torex Journal" />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={canonicalUrl} />
+    <meta property="og:image" content={absoluteOgImage} />
+    <meta property="og:locale" content={locale === 'en' ? 'en_US' : 'pt_PT'} />
+
+    <!-- Twitter -->
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content={title} />
+    <meta name="twitter:description" content={description} />
+    <meta name="twitter:image" content={absoluteOgImage} />
+
+    {schemas.map((schema) => (
+      <script type="application/ld+json" set:html={JSON.stringify(schema)} />
+    ))}
+  </head>
+  <body class="min-h-screen flex flex-col bg-[#02040a] text-slate-100 antialiased">
+    <Navbar locale={locale} alternatePath={alternatePath} />
+    <main class="flex-1">
+      <slot />
+    </main>
+    <Footer locale={locale} />
+  </body>
+</html>

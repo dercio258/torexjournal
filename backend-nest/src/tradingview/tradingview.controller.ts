@@ -14,7 +14,11 @@ import { Throttle } from '@nestjs/throttler';
 import { TradingViewService } from './tradingview.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { PlanGuard, RequirePlan } from '../payment/plan.guard';
-import { PlanPermissionService, PlanTier } from '../payment/plan-permission.service';
+import {
+    BACKTEST_MAX_SESSIONS_BY_TIER,
+    PlanPermissionService,
+    PlanTier,
+} from '../payment/plan-permission.service';
 import { PrefetchCandlesDto } from './dto/tradingview.dto';
 
 const DAY_MS = 86_400_000;
@@ -30,14 +34,14 @@ const ALLOWED_TIMEFRAMES = new Set([
 /** Replay history allowance per plan. Enforced on the server, not just displayed. */
 export const REPLAY_LIMITS: Record<PlanTier, { maxDays: number; maxBars: number }> = {
     [PlanTier.FREE]: { maxDays: 15, maxBars: 350 },
-    [PlanTier.BASIC]: { maxDays: 45, maxBars: 800 },
+    [PlanTier.BASIC]: { maxDays: 60, maxBars: 1200 },
     [PlanTier.PRO]: { maxDays: 365, maxBars: 2500 },
     [PlanTier.PREMIUM]: { maxDays: 365, maxBars: 2500 },
 };
 
 @Controller('tradingview')
 @UseGuards(JwtAuthGuard, PlanGuard)
-@RequirePlan(PlanTier.PRO)
+@RequirePlan(PlanTier.BASIC)
 export class TradingViewController {
     constructor(
         private readonly tvService: TradingViewService,
@@ -87,6 +91,7 @@ export class TradingViewController {
             tier,
             maxDays,
             maxBars,
+            maxSessions: BACKTEST_MAX_SESSIONS_BY_TIER[tier] ?? 0,
             earliestTs,
             // ISO date; the client formats it in the user's locale.
             earliestDate: new Date(earliestTs).toISOString().slice(0, 10),

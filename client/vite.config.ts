@@ -137,6 +137,9 @@ export default defineConfig({
           if (norm.includes('@tanstack/react-table') || norm.includes('@tanstack/react-virtual')) {
             return 'vendor-table';
           }
+          if (norm.includes('@sentry') || norm.includes('posthog-js')) {
+            return 'vendor-observability';
+          }
           if (norm.includes('socket.io-client') || norm.includes('engine.io-client') || norm.includes('protobufjs')) {
             return 'vendor-realtime';
           }

@@ -3,6 +3,9 @@ import ReactDOM from 'react-dom/client'
 import App from './App'
 import './index.css'
 import { registerSW } from 'virtual:pwa-register'
+import { initClientSentry } from './lib/sentry'
+
+initClientSentry()
 
 // Auto-recuperação caso o navegador tente carregar um chunk antigo após novo deploy
 window.addEventListener('vite:preloadError', (event) => {

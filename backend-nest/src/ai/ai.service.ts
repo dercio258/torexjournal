@@ -30,6 +30,7 @@ import {
 import { PlanTier, PlanPermissionService } from '../payment/plan-permission.service';
 import { NotificationsService } from '../notifications/notifications.service';
 import { PushProducerService } from '../notifications/push/push-producer.service';
+import { ScoringService } from '../alerts/scoring.service';
 import {
     AiTradeAnalyzerService,
     TraderPerformanceSnapshot,
@@ -109,6 +110,7 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
         @Optional()
         @Inject(CACHE_MANAGER)
         private readonly cacheManager?: Cache,
+        @Optional() private readonly scoringService?: ScoringService,
     ) {}
 
     async onModuleInit() {
@@ -610,6 +612,76 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
                 accountId,
                 snapshot || effectiveMetrics,
             );
+            const consistency = this.scoringService
+                ? await this.scoringService
+                      .calculateHealthScore(userId, { accountId: accountId || undefined, days: 14 })
+                      .catch(() => null)
+                : null;
+
+            // Compute compact Trend Alignment summary from recent closed trades for deep-study charts & LLM
+            let trendSummary: {
+                withTrendTrades: number;
+                withTrendWr: number;
+                withTrendPnl: number;
+                counterTrendTrades: number;
+                counterTrendWr: number;
+                counterTrendPnl: number;
+                rangeTrades: number;
+                rangePnl: number;
+            } | null = null;
+            if (this.tradeRepo) {
+                try {
+                    const targetAccountIds = accountId
+                        ? [accountId]
+                        : this.accountRepo
+                          ? (
+                                await this.accountRepo.find({
+                                    where: { userId, isArchived: false },
+                                    select: ['id'],
+                                })
+                            ).map((a) => a.id)
+                          : [];
+                    if (targetAccountIds.length > 0) {
+                        const recentForTrend = await this.tradeRepo.find({
+                            where: { accountId: In(targetAccountIds), status: 'CLOSED' },
+                            order: { closeTime: 'DESC' },
+                            take: 80,
+                            select: ['id', 'profit', 'commission', 'swap', 'netPnl', 'trendAlignment'],
+                        });
+                        const tagged = recentForTrend.filter((t) => Boolean(t.trendAlignment));
+                        if (tagged.length >= 2) {
+                            const agg = { wt: 0, wtw: 0, wtp: 0, ct: 0, ctw: 0, ctp: 0, rt: 0, rp: 0 };
+                            for (const tr of tagged) {
+                                const net = Number(tr.netPnl ?? (Number(tr.profit || 0) + Number(tr.commission || 0) + Number(tr.swap || 0)));
+                                if (tr.trendAlignment === 'WITH_TREND') {
+                                    agg.wt++;
+                                    if (net > 0) agg.wtw++;
+                                    agg.wtp += net;
+                                } else if (tr.trendAlignment === 'COUNTER_TREND') {
+                                    agg.ct++;
+                                    if (net > 0) agg.ctw++;
+                                    agg.ctp += net;
+                                } else if (tr.trendAlignment === 'RANGE_MARKET') {
+                                    agg.rt++;
+                                    agg.rp += net;
+                                }
+                            }
+                            trendSummary = {
+                                withTrendTrades: agg.wt,
+                                withTrendWr: agg.wt > 0 ? Number(((agg.wtw / agg.wt) * 100).toFixed(1)) : 0,
+                                withTrendPnl: Number(agg.wtp.toFixed(2)),
+                                counterTrendTrades: agg.ct,
+                                counterTrendWr: agg.ct > 0 ? Number(((agg.ctw / agg.ct) * 100).toFixed(1)) : 0,
+                                counterTrendPnl: Number(agg.ctp.toFixed(2)),
+                                rangeTrades: agg.rt,
+                                rangePnl: Number(agg.rp.toFixed(2)),
+                            };
+                        }
+                    }
+                } catch {
+                    trendSummary = null;
+                }
+            }
 
             const totalTrades = Number(effectiveMetrics?.totalTrades || 0);
             if (totalTrades === 0 && !options.metricsOverride && triggerType !== 'MANUAL') {
@@ -657,6 +729,15 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
                       }
                     : effectiveMetrics,
                 journalBehavior,
+                consistency: consistency
+                    ? {
+                          score: consistency.score,
+                          grade: consistency.grade,
+                          pillars: consistency.pillars,
+                          metrics: consistency.metrics,
+                      }
+                    : undefined,
+                trendSummary: trendSummary || undefined,
             };
 
             const systemPrompt = getInsightSystemPrompt(isAdvancedPlan, locale);
@@ -688,6 +769,24 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
                 profitFactor: Number(effectiveMetrics?.profitFactor || 0),
                 netPnl: Number(effectiveMetrics?.netPnl || 0),
                 torexScore: effectiveMetrics?.torexScore ?? null,
+                consistencyScore: consistency?.score ?? null,
+                consistencyGrade: consistency?.grade ?? null,
+                consistencyPillars: consistency?.pillars ?? null,
+                slWidenedTrades: consistency?.metrics?.slWidenedTrades ?? 0,
+                slRemovedTrades: consistency?.metrics?.slRemovedTrades ?? 0,
+                slViolationCostUsd: consistency?.metrics?.slViolationCostUsd ?? 0,
+                avgRMultiple: consistency?.metrics?.avgRMultiple ?? null,
+                avgExitEfficiencyPct: consistency?.metrics?.avgExitEfficiencyPct ?? null,
+                trendSummary,
+                deepStudyVerified: totalTrades >= 3 && result.insights.length > 0,
+                hasAlertOccasion: Boolean(
+                    result.notify ||
+                        result.insights.some((i) => i.severity === 'red' || i.severity === 'yellow') ||
+                        (consistency?.metrics?.slWidenedTrades ?? 0) > 0 ||
+                        (consistency?.metrics?.slRemovedTrades ?? 0) > 0 ||
+                        (consistency && consistency.score < 78) ||
+                        (trendSummary && trendSummary.counterTrendPnl < -50),
+                ),
                 currency: effectiveMetrics?.currency || 'USD',
                 accountLabel: effectiveMetrics?.accountLabel || null,
                 importCount: options.importCount ?? null,

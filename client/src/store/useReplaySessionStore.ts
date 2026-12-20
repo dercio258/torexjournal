@@ -214,7 +214,8 @@ function computeFastSnapshotSignature(s: ReplayStateSnapshot): string {
             const pts = s.overlayGeometries?.[it.id] || [];
             const ptsStr = pts.map((p) => `${p.timestamp ?? p.dataIndex ?? ''}@${p.value ?? ''}`).join(',');
             const st = s.drawingStylesById?.[it.id];
-            return `${it.id}:${it.visible !== false ? 1 : 0}:${it.locked ? 1 : 0}:${st?.lineColor ?? ''}:${st?.lineSize ?? ''}:${ptsStr}`;
+            const textVal = st?.extendData ?? it.extendData ?? '';
+            return `${it.id}:${it.label ?? ''}:${it.visible !== false ? 1 : 0}:${it.locked ? 1 : 0}:${st?.lineColor ?? ''}:${st?.lineSize ?? ''}:${st?.fillColor ?? ''}:${st?.fillOpacity ?? ''}:${st?.textColor ?? ''}:${st?.textSize ?? ''}:${textVal}:${ptsStr}`;
         })
         .join('|');
 

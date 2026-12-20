@@ -20,7 +20,14 @@ import { NotificationType } from '../notifications/notification.entity';
 import { AiService } from '../ai/ai.service';
 import { NormalizationService } from '../import/normalization/normalization.service';
 import { AlertsService } from '../alerts/alerts.service';
+import { RiskGuardrailsService } from '../alerts/risk-guardrails.service';
 import { AlertEntity, AlertType, AlertSeverity } from '../alerts/alert.entity';
+import {
+    PositionModificationEvent,
+    TradeLifecycleTrackerService,
+    updateAccountDayAnchorsAndPeak,
+} from './trade-lifecycle-tracker.service';
+import { inferTradeExecutionMetadata } from './manual-trade-enrichment.util';
 import { DashboardService } from '../dashboard/dashboard.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { EmailProducerService } from '../email/email-producer.service';
@@ -57,6 +64,8 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
         private dashboardService?: DashboardService,
         private eventEmitter?: EventEmitter2,
         @Optional() private telemetry?: TelemetryService,
+        @Optional() private lifecycleTracker?: TradeLifecycleTrackerService,
+        @Optional() private riskGuardrails?: RiskGuardrailsService,
     ) { }
 
     onModuleInit() {
@@ -255,6 +264,7 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
             account.leverage = stats.leverage;
             account.isConnected = true;
             account.lastSeen = new Date();
+            updateAccountDayAnchorsAndPeak(account, Number(stats.balance) || 0, Number(stats.equity) || 0);
             await queryRunner.manager.save(account);
 
             if (!wasConnected && account.userId) {
@@ -288,25 +298,65 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
                 }
             }
 
-            // 4. Batch Upsert & Prune Closed Positions Atomically
+            // 4. Batch Upsert & Prune Closed Positions Atomically (with Live Lifecycle Diff & Stash)
             const newlyOpenedTickets: string[] = [];
+            const liveEventsByTicket = new Map<string, PositionModificationEvent[]>();
+            let activePositionsAfterSync: PositionEntity[] = [];
+
+            const existingPositions = await queryRunner.manager.find(PositionEntity, {
+                where: { accountId: account.id },
+            });
+            const positionMap = new Map<string, PositionEntity>();
+            existingPositions.forEach((p) => positionMap.set(p.ticket.toString(), p));
+
             if (positions && positions.length > 0) {
-                const existingPositions = await queryRunner.manager.find(PositionEntity, {
-                    where: { accountId: account.id }
-                });
-
-                const positionMap = new Map<string, PositionEntity>();
-                existingPositions.forEach(p => positionMap.set(p.ticket.toString(), p));
-
                 const positionsToSave: PositionEntity[] = [];
-                const incomingTickets: string[] = [];
+                const incomingTicketSet = new Set<string>();
 
                 for (const pos of positions) {
                     const ticketStr = pos.ticket.toString();
-                    incomingTickets.push(ticketStr);
-                    let entity = positionMap.get(ticketStr);
+                    incomingTicketSet.add(ticketStr);
+                    const entity = positionMap.get(ticketStr);
+                    const openDate = new Date(pos.openTime * 1000);
 
-                    if (entity) {
+                    if (this.lifecycleTracker) {
+                        const { entityPatch, newEvents, isNew } = this.lifecycleTracker.applyLivePositionDiff(
+                            entity,
+                            {
+                                ticket: ticketStr,
+                                symbol: pos.symbol,
+                                type: pos.type,
+                                volume: pos.volume,
+                                openPrice: pos.openPrice,
+                                currentPrice: pos.currentPrice,
+                                profit: pos.profit,
+                                sl: pos.sl,
+                                tp: pos.tp,
+                                openTime: openDate,
+                                contractSize: pos.contractSize,
+                                tickValue: pos.tickValue,
+                                tickSize: pos.tickSize,
+                                point: pos.point,
+                                digits: pos.digits,
+                            },
+                            { balance: Number(stats.balance) || 0, equity: Number(stats.equity) || 0 },
+                        );
+                        if (newEvents.length > 0) {
+                            liveEventsByTicket.set(ticketStr, newEvents);
+                        }
+                        if (entity) {
+                            Object.assign(entity, entityPatch);
+                            positionsToSave.push(entity);
+                        } else {
+                            positionsToSave.push(
+                                this.positionRepo.create({
+                                    accountId: account.id,
+                                    ...entityPatch,
+                                }),
+                            );
+                            if (isNew) newlyOpenedTickets.push(ticketStr);
+                        }
+                    } else if (entity) {
                         entity.profit = pos.profit;
                         entity.currentPrice = pos.currentPrice;
                         entity.volume = pos.volume;
@@ -325,7 +375,7 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
                             profit: pos.profit,
                             sl: pos.sl,
                             tp: pos.tp,
-                            openTime: new Date(pos.openTime * 1000), // Ensure timestamp conversion if needed, MQL5 sends seconds
+                            openTime: openDate,
                         });
                         positionsToSave.push(newPos);
                         newlyOpenedTickets.push(ticketStr);
@@ -333,9 +383,19 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
                 }
 
                 if (positionsToSave.length > 0) {
-                    await queryRunner.manager.save(positionsToSave);
+                    activePositionsAfterSync = await queryRunner.manager.save(positionsToSave);
                 }
 
+                // Stash lifecycle of positions that just closed before deleting them
+                if (this.lifecycleTracker) {
+                    for (const prev of existingPositions) {
+                        if (!incomingTicketSet.has(prev.ticket.toString())) {
+                            await this.lifecycleTracker.stashClosedPosition(account.id, prev);
+                        }
+                    }
+                }
+
+                const incomingTickets = Array.from(incomingTicketSet);
                 if (incomingTickets.length > 0) {
                     await queryRunner.manager
                         .createQueryBuilder()
@@ -346,10 +406,29 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
                         .execute();
                 }
             } else {
+                if (this.lifecycleTracker && existingPositions.length > 0) {
+                    for (const prev of existingPositions) {
+                        await this.lifecycleTracker.stashClosedPosition(account.id, prev);
+                    }
+                }
                 await queryRunner.manager.delete(PositionEntity, { accountId: account.id });
             }
 
             await queryRunner.commitTransaction();
+
+            // Real-time deterministic risk & discipline guardrails (SL widened/removed, no-SL, daily loss, DD, news)
+            if (this.riskGuardrails && account.userId) {
+                this.riskGuardrails
+                    .evaluateLiveGuardrails({
+                        account,
+                        positions: activePositionsAfterSync,
+                        eventsByTicket: liveEventsByTicket,
+                        newlyOpenedTickets,
+                    })
+                    .catch((err) =>
+                        this.logger.warn(`Live risk guardrails warning: ${err?.message || err}`),
+                    );
+            }
 
             // Live Pre-Close Behavioral Guardrail on newly opened positions
             if (newlyOpenedTickets.length > 0 && account.userId && typeof this.behavioralQueue?.add === 'function') {
@@ -593,7 +672,66 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
                     ? safeNum(t.netPnl, safeProfit + safeCommission + safeSwap)
                     : (safeProfit + safeCommission + safeSwap);
 
-                const newTrade: TradeEntity = this.tradeRepo.create({
+                const isStaticImport =
+                    importMethod === ImportMethod.FILE || importMethod === ImportMethod.MANUAL;
+                const rawSl = t.sl !== undefined && t.sl !== null && safeNum(t.sl, 0) > 0 ? safeNum(t.sl, 0) : null;
+                const rawTp = t.tp !== undefined && t.tp !== null && safeNum(t.tp, 0) > 0 ? safeNum(t.tp, 0) : null;
+                const rawInitSl =
+                    (t.initialSl ?? t.initial_sl) !== undefined &&
+                    (t.initialSl ?? t.initial_sl) !== null &&
+                    safeNum(t.initialSl ?? t.initial_sl, 0) > 0
+                        ? safeNum(t.initialSl ?? t.initial_sl, 0)
+                        : null;
+                const rawInitTp =
+                    (t.initialTp ?? t.initial_tp) !== undefined &&
+                    (t.initialTp ?? t.initial_tp) !== null &&
+                    safeNum(t.initialTp ?? t.initial_tp, 0) > 0
+                        ? safeNum(t.initialTp ?? t.initial_tp, 0)
+                        : null;
+                const rawCloseReason = (t.closeReason || t.close_reason)
+                    ? String(t.closeReason || t.close_reason).trim().toUpperCase().substring(0, 32)
+                    : null;
+
+                const inferredExec = isStaticImport
+                    ? inferTradeExecutionMetadata({
+                          source: importMethod === ImportMethod.MANUAL ? 'MANUAL' : 'FILE_IMPORT',
+                          type: normalizedType,
+                          openPrice: safeNum(t.openPrice, 0),
+                          closePrice: safeNum(t.closePrice, 0),
+                          sl: rawSl,
+                          tp: rawTp,
+                          initialSl: rawInitSl,
+                          initialTp: rawInitTp,
+                          closeReason: rawCloseReason,
+                          rMultiple: t.rMultiple !== undefined && t.rMultiple !== null ? Number(t.rMultiple) : null,
+                          qualityFlags: t.qualityFlags && typeof t.qualityFlags === 'object' ? t.qualityFlags : null,
+                      })
+                    : null;
+
+                const mergedQualityFlags: Record<string, any> | undefined =
+                    inferredExec || t.trendM15 || t.trendH1 || t.trendH4 || t.extensionAtr !== undefined
+                        ? {
+                              ...(t.qualityFlags && typeof t.qualityFlags === 'object' ? t.qualityFlags : {}),
+                              ...(inferredExec ? inferredExec.qualityFlags : {}),
+                              ...(t.trendM15 || t.trendH1 || t.trendH4 || t.extensionAtr !== undefined
+                                  ? {
+                                        marketContext: {
+                                            trendM15: t.trendM15 || null,
+                                            trendH1: t.trendH1 || null,
+                                            trendH4: t.trendH4 || null,
+                                            extensionAtr:
+                                                t.extensionAtr !== undefined &&
+                                                t.extensionAtr !== null &&
+                                                Number.isFinite(Number(t.extensionAtr))
+                                                    ? Number(t.extensionAtr)
+                                                    : null,
+                                        },
+                                    }
+                                  : {}),
+                          }
+                        : undefined;
+
+                const baseTradePayload: Partial<TradeEntity> = {
                     accountId: accountId,
                     ticket: ticket,
                     contractId: contractId,
@@ -606,16 +744,72 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
                     commission: safeCommission,
                     swap: safeSwap,
                     netPnl: safeNetPnl,
-                    sl: t.sl !== undefined && t.sl !== null && safeNum(t.sl, 0) > 0 ? safeNum(t.sl, 0) : null,
-                    tp: t.tp !== undefined && t.tp !== null && safeNum(t.tp, 0) > 0 ? safeNum(t.tp, 0) : null,
+                    sl: inferredExec ? inferredExec.sl : rawSl,
+                    tp: inferredExec ? inferredExec.tp : rawTp,
+                    initialSl: inferredExec ? inferredExec.initialSl : rawInitSl,
+                    initialTp: inferredExec ? inferredExec.initialTp : rawInitTp,
+                    closeReason: inferredExec ? inferredExec.closeReason : rawCloseReason,
+                    ...(inferredExec && inferredExec.rMultiple !== null ? { rMultiple: inferredExec.rMultiple } : {}),
+                    orderType: (t.orderType || t.order_type)
+                        ? String(t.orderType || t.order_type).trim().toUpperCase().substring(0, 32)
+                        : null,
+                    mfe: t.mfe !== undefined && t.mfe !== null && Number.isFinite(Number(t.mfe)) ? Number(t.mfe) : null,
+                    mae: t.mae !== undefined && t.mae !== null && Number.isFinite(Number(t.mae)) ? Number(t.mae) : null,
+                    spreadAtOpen:
+                        (t.spreadAtOpen ?? t.spread_at_open) !== undefined &&
+                        (t.spreadAtOpen ?? t.spread_at_open) !== null &&
+                        Number.isFinite(Number(t.spreadAtOpen ?? t.spread_at_open))
+                            ? Number(t.spreadAtOpen ?? t.spread_at_open)
+                            : null,
+                    slippagePips:
+                        (t.slippagePips ?? t.slippage_pips) !== undefined &&
+                        (t.slippagePips ?? t.slippage_pips) !== null &&
+                        Number.isFinite(Number(t.slippagePips ?? t.slippage_pips))
+                            ? Number(t.slippagePips ?? t.slippage_pips)
+                            : null,
+                    trendAlignment: (t.trendAlignment || t.trend_alignment)
+                        ? String(t.trendAlignment || t.trend_alignment).trim().toUpperCase().substring(0, 24)
+                        : null,
+                    volatilityRegime: (t.volatilityRegime || t.volatility_regime)
+                        ? String(t.volatilityRegime || t.volatility_regime).trim().toUpperCase().substring(0, 24)
+                        : null,
+                    atrAtOpen:
+                        (t.atrAtOpen ?? t.atr_at_open) !== undefined &&
+                        (t.atrAtOpen ?? t.atr_at_open) !== null &&
+                        Number.isFinite(Number(t.atrAtOpen ?? t.atr_at_open))
+                            ? Number(t.atrAtOpen ?? t.atr_at_open)
+                            : null,
+                    slToAtrRatio:
+                        (t.slToAtrRatio ?? t.sl_to_atr_ratio) !== undefined &&
+                        (t.slToAtrRatio ?? t.sl_to_atr_ratio) !== null &&
+                        Number.isFinite(Number(t.slToAtrRatio ?? t.sl_to_atr_ratio))
+                            ? Number(t.slToAtrRatio ?? t.sl_to_atr_ratio)
+                            : null,
+                    ...(mergedQualityFlags ? { qualityFlags: mergedQualityFlags } : {}),
                     openTime: parsedOpen,
                     closeTime: finalCloseTime,
                     status: isTradeClosed ? 'CLOSED' : (t.status || 'OPEN'),
                     magic: safeMagic,
                     comment: t.comment ? t.comment.toString().substring(0, 255) : null,
                     session: t.session || null,
-                    dataQuality: computedDataQuality
-                } as Partial<TradeEntity>) as TradeEntity;
+                    dataQuality: computedDataQuality,
+                };
+
+                let enrichedPayload = baseTradePayload;
+                if (this.lifecycleTracker && accountId) {
+                    const stashed = await this.lifecycleTracker.getStashedPosition(accountId, ticket || contractId);
+                    const accForRisk = await queryRunner.manager
+                        .findOne(AccountEntity, { where: { id: accountId } })
+                        .catch(() => null);
+                    const { fields } = this.lifecycleTracker.enrichTradeWithLifecycle(
+                        baseTradePayload,
+                        stashed,
+                        accForRisk,
+                    );
+                    enrichedPayload = { ...baseTradePayload, ...fields };
+                }
+
+                const newTrade: TradeEntity = this.tradeRepo.create(enrichedPayload) as TradeEntity;
 
                 // Ensure entity type is correctly cast
                 tradesToSave.push(newTrade);
@@ -878,6 +1072,19 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
 
                         // Risk & Behavioral Analysis (runs silently on all imports, alerts only when risk thresholds breach)
                         if (accountId) {
+                            if (this.riskGuardrails) {
+                                const accEntity = await this.accountRepo
+                                    .findOne({ where: { id: accountId } })
+                                    .catch(() => null);
+                                if (accEntity) {
+                                    await this.riskGuardrails
+                                        .evaluateClosedTradesGuardrails(accEntity, tradesForDownstream)
+                                        .catch((e) =>
+                                            this.logger.warn(`Closed-trade guardrails warning: ${e.message}`),
+                                        );
+                                }
+                            }
+
                             await this.processProfessionalAlerts(
                                 targetUserId,
                                 accountId,
@@ -1294,9 +1501,21 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
         }
 
         const ticket = (data.ticket || Math.floor(Date.now() / 1000) + Math.floor(Math.random() * 1000)).toString();
-        const profit = Number(data.profit) || 0;
+        const profit = Number(data.profit ?? data.pnl) || 0;
         const commission = Number(data.commission) || 0;
         const swap = Number(data.swap) || 0;
+        const openPrice = Number(data.openPrice ?? data.entryPrice) || 0;
+        const closePrice = Number(data.closePrice ?? data.exitPrice) || 0;
+        const volume = Number(data.volume ?? data.lots) || 0.01;
+        const inferred = inferTradeExecutionMetadata({
+            source: 'MANUAL',
+            type: data.type,
+            openPrice,
+            closePrice,
+            sl: data.sl ?? data.stopLoss ?? null,
+            tp: data.tp ?? data.takeProfit ?? null,
+            closeReason: data.closeReason ?? null,
+        });
 
         const newTrade = this.tradeRepo.create({
             accountId: account.id,
@@ -1304,9 +1523,16 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
             contractId: ticket,
             symbol: data.symbol,
             type: data.type,
-            volume: data.volume,
-            openPrice: data.openPrice,
-            closePrice: data.closePrice,
+            volume,
+            openPrice,
+            closePrice,
+            sl: inferred.sl,
+            tp: inferred.tp,
+            initialSl: inferred.initialSl,
+            initialTp: inferred.initialTp,
+            closeReason: inferred.closeReason,
+            rMultiple: inferred.rMultiple,
+            qualityFlags: inferred.qualityFlags,
             openTime: new Date(data.openTime),
             closeTime: new Date(data.closeTime),
             profit,
@@ -1314,11 +1540,11 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
             swap,
             netPnl: profit + commission + swap,
             magic: 0,
-            comment: 'Manual Trade',
+            comment: data.comment || 'Manual Trade',
             session: this.calculateSession(new Date(data.openTime)),
             status: 'CLOSED',
-            mood: data.mood,
-            setup: data.setup
+            mood: data.mood ?? data.emotion,
+            setup: data.setup ?? data.strategy
         });
 
         const saved = await this.tradeRepo.save(newTrade);

@@ -475,8 +475,8 @@ export function renderInstitutionalLayout(options: InstitutionalLayoutOptions): 
                             <div style="margin-bottom: 12px; color: #6B7280; line-height: 1.55;">
                                 ${
                                     isEn
-                                        ? 'Need help? Simply reply to this email or write to <a href="mailto:suporte@torexjournal.com" style="color: #111827; text-decoration: underline;">suporte@torexjournal.com</a>.'
-                                        : 'Precisa de ajuda? Basta responder a este e-mail ou escrever para <a href="mailto:suporte@torexjournal.com" style="color: #111827; text-decoration: underline;">suporte@torexjournal.com</a>.'
+                                        ? 'Need help? Simply reply to this email or write to <a href="mailto:support@torexjournal.com" style="color: #111827; text-decoration: underline;">support@torexjournal.com</a>.'
+                                        : 'Precisa de ajuda? Basta responder a este e-mail ou escrever para <a href="mailto:support@torexjournal.com" style="color: #111827; text-decoration: underline;">support@torexjournal.com</a>.'
                                 }
                             </div>
                             <div class="footer-nav" style="margin-bottom: 10px;">
@@ -519,3 +519,113 @@ export const BASE_LAYOUT = (content: string, footerExtra: string = ''): string =
         contentHtml: content,
         footerNote: footerExtra || undefined,
     });
+
+export interface PersonalLetterLayoutOptions {
+    preheader?: string;
+    contentHtml: string;
+    senderName: string;
+    senderRole?: string;
+    senderEmail: string;
+    locale?: EmailLocale;
+    unsubscribeUrl?: string;
+}
+
+/**
+ * Minimalist 1-to-1 personal letter layout designed for Gmail Primary Inbox.
+ * No promotional header banner, natural human typography, direct reply signature.
+ */
+export function renderPersonalLetterLayout(options: PersonalLetterLayoutOptions): string {
+    const locale = normalizeEmailLocale(options.locale);
+    const isEn = locale === 'en';
+    const preheaderText = escapeHtml(options.preheader || '');
+    const preheaderPadding = '&zwnj;&nbsp;'.repeat(40);
+    const safeSenderName = escapeHtml(options.senderName || 'Torex Journal');
+    const safeSenderFirstName = escapeHtml(
+        String(options.senderName || 'Torex').trim().split(/\s+/)[0] || 'Torex',
+    );
+    const safeSenderRole = escapeHtml(
+        options.senderRole || (isEn ? 'Torex Journal Team' : 'Equipa Torex Journal'),
+    );
+    const safeSenderEmail = escapeHtml(options.senderEmail || 'team@torexjournal.com');
+    const safeUnsubUrl = options.unsubscribeUrl ? escapeHtml(options.unsubscribeUrl) : '';
+
+    return `<!DOCTYPE html>
+<html lang="${isEn ? 'en' : 'pt'}">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="X-UA-Compatible" content="IE=edge">
+    <meta name="color-scheme" content="light">
+    <meta name="supported-color-schemes" content="light">
+    <title>${safeSenderName} — Torex Journal</title>
+    <style>
+        body {
+            margin: 0 !important;
+            padding: 0 !important;
+            background-color: #FFFFFF !important;
+            font-family: -apple-system, BlinkMacSystemFont, 'Inter', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
+            -webkit-font-smoothing: antialiased;
+            color: #1F2937;
+        }
+        .body-p {
+            margin: 0 0 15px 0;
+            font-size: 15px;
+            line-height: 1.65;
+            color: #1F2937;
+        }
+        .body-p strong, .body-p b {
+            color: #111827;
+            font-weight: 600;
+        }
+        a {
+            color: #047857;
+        }
+        @media screen and (max-width: 600px) {
+            .letter-wrap {
+                padding: 20px 18px !important;
+            }
+        }
+    </style>
+</head>
+<body>
+    <div style="display: none; max-height: 0; max-width: 0; opacity: 0; overflow: hidden; mso-hide: all; visibility: hidden; font-size: 1px; line-height: 1px;">
+        ${preheaderText}${preheaderPadding}
+    </div>
+    <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="background-color: #FFFFFF;">
+        <tr>
+            <td align="left" class="letter-wrap" style="padding: 24px 22px 30px 22px;">
+                <table width="100%" cellpadding="0" cellspacing="0" role="presentation" style="max-width: 560px;">
+                    <tr>
+                        <td style="font-size: 15px; line-height: 1.65; color: #1F2937;">
+                            ${options.contentHtml}
+                            <p class="body-p" style="margin-top: 20px; margin-bottom: 4px;">
+                                ${isEn ? 'Thanks,' : 'Obrigado,'}
+                            </p>
+                            <p class="body-p" style="margin-top: 0; margin-bottom: 18px; color: #111827; font-weight: 600;">
+                                ${safeSenderFirstName}
+                            </p>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="padding-top: 14px; border-top: 1px solid #F1F5F9; font-size: 12px; color: #6B7280; line-height: 1.55;">
+                            <div>${safeSenderName} &middot; ${safeSenderRole} &middot; <a href="mailto:${safeSenderEmail}" style="color: #4B5563; text-decoration: none;">${safeSenderEmail}</a></div>
+                            ${
+                                safeUnsubUrl
+                                    ? `<div style="margin-top: 10px; font-size: 11px; color: #9CA3AF;">
+                                        ${
+                                            isEn
+                                                ? `Prefer not to receive these emails? <a href="${safeUnsubUrl}" style="color: #6B7280; text-decoration: underline;">Unsubscribe</a>.`
+                                                : `Prefere não receber estes e-mails? <a href="${safeUnsubUrl}" style="color: #6B7280; text-decoration: underline;">Cancelar subscrição</a>.`
+                                        }
+                                    </div>`
+                                    : ''
+                            }
+                        </td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+    </table>
+</body>
+</html>`;
+}

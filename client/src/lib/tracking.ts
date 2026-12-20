@@ -7,6 +7,13 @@ import {
     setLastIntent,
 } from './attribution';
 import { COOKIE_CONSENT_EVENT, hasAttributionOptOut } from './cookieConsent';
+import {
+    capturePostHogEvent,
+    identifyPostHogUser,
+    initPostHog,
+    syncPostHogConsent,
+} from './posthog';
+import { setClientSentryUser } from './sentry';
 
 export interface PublicPixelConfig {
     metaPixelId: string | null;
@@ -345,6 +352,7 @@ function bootstrapExternalPixels() {
     if (pixelConfig.gtmContainerId) injectGtm(pixelConfig.gtmContainerId);
     if (pixelConfig.tiktokPixelId) injectTikTokPixel(pixelConfig.tiktokPixelId);
     if (pixelConfig.utmifyPixelId) injectUtmify(pixelConfig.utmifyPixelId);
+    initPostHog();
 }
 
 function dispatchThirdPartyEvent(
@@ -390,6 +398,14 @@ function dispatchThirdPartyEvent(
             if (isPageView) window.ttq.page?.();
             else window.ttq.track?.(eventName, params);
         }
+        if (isPageView) {
+            capturePostHogEvent('$pageview', {
+                $current_url: window.location.href,
+                ...params,
+            });
+        } else {
+            capturePostHogEvent(eventName, params);
+        }
     } catch {
         // Ignore third-party pixel script errors
     }
@@ -410,6 +426,7 @@ export async function initTracking(): Promise<void> {
         }
     });
     window.addEventListener(COOKIE_CONSENT_EVENT, () => {
+        syncPostHogConsent();
         if (!hasAttributionOptOut()) {
             bootstrapExternalPixels();
         }
@@ -546,6 +563,24 @@ export function trackConversion(
 
 export async function identifyUserOnTracker(): Promise<void> {
     if (typeof window === 'undefined' || !localStorage.getItem('token')) return;
+    try {
+        const rawUser = localStorage.getItem('torex_user_cache');
+        if (rawUser) {
+            const parsed = JSON.parse(rawUser);
+            if (parsed?.id) {
+                identifyPostHogUser(String(parsed.id), {
+                    tier: parsed.tier || 'FREE',
+                    locale: parsed.preferredLocale || 'pt',
+                });
+                setClientSentryUser({
+                    id: String(parsed.id),
+                    tier: parsed.tier,
+                });
+            }
+        }
+    } catch {
+        // Ignore local user cache parse errors
+    }
     try {
         await api.post('/analytics/identify', {
             visitorId: getOrCreateVisitorId(),

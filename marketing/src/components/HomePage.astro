@@ -1,0 +1,485 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import {
+  BROKERS_CATALOG,
+  DASHBOARD_PREVIEW_IMG,
+  SOLUTIONS,
+  appHref,
+  type Locale,
+} from '../data/site';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const isEn = locale === 'en';
+const loginHref = appHref('/login', locale);
+const registerHref = appHref('/register', locale);
+const brokersHref = isEn ? '/en/brokers' : '/corretoras';
+const solutionsHref = isEn ? '/en/solutions' : '/solucoes';
+const pricingHref = isEn ? '/en/pricing' : '/precos';
+const universityHref = isEn ? '/en/university' : '/universidade';
+
+const title = isEn
+  ? 'Torex Journal — AI Trading Journal, MT5/Deriv Sync & Market Replay'
+  : 'Torex Journal — Diário de Trading com IA, Sync MT5/Deriv e Backtesting';
+
+const description = isEn
+  ? 'Automate MetaTrader 5 and Deriv trade journaling, detect tilt with Torex AI, run bar-by-bar backtesting, and protect Prop Firm drawdown rules on one institutional platform.'
+  : 'Automatize o seu Diário de Trading no MetaTrader 5 e Deriv, detete tilt com a Torex AI, faça backtesting vela a vela e controle drawdown de Prop Firms numa única plataforma.';
+
+const keywords = isEn
+  ? 'trading journal, metatrader 5 auto sync, deriv trading journal, ai trading coach, backtesting market replay, prop firm drawdown tracker, torex journal'
+  : 'diario de trading, sincronizacao metatrader 5, deriv api journal, inteligencia artificial trading, backtesting forex xauusd, gestao de risco prop firm, torex journal';
+
+const proofPills = isEn
+  ? ['Auto-Sync MT5 & Deriv', 'Torex AI Anti-Tilt', 'Backtesting & Replay', '500+ MT5 Servers']
+  : ['Sync Automático MT5 & Deriv', 'Torex AI Anti-Tilt', 'Backtesting & Market Replay', '+500 Servidores MT5'];
+
+const spotlightCards = isEn
+  ? [
+      {
+        eyebrow: 'TOREX AI · BEHAVIORAL INTELLIGENCE',
+        title: 'Automatic AI diagnostics after every synced trade',
+        desc: 'Torex AI audits your imported history and journal entries, flags tilt and overtrading, and surfaces your highest-expectancy setups.',
+        bullets: ['Post-import Dashboard insights', 'Psychology-to-Win-Rate correlation', 'Conversational audit over your real data'],
+        image: '/assets/seo/torex-ai-spotlight.jpg',
+        alt: 'Torex AI analyzing trading metrics and behavioral patterns',
+        href: '/en/solutions/torex-ai',
+        cta: 'Explore Torex AI',
+      },
+      {
+        eyebrow: 'BACKTESTING & MARKET REPLAY',
+        title: 'Test playbooks bar by bar before risking capital',
+        desc: 'Simulate Forex, Gold (XAUUSD), Indices, and Crypto with realistic SL/TP, R-multiples, and isolated strategy journals.',
+        bullets: ['M1 to D1 multi-timeframe replay', 'MFE / MAE & Expectancy stats', 'Dedicated journal per strategy'],
+        image: '/assets/seo/torex-backtesting-replay.jpg',
+        alt: 'Torex Journal bar-by-bar backtesting and market replay chart',
+        href: '/en/solutions/backtesting',
+        cta: 'Explore Backtesting',
+      },
+      {
+        eyebrow: 'BROKER AUTO-SYNC',
+        title: 'MetaTrader 5 Cloud/EA & Deriv API in real time',
+        desc: 'Connect Exness, FTMO, FundedNext, IC Markets, XM, Pepperstone, and Deriv with read-only security — zero manual spreadsheets.',
+        bullets: ['MT5 Cloud, EA, Deriv API & CSV', 'Automatic fees, swaps & ticket dedup', 'Multi-account portfolio switcher'],
+        image: '/assets/seo/torex-brokers-sync.jpg',
+        alt: 'MetaTrader 5 and Deriv automatic broker synchronization',
+        href: '/en/solutions/sincronizacao-mt5',
+        cta: 'See Supported Brokers',
+      },
+      {
+        eyebrow: 'TOREX UNIVERSITY & PLAYBOOKS',
+        title: 'Structured playbooks, calculators & disciplined execution',
+        desc: 'Combine institutional risk calculators, educational modules, and daily P&L reviews to build repeatable consistency.',
+        bullets: ['Step-by-step trading playbooks', 'Position size & R-multiple tools', 'Offline-capable PWA desktop & mobile'],
+        image: '/assets/seo/torex-university-academy.jpg',
+        alt: 'Torex University trading education and playbooks',
+        href: universityHref,
+        cta: 'Visit Torex University',
+      },
+    ]
+  : [
+      {
+        eyebrow: 'TOREX AI · INTELIGÊNCIA COMPORTAMENTAL',
+        title: 'Diagnósticos de IA após cada operação importada',
+        desc: 'A Torex AI analisa automaticamente o seu histórico e o preenchimento do Diário, identifica tilt e overtrading e revela onde está o seu melhor edge.',
+        bullets: ['Insights automáticos no Dashboard pós-importação', 'Correlação entre disciplina no Diário e Win Rate', 'Assistente conversacional sobre os seus dados reais'],
+        image: '/assets/seo/torex-ai-spotlight.jpg',
+        alt: 'Torex AI analisando métricas e comportamento de trading',
+        href: '/solucoes/torex-ai',
+        cta: 'Explorar Torex AI',
+      },
+      {
+        eyebrow: 'BACKTESTING & MARKET REPLAY',
+        title: 'Valide estratégias vela a vela antes de arriscar capital',
+        desc: 'Simule Forex, Ouro (XAUUSD), Índices e Cripto com Stop Loss, Take Profit, cálculo de risco e diário isolado por estratégia.',
+        bullets: ['Replay multi-timeframe do M1 ao D1', 'Métricas de MFE, MAE e Expectativa', 'Sessões ilimitadas sem poluir a conta real'],
+        image: '/assets/seo/torex-backtesting-replay.jpg',
+        alt: 'Simulador de Backtesting e Market Replay da Torex Journal',
+        href: '/solucoes/backtesting',
+        cta: 'Explorar Backtesting',
+      },
+      {
+        eyebrow: 'AUTO-SYNC DE CORRETORAS',
+        title: 'MetaTrader 5 (Cloud/EA) & Deriv API em tempo real',
+        desc: 'Conecte Exness, FTMO, FundedNext, IC Markets, XM, Pepperstone e Deriv com segurança read-only — sem folhas de cálculo manuais.',
+        bullets: ['MT5 Cloud, EA, Deriv API e CSV/HTML', 'Captura automática de swaps e comissões', 'Múltiplas contas e prop firms no mesmo painel'],
+        image: '/assets/seo/torex-brokers-sync.jpg',
+        alt: 'Sincronização automática MetaTrader 5 e Deriv API',
+        href: '/solucoes/sincronizacao-mt5',
+        cta: 'Ver Corretoras Suportadas',
+      },
+      {
+        eyebrow: 'TOREX UNIVERSITY & PLAYBOOKS',
+        title: 'Playbooks estruturados, calculadoras e rotina profissional',
+        desc: 'Una calculadoras de risco, aulas práticas e revisões diárias de P&L para construir consistência auditável.',
+        bullets: ['Trilhas estruturadas de trading e psicologia', 'Cálculo de lote, risco % e R-múltiplo', 'App PWA instalável com acesso offline'],
+        image: '/assets/seo/torex-university-academy.jpg',
+        alt: 'Torex University cursos e playbooks de trading',
+        href: universityHref,
+        cta: 'Aceder à Torex University',
+      },
+    ];
+
+const checklistItems = isEn
+  ? [
+      'Automatic MT5 Cloud, EA & Deriv API sync',
+      'Torex AI Anti-Tilt & Post-Import Insights',
+      'Bar-by-bar Backtesting & Market Replay',
+      'Interactive Daily & Monthly P&L Calendar',
+      'MFE, MAE, Profit Factor & Expectancy KPIs',
+      'Prop Firm Daily Loss & Max Drawdown Guardrails',
+      'Custom Setup, Session & Mistake Cost Tagging',
+      'Mental Check-ins (Sleep, Focus, Stress, Plan)',
+      'Multi-Account Live, Demo & Funded Switcher',
+      'Integrated High-Impact Economic Calendar',
+      'Installable Offline-Ready Desktop & Mobile PWA',
+      'Global Payments (Card, M-Pesa, e-Mola, Pix, Crypto)',
+    ]
+  : [
+      'Sincronização automática MT5 Cloud, EA & Deriv API',
+      'Torex AI Anti-Tilt & Insights Pós-Importação',
+      'Backtesting & Market Replay vela a vela',
+      'Calendário visual de P&L diário e mensal',
+      'Métricas institucionais (MFE, MAE, Profit Factor, EV)',
+      'Guardrails de Drawdown e perda diária para Prop Firms',
+      'Tags de setup, sessão e custo real de cada erro',
+      'Check-in emocional (sono, foco, stress e adesão ao plano)',
+      'Gestão multi-conta (Real, Demo e Mesas Proprietárias)',
+      'Calendário Económico de alto impacto integrado',
+      'App PWA instalável com acesso offline no PC e telemóvel',
+      'Pagamentos globais (Cartão, M-Pesa, e-Mola, Pix e Cripto)',
+    ];
+
+const faqs = isEn
+  ? [
+      {
+        q: 'How does automatic trade import work on Torex Journal?',
+        a: 'Connect MetaTrader 5 (Cloud or Expert Advisor), Deriv API (read-only token), or upload CSV/HTML statements. Trades, commissions, swaps, and symbols sync automatically with duplicate protection.',
+      },
+      {
+        q: 'Is my broker account safe when connected?',
+        a: 'Yes. We only use read-only MT5 investor credentials and read-only API permissions encrypted at rest. Torex Journal can never open or close trades on your behalf.',
+      },
+      {
+        q: 'Can I use Torex Journal for FTMO, FundedNext, and other Prop Firms?',
+        a: 'Yes. Configure custom daily loss caps, max drawdown limits, and profit targets per account and monitor remaining buffers alongside your trading journal.',
+      },
+      {
+        q: 'Does Torex Journal work on mobile and offline?',
+        a: 'Yes. On app.torexjournal.com you can install the PWA on Android, iOS, Windows, or macOS to open directly on your Dashboard with cached offline access.',
+      },
+    ]
+  : [
+      {
+        q: 'Como funciona a importação automática de trades no Torex Journal?',
+        a: 'Pode ligar contas MetaTrader 5 (Cloud ou Expert Advisor), Deriv API (token de leitura) ou importar ficheiros CSV/HTML. As operações, swaps e comissões entram automaticamente sem duplicações.',
+      },
+      {
+        q: 'É seguro ligar a minha conta da corretora?',
+        a: 'Sim. Utilizamos apenas senha de investidor (somente leitura no MT5) e permissões read-only na Deriv, encriptadas em repouso. A plataforma nunca abre nem fecha ordens na sua conta.',
+      },
+      {
+        q: 'O Torex Journal serve para mesas proprietárias como FTMO e FundedNext?',
+        a: 'Sim. Pode definir limites de perda diária, drawdown máximo e metas de lucro por conta financiada e acompanhar alertas em tempo real.',
+      },
+      {
+        q: 'Posso instalar no telemóvel e usar offline?',
+        a: 'Sim. Ao aceder a app.torexjournal.com pode instalar o aplicativo PWA no Android, iOS, Windows ou macOS, abrindo direto no Dashboard com suporte offline.',
+      },
+    ];
+
+const faqSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'FAQPage',
+  mainEntity: faqs.map((f) => ({
+    '@type': 'Question',
+    name: f.q,
+    acceptedAnswer: { '@type': 'Answer', text: f.a },
+  })),
+};
+---
+
+<BaseLayout
+  title={title}
+  description={description}
+  keywords={keywords}
+  locale={locale}
+  canonicalPath={isEn ? '/en' : '/'}
+  ptPath="/"
+  enPath="/en"
+  jsonLd={faqSchema}
+>
+  <!-- Hero -->
+  <section class="relative overflow-hidden pt-16 pb-20 sm:pt-24 sm:pb-28">
+    <div
+      aria-hidden="true"
+      class="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 h-[420px] w-[760px] rounded-full bg-emerald-500/15 blur-[130px]"
+    />
+    <div class="relative mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 text-center">
+      <div class="inline-flex items-center gap-2 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-1.5 text-xs font-semibold text-emerald-300">
+        <span class="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+        <span>{isEn ? 'Institutional Trading Journal · AI · Backtesting' : 'Diário de Trading Institucional · IA · Backtesting'}</span>
+      </div>
+
+      <h1 class="mx-auto mt-6 max-w-4xl text-4xl font-black tracking-tight text-white sm:text-6xl leading-[1.08]">
+        {isEn ? 'Master your edge with ' : 'Domine o seu edge com '}
+        <span class="bg-gradient-to-r from-emerald-400 via-teal-300 to-cyan-400 bg-clip-text text-transparent">
+          {isEn ? 'data, AI & discipline' : 'dados, IA e disciplina'}
+        </span>
+      </h1>
+
+      <p class="mx-auto mt-6 max-w-2xl text-base sm:text-lg text-slate-300 leading-relaxed">
+        {description}
+      </p>
+
+      <div class="mt-8 flex flex-col sm:flex-row items-center justify-center gap-3.5">
+        <a
+          href={registerHref}
+          class="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-emerald-500 px-7 py-3.5 text-sm font-bold text-slate-950 hover:bg-emerald-400 transition-colors shadow-xl shadow-emerald-500/20"
+        >
+          <span>{isEn ? 'Create Free Account' : 'Criar Conta Grátis'}</span>
+          <span aria-hidden="true">→</span>
+        </a>
+        <a
+          href={loginHref}
+          class="w-full sm:w-auto inline-flex items-center justify-center rounded-xl border border-slate-700 bg-slate-900/70 px-7 py-3.5 text-sm font-semibold text-white hover:border-slate-500 hover:bg-slate-800/70 transition-colors"
+        >
+          {isEn ? 'Log In to Dashboard' : 'Entrar na Conta'}
+        </a>
+      </div>
+
+      <div class="mt-7 flex flex-wrap items-center justify-center gap-2.5 text-xs text-slate-300">
+        {proofPills.map((pill) => (
+          <span class="rounded-full border border-slate-800 bg-slate-900/70 px-3 py-1 font-medium">
+            ✓ {pill}
+          </span>
+        ))}
+      </div>
+
+      <!-- Dashboard Preview -->
+      <div class="mx-auto mt-14 max-w-5xl rounded-2xl border border-slate-800 bg-[#070b14] p-2 shadow-2xl shadow-black/70">
+        <div class="flex items-center justify-between px-3 py-2 text-[11px] text-slate-400 border-b border-slate-800/80">
+          <div class="flex items-center gap-1.5">
+            <span class="h-2.5 w-2.5 rounded-full bg-rose-500/70" />
+            <span class="h-2.5 w-2.5 rounded-full bg-amber-500/70" />
+            <span class="h-2.5 w-2.5 rounded-full bg-emerald-500/70" />
+            <span class="ml-2 font-mono text-slate-400">app.torexjournal.com/dashboard</span>
+          </div>
+          <span class="font-semibold text-emerald-400">
+            {isEn ? 'Torex AI · Real-Time Audit' : 'Torex AI · Auditoria em Tempo Real'}
+          </span>
+        </div>
+        <img
+          src={DASHBOARD_PREVIEW_IMG}
+          alt={isEn ? 'Torex Journal Trading Dashboard Preview' : 'Pré-visualização do Dashboard Torex Journal'}
+          width="1280"
+          height="720"
+          fetchpriority="high"
+          decoding="async"
+          class="w-full rounded-xl object-cover"
+        />
+      </div>
+    </div>
+  </section>
+
+  <!-- Brokers Trust Strip -->
+  <section class="border-y border-slate-800/80 bg-[#040813] py-8">
+    <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+      <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 mb-5">
+        <p class="text-xs font-bold uppercase tracking-widest text-slate-400">
+          {isEn ? 'Compatible with leading brokers & prop firms' : 'Compatível com as principais corretoras e prop firms'}
+        </p>
+        <a href={brokersHref} class="text-xs font-semibold text-emerald-400 hover:text-emerald-300">
+          {isEn ? 'View full broker directory →' : 'Ver catálogo completo de corretoras →'}
+        </a>
+      </div>
+      <div class="flex flex-wrap gap-2.5">
+        {BROKERS_CATALOG.slice(0, 10).map((broker) => (
+          <span class="rounded-lg border border-slate-800 bg-slate-900/60 px-3.5 py-2 text-xs font-semibold text-slate-200">
+            {broker.name}
+          </span>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- Visual Spotlight Bento -->
+  <section class="cv-auto py-20 sm:py-24">
+    <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+      <div class="max-w-2xl">
+        <p class="text-xs font-bold uppercase tracking-widest text-emerald-400">
+          {isEn ? 'BUILT FOR CONSISTENT EXECUTION' : 'CONSTRUÍDO PARA CONSISTÊNCIA REAL'}
+        </p>
+        <h2 class="mt-3 text-3xl sm:text-4xl font-black tracking-tight text-white">
+          {isEn
+            ? 'Everything you need to journal, backtest, and scale'
+            : 'Tudo o que precisa para registar, testar e escalar a sua operação'}
+        </h2>
+      </div>
+
+      <div class="mt-12 grid grid-cols-1 gap-6 lg:grid-cols-2">
+        {spotlightCards.map((card) => (
+          <article class="group overflow-hidden rounded-2xl border border-slate-800/90 bg-[#070b14] flex flex-col justify-between hover:border-emerald-500/40 transition-colors">
+            <div class="p-6 sm:p-7">
+              <p class="text-[11px] font-bold uppercase tracking-widest text-emerald-400">{card.eyebrow}</p>
+              <h3 class="mt-2.5 text-xl font-bold text-white">{card.title}</h3>
+              <p class="mt-2.5 text-sm text-slate-300 leading-relaxed">{card.desc}</p>
+              <ul class="mt-4 space-y-1.5 text-xs text-slate-300">
+                {card.bullets.map((b) => (
+                  <li class="flex items-center gap-2">
+                    <span class="text-emerald-400">✓</span>
+                    <span>{b}</span>
+                  </li>
+                ))}
+              </ul>
+              <div class="mt-5">
+                <a href={card.href} class="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-400 hover:text-emerald-300">
+                  <span>{card.cta}</span>
+                  <span aria-hidden="true">→</span>
+                </a>
+              </div>
+            </div>
+            <div class="px-6 pb-6">
+              <img
+                src={card.image}
+                alt={card.alt}
+                width="800"
+                height="450"
+                loading="lazy"
+                decoding="async"
+                class="h-52 w-full rounded-xl object-cover border border-slate-800"
+              />
+            </div>
+          </article>
+        ))}
+      </div>
+    </div>
+  </section>
+
+  <!-- Solutions Hub Cards -->
+  <section class="cv-auto border-t border-slate-800/80 bg-[#040813] py-20">
+    <div class="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
+      <div class="flex flex-col sm:flex-row sm:items-end sm:justify-between gap-4">
+        <div>
+          <p class="text-xs font-bold uppercase tracking-widest text-emerald-400">
+            {isEn ? 'PLATFORM PILLARS' : 'PILARES DA PLATAFORMA'}
+          </p>
+          <h2 class="mt-2 text-2xl sm:text-3xl font-black text-white">
+            {isEn ? 'Explore each Torex Journal solution' : 'Explore cada solução do Torex Journal'}
+          </h2>
+        </div>
+        <a href={solutionsHref} class="text-xs font-semibold text-emerald-400 hover:text-emerald-300">
+          {isEn ? 'All solutions →' : 'Ver todas as soluções →'}
+        </a>
+      </div>
+
+      <div class="mt-10 grid grid-cols-1 gap-5 md:grid-cols-2 lg:grid-cols-3">
+        {SOLUTIONS.map((sol) => {
+          const copy = isEn ? sol.en : sol.pt;
+          const href = isEn ? sol.enPath : sol.ptPath;
+          return (
+            <a
+              href={href}
+              class="rounded-2xl border border-slate-800 bg-[#070b14] p-6 hover:border-emerald-500/40 transition-colors flex flex-col justify-between"
+            >
+              <div>
+                <span class="inline-block rounded-md bg-emerald-500/10 px-2.5 py-1 text-[11px] font-semibold text-emerald-300">
+                  {copy.badge}
+                </span>
+                <h3 class="mt-3 text-lg font-bold text-white">{copy.shortTitle}</h3>
+                <p class="mt-2 text-xs text-slate-400 leading-relaxed">{copy.subtitle}</p>
+              </div>
+              <span class="mt-5 inline-flex items-center gap-1 text-xs font-bold text-emerald-400">
+                {isEn ? 'Learn more →' : 'Saber mais →'}
+              </span>
+            </a>
+          );
+        })}
+        <a
+          href={pricingHref}
+          class="rounded-2xl border border-emerald-500/30 bg-gradient-to-br from-emerald-500/10 to-slate-900 p-6 hover:border-emerald-400/60 transition-colors flex flex-col justify-between"
+        >
+          <div>
+            <span class="inline-block rounded-md bg-emerald-500/20 px-2.5 py-1 text-[11px] font-semibold text-emerald-300">
+              {isEn ? 'TRANSPARENT PLANS' : 'PLANOS TRANSPARENTES'}
+            </span>
+            <h3 class="mt-3 text-lg font-bold text-white">
+              {isEn ? 'Compare Essential, Pro & Premium' : 'Compare Essencial, Pro e Premium'}
+            </h3>
+            <p class="mt-2 text-xs text-slate-300 leading-relaxed">
+              {isEn
+                ? 'Flexible monthly or annual billing with local & international payment methods.'
+                : 'Faturação mensal ou anual flexível com pagamentos locais (M-Pesa/e-Mola) e internacionais (Cartão/Pix/Cripto).'}
+            </p>
+          </div>
+          <span class="mt-5 inline-flex items-center gap-1 text-xs font-bold text-emerald-300">
+            {isEn ? 'View pricing →' : 'Ver planos e preços →'}
+          </span>
+        </a>
+      </div>
+    </div>
+  </section>
+
+  <!-- Checklist CTA -->
+  <section class="cv-auto py-20">
+    <div class="mx-auto max-w-6xl px-4 sm:px-6 lg:px-8">
+      <div class="rounded-3xl border border-slate-800 bg-gradient-to-b from-[#081020] to-[#040711] p-8 sm:p-12">
+        <div class="max-w-2xl">
+          <p class="text-xs font-bold uppercase tracking-widest text-emerald-400">
+            {isEn ? 'COMPLETE TRADING STACK' : 'ECOSSISTEMA COMPLETO'}
+          </p>
+          <h2 class="mt-2 text-2xl sm:text-4xl font-black text-white">
+            {isEn ? 'One workspace from first backtest to funded payout' : 'Um único painel do primeiro backtest à conta financiada'}
+          </h2>
+        </div>
+
+        <div class="mt-8 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+          {checklistItems.map((item) => (
+            <div class="flex items-start gap-2.5 rounded-xl border border-slate-800/80 bg-slate-900/50 px-3.5 py-3 text-xs text-slate-200">
+              <span class="text-emerald-400 font-bold shrink-0">✓</span>
+              <span>{item}</span>
+            </div>
+          ))}
+        </div>
+
+        <div class="mt-10 flex flex-col sm:flex-row items-center gap-3.5">
+          <a
+            href={registerHref}
+            class="w-full sm:w-auto inline-flex items-center justify-center rounded-xl bg-emerald-500 px-7 py-3.5 text-sm font-bold text-slate-950 hover:bg-emerald-400 transition-colors"
+          >
+            {isEn ? 'Get Started Free →' : 'Criar Conta Grátis →'}
+          </a>
+          <a
+            href={loginHref}
+            class="w-full sm:w-auto inline-flex items-center justify-center rounded-xl border border-slate-700 px-7 py-3.5 text-sm font-semibold text-white hover:border-slate-500 transition-colors"
+          >
+            {isEn ? 'Already have an account · Log In' : 'Já tenho conta · Entrar'}
+          </a>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- FAQ -->
+  <section class="cv-auto border-t border-slate-800/80 bg-[#040813] py-20">
+    <div class="mx-auto max-w-4xl px-4 sm:px-6 lg:px-8">
+      <h2 class="text-2xl sm:text-3xl font-black text-white text-center">
+        {isEn ? 'Frequently Asked Questions' : 'Perguntas Frequentes'}
+      </h2>
+      <div class="mt-10 space-y-3">
+        {faqs.map((faq) => (
+          <details class="group rounded-2xl border border-slate-800 bg-[#070b14] p-5">
+            <summary class="flex cursor-pointer list-none items-center justify-between gap-4 text-sm font-bold text-white">
+              <span>{faq.q}</span>
+              <span class="text-emerald-400 transition-transform group-open:rotate-45">+</span>
+            </summary>
+            <p class="mt-3 text-xs sm:text-sm text-slate-300 leading-relaxed">{faq.a}</p>
+          </details>
+        ))}
+      </div>
+    </div>
+  </section>
+</BaseLayout>

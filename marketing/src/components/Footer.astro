@@ -1,0 +1,88 @@
+---
+import { COMPANY_INFO, SOLUTIONS, appHref, type Locale } from '../data/site';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const isEn = locale === 'en';
+const year = new Date().getFullYear();
+---
+
+<footer class="border-t border-slate-800/80 bg-[#03060f] text-slate-400">
+  <div class="mx-auto max-w-7xl px-4 py-14 sm:px-6 lg:px-8">
+    <div class="grid grid-cols-1 gap-10 md:grid-cols-2 lg:grid-cols-4">
+      <div class="space-y-4">
+        <div class="flex items-center gap-2.5">
+          <img src="/pwa-192x192.png" alt="Torex Journal" width="32" height="32" class="h-8 w-8 rounded-lg" />
+          <span class="text-sm font-black tracking-wider uppercase text-white">
+            TOREX <span class="text-emerald-400">JOURNAL</span>
+          </span>
+        </div>
+        <p class="text-xs leading-relaxed text-slate-400">
+          {isEn
+            ? 'Institutional trading journal, behavioral AI diagnostics, bar-by-bar backtesting, and MetaTrader 5 / Deriv auto-sync for disciplined traders worldwide.'
+            : 'Diário de trading institucional, IA comportamental anti-tilt, backtesting vela a vela e sincronização automática MT5 / Deriv para traders disciplinados no mundo inteiro.'}
+        </p>
+        <div class="space-y-1.5 text-xs text-slate-400">
+          <div>{isEn ? COMPANY_INFO.headquarters.en : COMPANY_INFO.headquarters.pt}</div>
+          <div>
+            <a href={`mailto:${COMPANY_INFO.email}`} class="text-emerald-400 hover:text-emerald-300">
+              {COMPANY_INFO.email}
+            </a>
+          </div>
+          <div class="text-[11px] text-slate-500">
+            {isEn ? COMPANY_INFO.supportHours.en : COMPANY_INFO.supportHours.pt}
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <h3 class="text-xs font-bold uppercase tracking-wider text-white mb-4">
+          {isEn ? 'Solutions' : 'Soluções'}
+        </h3>
+        <ul class="space-y-2.5 text-xs">
+          {SOLUTIONS.map((sol) => (
+            <li>
+              <a href={isEn ? sol.enPath : sol.ptPath} class="hover:text-white transition-colors">
+                {isEn ? sol.en.shortTitle : sol.pt.shortTitle}
+              </a>
+            </li>
+          ))}
+        </ul>
+      </div>
+
+      <div>
+        <h3 class="text-xs font-bold uppercase tracking-wider text-white mb-4">
+          {isEn ? 'Platform' : 'Plataforma'}
+        </h3>
+        <ul class="space-y-2.5 text-xs">
+          <li><a href={isEn ? '/en/brokers' : '/corretoras'} class="hover:text-white transition-colors">{isEn ? 'Supported Brokers' : 'Corretoras Suportadas'}</a></li>
+          <li><a href={isEn ? '/en/pricing' : '/precos'} class="hover:text-white transition-colors">{isEn ? 'Pricing' : 'Planos & Preços'}</a></li>
+          <li><a href={isEn ? '/en/university' : '/universidade'} class="hover:text-white transition-colors">{isEn ? 'Torex University' : 'Torex University'}</a></li>
+          <li><a href={isEn ? '/en/contact' : '/contacto'} class="hover:text-white transition-colors">{isEn ? 'Contact & Support' : 'Contacto & Suporte'}</a></li>
+          <li><a href={appHref('/login', locale)} class="hover:text-emerald-400 transition-colors">{isEn ? 'Log In to App' : 'Entrar na Plataforma'}</a></li>
+          <li><a href={appHref('/register', locale)} class="hover:text-emerald-400 transition-colors">{isEn ? 'Create Free Account' : 'Criar Conta Grátis'}</a></li>
+        </ul>
+      </div>
+
+      <div>
+        <h3 class="text-xs font-bold uppercase tracking-wider text-white mb-4">
+          {isEn ? 'Legal & Compliance' : 'Legal & Transparência'}
+        </h3>
+        <ul class="space-y-2.5 text-xs">
+          <li><a href={appHref('/privacy', locale)} class="hover:text-white transition-colors">{isEn ? 'Privacy Policy' : 'Política de Privacidade'}</a></li>
+          <li><a href={appHref('/terms', locale)} class="hover:text-white transition-colors">{isEn ? 'Terms of Service' : 'Termos de Serviço'}</a></li>
+          <li><a href={appHref('/refund-policy', locale)} class="hover:text-white transition-colors">{isEn ? 'Refund Policy' : 'Política de Reembolso'}</a></li>
+          <li><a href={appHref('/cookies', locale)} class="hover:text-white transition-colors">{isEn ? 'Cookie Policy' : 'Política de Cookies'}</a></li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="mt-12 border-t border-slate-800/80 pt-6 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between text-xs text-slate-500">
+      <p>© {year} Torex Journal. {isEn ? 'All rights reserved.' : 'Todos os direitos reservados.'}</p>
+      <p>{isEn ? 'Data-driven trading discipline.' : 'Disciplina de trading guiada por dados.'}</p>
+    </div>
+  </div>
+</footer>

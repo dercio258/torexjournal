@@ -1,0 +1,37 @@
+# ==============================================================================
+# Torex Journal — Cloudflare Tunnel (cloudflared) Dual-Domain Configuration
+#
+# Use este ficheiro como referência para ~/.cloudflared/config.yml
+# OU configure exatamente os mesmos 3 Public Hostnames no painel:
+#   Cloudflare Zero Trust -> Networks -> Tunnels -> [Seu Túnel] -> Public Hostname
+#
+#   1) app.torexjournal.com  -> http://127.0.0.1:3000  (NestJS + React SPA + PWA + WebSockets)
+#   2) torexjournal.com      -> http://127.0.0.1:4321  (Astro SEO Static Server via PM2)
+#   3) www.torexjournal.com  -> http://127.0.0.1:4321  (Redireciona 301 -> https://torexjournal.com)
+#
+# Nota: O marketing/server.mjs (porta 4321) já faz proxy automático de /api/* e /socket.io/*
+# para http://127.0.0.1:3000, garantindo que webhooks antigos (Stripe, ePay, DebitoPay,
+# NOWPayments) apontando para https://torexjournal.com/api/webhook/* continuem 100% funcionais.
+# ==============================================================================
+
+tunnel: SEU-TUNNEL-UUID-AQUI
+credentials-file: /root/.cloudflared/SEU-TUNNEL-UUID-AQUI.json
+
+ingress:
+  # 1. Subdomínio da Aplicação SaaS (React + PWA + API NestJS + Socket.IO + Bull Board)
+  - hostname: app.torexjournal.com
+    service: http://127.0.0.1:3000
+    originRequest:
+      noTLSVerify: true
+      connectTimeout: 30s
+
+  # 2. Domínio Principal SEO (Astro HTML estático + proxy /api/* para webhooks legados)
+  - hostname: torexjournal.com
+    service: http://127.0.0.1:4321
+
+  # 3. WWW -> Redirect 301 canónico para https://torexjournal.com
+  - hostname: www.torexjournal.com
+    service: http://127.0.0.1:4321
+
+  # Regra obrigatória final
+  - service: http_status:404

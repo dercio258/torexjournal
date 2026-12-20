@@ -23,6 +23,7 @@ import {
 } from './subscription-renewal-invoice.entity';
 import { NowPaymentsService } from './paymentgateways/nowpayment';
 import { EPayService, resolveEPayFailureInfo } from './paymentgateways/epay.service';
+import { PaySuiteService } from './paymentgateways/paysuite.service';
 import { StripeService, validateCpfOrCnpj } from './paymentgateways/stripe.service';
 import {
     DebitoPayCustomerContext,
@@ -44,6 +45,10 @@ import {
     AppendFinancialLedgerInput,
     FinancialLedgerService,
 } from './financial-ledger.service';
+import {
+    AuthoritativeCheckoutCouponResult,
+    CouponService,
+} from './coupon.service';
 import { TIER_RANK, resolvePlanTierFromString } from './plan-permission.service';
 import { AlertsService } from '../alerts/alerts.service';
 import { AlertType, AlertSeverity } from '../alerts/alert.entity';
@@ -53,6 +58,7 @@ import { buildAppUrl, resolveFrontendUrl } from '../email/templates/utils';
 import { UserEntity } from '../users/user.entity';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
+import { ProductAnalyticsService } from '../common/observability/product-analytics.service';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { sanitizeBullMqJobId } from '../common/queues/bullmq.util';
@@ -259,7 +265,137 @@ export class SubscriptionService implements OnModuleInit {
         @Optional() private exchangeRateService?: ExchangeRateService,
         @Optional() private ePayService?: EPayService,
         @Optional() private financialLedgerService?: FinancialLedgerService,
+        @Optional() private productAnalytics?: ProductAnalyticsService,
+        @Optional() private paySuiteService?: PaySuiteService,
+        @Optional() private couponService?: CouponService,
     ) { }
+
+    private isUpgradePricingMode(mode?: string): boolean {
+        return mode === 'UPGRADE_DISCOUNT' || mode === 'UPGRADE_BONUS_DAYS';
+    }
+
+    private buildCouponGatewayMeta(resolution?: AuthoritativeCheckoutCouponResult | null): Record<string, any> {
+        if (!resolution || resolution.appliedCoupons.length === 0) {
+            return resolution && resolution.ignoredInvalidCount > 0
+                ? { couponIgnoredCount: resolution.ignoredInvalidCount }
+                : {};
+        }
+        return {
+            couponAudit: {
+                originalUsd: resolution.originalUsd,
+                totalDiscountUsd: resolution.totalDiscountUsd,
+                finalAfterCouponUsd: resolution.finalUsd,
+                coupons: resolution.appliedCoupons.map((c) => ({
+                    couponId: c.couponId,
+                    codeMasked: c.codeMasked,
+                    discountType: c.discountType,
+                    discountValue: c.discountValue,
+                    discountUsd: c.discountUsd,
+                })),
+            },
+        };
+    }
+
+    private async applyCheckoutCouponsSafe(params: {
+        userId: string;
+        couponCodes?: string[] | null;
+        tier: string;
+        cycle: SubscriptionCycle;
+        paymentMethod: string;
+        countryCode?: string | null;
+        baseUsd: number;
+        pricingMode?: string;
+        minPayableUsd?: number;
+    }): Promise<AuthoritativeCheckoutCouponResult> {
+        const safeBase = Math.max(0, Number(Number(params.baseUsd || 0).toFixed(2)));
+        if (!this.couponService || !Array.isArray(params.couponCodes) || params.couponCodes.length === 0) {
+            return {
+                originalUsd: safeBase,
+                totalDiscountUsd: 0,
+                finalUsd: safeBase,
+                appliedCoupons: [],
+                ignoredInvalidCount: 0,
+            };
+        }
+        try {
+            return await this.couponService.resolveCouponsForPayment({
+                userId: params.userId,
+                couponCodes: params.couponCodes,
+                tier: params.tier,
+                cycle: params.cycle,
+                paymentMethod: params.paymentMethod,
+                countryCode: params.countryCode,
+                baseUsd: safeBase,
+                isUpgrading: this.isUpgradePricingMode(params.pricingMode),
+                minPayableUsd: params.minPayableUsd ?? 0.5,
+            });
+        } catch (err: any) {
+            // Invalid or errored coupon must NEVER block checkout — keep audited initial price
+            this.logger.warn(`Coupon evaluation fallback to base price: ${err?.message || err}`);
+            return {
+                originalUsd: safeBase,
+                totalDiscountUsd: 0,
+                finalUsd: safeBase,
+                appliedCoupons: [],
+                ignoredInvalidCount: params.couponCodes.length,
+            };
+        }
+    }
+
+    async validateCheckoutCoupon(
+        userId: string,
+        params: {
+            couponCode?: string;
+            existingCodes?: string[];
+            tier: string;
+            cycle: SubscriptionCycle;
+            paymentMethod?: string | null;
+            countryCode?: string | null;
+            checkoutSessionId?: string | null;
+            clientIp?: string | null;
+            locale?: string;
+            isRevalidation?: boolean;
+        },
+    ) {
+        const config = await this.findCanonicalPlanConfig(params.tier);
+        if (!config) {
+            throw new BadRequestException(`Plano "${params.tier}" não encontrado ou inativo.`);
+        }
+        const resolvedCycle = Object.values(SubscriptionCycle).includes(params.cycle)
+            ? params.cycle
+            : SubscriptionCycle.MONTHLY;
+        const pricingPolicy = await this.resolveCheckoutPricingAndPolicy(userId, config, resolvedCycle, {
+            minPayableUsd: 0.5,
+        });
+        if (!this.couponService) {
+            return {
+                valid: false,
+                locked: false,
+                message: params.locale === 'en' ? 'Coupon expired or invalid.' : 'Cupom expirado ou inválido.',
+                appliedCoupons: [],
+                pricing: {
+                    baseUsd: pricingPolicy.payableUsd,
+                    totalDiscountUsd: 0,
+                    finalUsd: pricingPolicy.payableUsd,
+                },
+            };
+        }
+        return this.couponService.validateForCheckout({
+            userId,
+            couponCode: params.couponCode,
+            existingCodes: params.existingCodes,
+            tier: config.tier,
+            cycle: resolvedCycle,
+            paymentMethod: params.paymentMethod,
+            countryCode: params.countryCode,
+            baseUsd: pricingPolicy.payableUsd,
+            isUpgrading: this.isUpgradePricingMode(pricingPolicy.mode),
+            checkoutSessionId: params.checkoutSessionId,
+            clientIp: params.clientIp,
+            locale: params.locale,
+            isRevalidation: params.isRevalidation,
+        });
+    }
 
     private async recordLedgerEventSafe(input: AppendFinancialLedgerInput): Promise<void> {
         if (!this.financialLedgerService) return;
@@ -1068,7 +1204,7 @@ export class SubscriptionService implements OnModuleInit {
         savePreference?: boolean,
         useReferralCredits?: boolean,
         customerContext?: DebitoPayCustomerContext,
-        options?: { isRenewal?: boolean },
+        options?: { isRenewal?: boolean; couponCodes?: string[]; countryCode?: string },
     ) {
         const config = await this.findCanonicalPlanConfig(tier);
 
@@ -1087,7 +1223,18 @@ export class SubscriptionService implements OnModuleInit {
             throw new BadRequestException(pricingPolicy.reason);
         }
 
-        const baseUsd = pricingPolicy.payableUsd;
+        const couponRes = await this.applyCheckoutCouponsSafe({
+            userId,
+            couponCodes: options?.couponCodes,
+            tier: config.tier,
+            cycle,
+            paymentMethod,
+            countryCode: options?.countryCode || 'MZ',
+            baseUsd: pricingPolicy.payableUsd,
+            pricingMode: pricingPolicy.mode,
+            minPayableUsd: 0.5,
+        });
+        const baseUsd = couponRes.finalUsd;
         let appliedCreditUsd = 0;
         if (useReferralCredits && this.referralService) {
             const userRow = await this.userRepo.findOne({ where: { id: userId }, select: ['id', 'referralCreditsUsd'] });
@@ -1129,13 +1276,34 @@ export class SubscriptionService implements OnModuleInit {
                     ? `${backendBase}/api/webhook/epay`
                     : buildAppUrl('/api/webhook/epay'));
 
-            // Dispatch M-Pesa / e-Mola via ePay (Playwright local microservice + direct API fallback)
+            const usePaySuite = Boolean(this.paySuiteService?.isPrimaryForMobile());
+            let activeGateway: 'paysuite' | 'epay' = usePaySuite ? 'paysuite' : 'epay';
             let externalTransactionId: string | null = null;
-            let epayChannel: string | null = null;
-            let epayPaymentType: string = paymentMethod === 'emola' ? 'E' : 'M';
-            let epayInitMessage =
+            let mobileChannel: string | null = null;
+            let mobilePaymentType: string = paymentMethod === 'emola' ? 'E' : 'M';
+            let mobileInitMessage =
                 'Pagamento iniciado com sucesso. Por favor, confirme a notificação no seu telemóvel.';
-            if (this.ePayService?.isConfigured()) {
+
+            if (usePaySuite && this.paySuiteService) {
+                const psRes = await this.paySuiteService.createPayment({
+                    amountMzn: amount,
+                    currency: 'MZN',
+                    reference,
+                    phoneNumber,
+                    method: paymentMethod,
+                    customerName:
+                        userForMobile?.name || userForMobile?.username || 'Cliente Torex',
+                    customerEmail: userForMobile?.email || 'billing@torexjournal.com',
+                    description: `Torex Journal ${config.tier} (${this.formatCycleLabelPt(cycle)})`,
+                });
+                externalTransactionId = psRes.paymentId || psRes.transactionId;
+                mobileChannel = psRes.channel;
+                mobilePaymentType = psRes.paymentType;
+                if (psRes.message) {
+                    mobileInitMessage = psRes.message;
+                }
+            } else if (this.ePayService?.isConfigured()) {
+                activeGateway = 'epay';
                 const epayRes = await this.ePayService.createPayment({
                     amountMzn: amount,
                     currency: 'MZN',
@@ -1149,16 +1317,16 @@ export class SubscriptionService implements OnModuleInit {
                     returnUrl: buildAppUrl('/subscription/success'),
                 });
                 externalTransactionId = epayRes.paymentId || epayRes.transactionId;
-                epayChannel = epayRes.channel;
-                epayPaymentType = epayRes.paymentType;
+                mobileChannel = epayRes.channel;
+                mobilePaymentType = epayRes.paymentType;
                 if (epayRes.message) {
-                    epayInitMessage = epayRes.message;
+                    mobileInitMessage = epayRes.message;
                 }
             } else {
-                throw new BadRequestException('Gateway ePay indisponível para pagamentos M-Pesa / e-Mola.');
+                throw new BadRequestException('Gateway móvel indisponível para pagamentos M-Pesa / e-Mola.');
             }
 
-            this.logger.log(`Creating ${paymentMethod} subscription via ePay for reference ${reference} (extId=${externalTransactionId || 'none'}).`);
+            this.logger.log(`Creating ${paymentMethod} subscription via ${activeGateway} for reference ${reference} (extId=${externalTransactionId || 'none'}).`);
 
             const maskedPhone = phoneNumber.length >= 4 ? `***${phoneNumber.slice(-4)}` : phoneNumber;
             const sub = this.subscriptionRepo.create({
@@ -1169,24 +1337,38 @@ export class SubscriptionService implements OnModuleInit {
                 status: SubscriptionStatus.APPROVAL_PENDING,
                 cycle,
                 paymentMethod,
-                paymentGateway: 'epay',
+                paymentGateway: activeGateway,
                 amountUsd: netUsd,
                 chargedAmount: amount,
                 chargedCurrency: 'MZN',
                 fxRateUsed: usdToMznRate,
                 gatewayMetadata: {
-                    gateway: 'epay',
-                    channel: epayChannel,
-                    paymentType: epayPaymentType,
-                    epayTransactionId: externalTransactionId,
+                    gateway: activeGateway,
+                    channel: mobileChannel,
+                    paymentType: mobilePaymentType,
+                    ...(activeGateway === 'paysuite'
+                        ? { paysuiteCheckoutId: externalTransactionId }
+                        : { epayTransactionId: externalTransactionId }),
                     phoneMasked: maskedPhone,
                     amountMzn: amount,
                     fxRate: usdToMznRate,
                     ...this.buildUpgradeGatewayMeta(pricingPolicy, options?.isRenewal),
+                    ...this.buildCouponGatewayMeta(couponRes),
                 },
             });
             sub.planConfig = config; // Attach config to avoid 500 error in activateSubscription
             await this.subscriptionRepo.save(sub);
+            await this.couponService?.reserveRedemptionsForSubscription({
+                subscriptionId: sub.id,
+                paymentReference: reference,
+                userId,
+                tier: config.tier,
+                cycle,
+                paymentMethod,
+                countryCode: options?.countryCode || 'MZ',
+                clientIp: customerContext?.ip,
+                resolution: couponRes,
+            }).catch(() => {});
 
             const mobileInitUser = await this.userRepo.findOne({ where: { id: userId } }).catch(() => null);
             void this.recordLedgerEventSafe({
@@ -1202,7 +1384,7 @@ export class SubscriptionService implements OnModuleInit {
                 tier: config.tier,
                 cycle,
                 paymentMethod,
-                paymentGateway: 'epay',
+                paymentGateway: activeGateway,
                 paymentReference: reference,
                 externalTransactionId,
                 nominalAmountUsd: netUsd,
@@ -1267,7 +1449,7 @@ export class SubscriptionService implements OnModuleInit {
                 currency: 'MZN',
                 paymentMethod,
                 checkoutUrl: null,
-                message: epayInitMessage,
+                message: mobileInitMessage,
             };
         } catch (error) {
             this.logger.error(`Mobile subscription failed: ${error.message}`);
@@ -1297,7 +1479,7 @@ export class SubscriptionService implements OnModuleInit {
         phoneNumber?: string,
         useReferralCredits?: boolean,
         customerContext?: DebitoPayCustomerContext,
-        options?: { isRenewal?: boolean },
+        options?: { isRenewal?: boolean; couponCodes?: string[]; countryCode?: string },
     ) {
         const config = await this.findCanonicalPlanConfig(tier);
 
@@ -1319,7 +1501,18 @@ export class SubscriptionService implements OnModuleInit {
             throw new BadRequestException(pricingPolicy.reason);
         }
 
-        const baseUsd = pricingPolicy.payableUsd;
+        const couponRes = await this.applyCheckoutCouponsSafe({
+            userId,
+            couponCodes: options?.couponCodes,
+            tier: config.tier,
+            cycle,
+            paymentMethod: 'card',
+            countryCode: options?.countryCode,
+            baseUsd: pricingPolicy.payableUsd,
+            pricingMode: pricingPolicy.mode,
+            minPayableUsd: 0.5,
+        });
+        const baseUsd = couponRes.finalUsd;
         let appliedCreditUsd = 0;
         if (useReferralCredits && this.referralService) {
             const available = Math.max(0, Number(user.referralCreditsUsd || 0));
@@ -1380,10 +1573,22 @@ export class SubscriptionService implements OnModuleInit {
                     amountCents: stripeRes.amountCents,
                     currency: 'USD',
                     ...this.buildUpgradeGatewayMeta(pricingPolicy, options?.isRenewal),
+                    ...this.buildCouponGatewayMeta(couponRes),
                 },
             });
             sub.planConfig = config;
             await this.subscriptionRepo.save(sub);
+            await this.couponService?.reserveRedemptionsForSubscription({
+                subscriptionId: sub.id,
+                paymentReference: reference,
+                userId,
+                tier: config.tier,
+                cycle,
+                paymentMethod: 'card',
+                countryCode: options?.countryCode,
+                clientIp: customerContext?.ip,
+                resolution: couponRes,
+            }).catch(() => {});
 
             void this.recordLedgerEventSafe({
                 entryKey: `init:sub:${sub.id}`,
@@ -1572,7 +1777,7 @@ export class SubscriptionService implements OnModuleInit {
         phoneNumber?: string,
         useReferralCredits?: boolean,
         customerContext?: DebitoPayCustomerContext,
-        options?: { isRenewal?: boolean },
+        options?: { isRenewal?: boolean; couponCodes?: string[]; countryCode?: string },
     ) {
         const config = await this.findCanonicalPlanConfig(tier);
         if (!config) {
@@ -1592,7 +1797,18 @@ export class SubscriptionService implements OnModuleInit {
             throw new BadRequestException(pricingPolicy.reason);
         }
 
-        const baseUsd = pricingPolicy.payableUsd;
+        const couponRes = await this.applyCheckoutCouponsSafe({
+            userId,
+            couponCodes: options?.couponCodes,
+            tier: config.tier,
+            cycle,
+            paymentMethod: 'payfast',
+            countryCode: options?.countryCode || 'ZA',
+            baseUsd: pricingPolicy.payableUsd,
+            pricingMode: pricingPolicy.mode,
+            minPayableUsd: 0.5,
+        });
+        const baseUsd = couponRes.finalUsd;
         let appliedCreditUsd = 0;
         if (useReferralCredits && this.referralService) {
             const available = Math.max(0, Number(user.referralCreditsUsd || 0));
@@ -1648,10 +1864,22 @@ export class SubscriptionService implements OnModuleInit {
                 amountZar,
                 fxRate: zarFx.rate,
                 ...this.buildUpgradeGatewayMeta(pricingPolicy, options?.isRenewal),
+                ...this.buildCouponGatewayMeta(couponRes),
             },
         });
         sub.planConfig = config;
         await this.subscriptionRepo.save(sub);
+        await this.couponService?.reserveRedemptionsForSubscription({
+            subscriptionId: sub.id,
+            paymentReference: reference,
+            userId,
+            tier: config.tier,
+            cycle,
+            paymentMethod: 'payfast',
+            countryCode: options?.countryCode || 'ZA',
+            clientIp: customerContext?.ip,
+            resolution: couponRes,
+        }).catch(() => {});
 
         void this.recordLedgerEventSafe({
             entryKey: `init:sub:${sub.id}`,
@@ -1760,6 +1988,9 @@ export class SubscriptionService implements OnModuleInit {
             currency?: 'EUR' | 'USD';
             useReferralCredits?: boolean;
             isRenewal?: boolean;
+            couponCodes?: string[];
+            countryCode?: string;
+            clientIp?: string;
         } = {},
     ) {
         if (!this.stripeService?.isConfigured()) {
@@ -1784,7 +2015,18 @@ export class SubscriptionService implements OnModuleInit {
             throw new BadRequestException(pricingPolicy.reason);
         }
 
-        const baseUsd = pricingPolicy.payableUsd;
+        const couponRes = await this.applyCheckoutCouponsSafe({
+            userId,
+            couponCodes: options.couponCodes,
+            tier: config.tier,
+            cycle,
+            paymentMethod,
+            countryCode: options.countryCode,
+            baseUsd: pricingPolicy.payableUsd,
+            pricingMode: pricingPolicy.mode,
+            minPayableUsd: 0.5,
+        });
+        const baseUsd = couponRes.finalUsd;
         let appliedCreditUsd = 0;
         if (options.useReferralCredits && this.referralService) {
             const available = Math.max(0, Number(user.referralCreditsUsd || 0));
@@ -1848,10 +2090,22 @@ export class SubscriptionService implements OnModuleInit {
                     amountCents: mbRes.amountCents,
                     fxRate,
                     ...this.buildUpgradeGatewayMeta(pricingPolicy, options.isRenewal),
+                    ...this.buildCouponGatewayMeta(couponRes),
                 },
             });
             sub.planConfig = config;
             await this.subscriptionRepo.save(sub);
+            await this.couponService?.reserveRedemptionsForSubscription({
+                subscriptionId: sub.id,
+                paymentReference: reference,
+                userId,
+                tier: config.tier,
+                cycle,
+                paymentMethod: 'mb_way',
+                countryCode: options.countryCode || 'PT',
+                clientIp: options.clientIp,
+                resolution: couponRes,
+            }).catch(() => {});
 
             void this.recordLedgerEventSafe({
                 entryKey: `init:sub:${sub.id}`,
@@ -1973,10 +2227,22 @@ export class SubscriptionService implements OnModuleInit {
                 currency: chargedCurrency,
                 fxRate,
                 ...this.buildUpgradeGatewayMeta(pricingPolicy, options.isRenewal),
+                ...this.buildCouponGatewayMeta(couponRes),
             },
         });
         sub.planConfig = config;
         await this.subscriptionRepo.save(sub);
+        await this.couponService?.reserveRedemptionsForSubscription({
+            subscriptionId: sub.id,
+            paymentReference: reference,
+            userId,
+            tier: config.tier,
+            cycle,
+            paymentMethod: normalizedMethod,
+            countryCode: options.countryCode,
+            clientIp: options.clientIp,
+            resolution: couponRes,
+        }).catch(() => {});
 
         void this.recordLedgerEventSafe({
             entryKey: `init:sub:${sub.id}`,
@@ -2133,7 +2399,7 @@ export class SubscriptionService implements OnModuleInit {
         cryptocurrency: string,
         useReferralCredits?: boolean,
         forceNew?: boolean,
-        options?: { isRenewal?: boolean },
+        options?: { isRenewal?: boolean; couponCodes?: string[]; countryCode?: string; clientIp?: string },
     ) {
         const config = await this.findCanonicalPlanConfig(tier);
         if (!config) {
@@ -2154,7 +2420,18 @@ export class SubscriptionService implements OnModuleInit {
         }
 
         const cryptoInfo = await this.nowPaymentsService.resolveCryptoAsync(cryptocurrency);
-        const baseUsd = pricingPolicy.payableUsd;
+        const couponRes = await this.applyCheckoutCouponsSafe({
+            userId,
+            couponCodes: options?.couponCodes,
+            tier: config.tier,
+            cycle,
+            paymentMethod: 'crypto',
+            countryCode: options?.countryCode,
+            baseUsd: pricingPolicy.payableUsd,
+            pricingMode: pricingPolicy.mode,
+            minPayableUsd: 1,
+        });
+        const baseUsd = couponRes.finalUsd;
         let candidateCreditUsd = 0;
         if (useReferralCredits && this.referralService) {
             const available = Math.max(0, Number(user.referralCreditsUsd || 0));
@@ -2280,6 +2557,7 @@ export class SubscriptionService implements OnModuleInit {
                     walletAddress: npResult.walletAddress,
                     cryptoAmount: npResult.cryptoAmount,
                     ...this.buildUpgradeGatewayMeta(pricingPolicy, options?.isRenewal),
+                    ...this.buildCouponGatewayMeta(couponRes),
                 },
             });
             sub.planConfig = config;
@@ -2310,6 +2588,18 @@ export class SubscriptionService implements OnModuleInit {
             const savedSession = await manager.save(CryptoPaymentSession, session);
             return { savedSub, savedSession };
         });
+
+        await this.couponService?.reserveRedemptionsForSubscription({
+            subscriptionId: saved.savedSub.id,
+            paymentReference: reference,
+            userId,
+            tier: config.tier,
+            cycle,
+            paymentMethod: 'crypto',
+            countryCode: options?.countryCode,
+            clientIp: options?.clientIp,
+            resolution: couponRes,
+        }).catch(() => {});
 
         void this.recordLedgerEventSafe({
             entryKey: `init:sub:${saved.savedSub.id}`,
@@ -2859,7 +3149,7 @@ export class SubscriptionService implements OnModuleInit {
         config: SubscriptionPlanConfig,
         cycle: SubscriptionCycle,
         useReferralCredits?: boolean,
-        options?: { isRenewal?: boolean },
+        options?: { isRenewal?: boolean; couponCodes?: string[]; countryCode?: string },
     ) {
         const pricingPolicy = await this.resolveCheckoutPricingAndPolicy(userId, config, cycle, {
             isRenewal: options?.isRenewal,
@@ -2869,7 +3159,19 @@ export class SubscriptionService implements OnModuleInit {
             throw new BadRequestException(pricingPolicy.reason);
         }
 
-        const baseUsd = pricingPolicy.payableUsd;
+        const couponRes = await this.applyCheckoutCouponsSafe({
+            userId,
+            couponCodes: options?.couponCodes,
+            tier: config.tier,
+            cycle,
+            paymentMethod: 'pix',
+            countryCode: options?.countryCode || 'BR',
+            baseUsd: pricingPolicy.payableUsd,
+            pricingMode: pricingPolicy.mode,
+            minPayableUsd: 0.5,
+        });
+
+        const baseUsd = couponRes.finalUsd;
         let candidateCreditUsd = 0;
         if (useReferralCredits && this.referralService) {
             const userRow = await this.userRepo.findOne({
@@ -2886,6 +3188,7 @@ export class SubscriptionService implements OnModuleInit {
 
         return {
             pricingPolicy,
+            couponRes,
             baseUsd,
             candidateCreditUsd,
             netUsd,
@@ -2901,6 +3204,7 @@ export class SubscriptionService implements OnModuleInit {
         tier: string,
         cycle: SubscriptionCycle,
         useReferralCredits?: boolean,
+        options?: { couponCodes?: string[]; countryCode?: string },
     ) {
         const config = await this.findCanonicalPlanConfig(tier);
         if (!config) {
@@ -2912,6 +3216,7 @@ export class SubscriptionService implements OnModuleInit {
             config,
             cycle,
             useReferralCredits,
+            options,
         );
 
         return {
@@ -2967,7 +3272,7 @@ export class SubscriptionService implements OnModuleInit {
         payerName?: string,
         useReferralCredits?: boolean,
         forceNew?: boolean,
-        options?: { isRenewal?: boolean },
+        options?: { isRenewal?: boolean; couponCodes?: string[]; countryCode?: string; clientIp?: string },
     ) {
         if (!this.stripeService || !this.pixSessionRepo) {
             throw new BadRequestException('Serviço de pagamento PIX indisponível no momento.');
@@ -3116,6 +3421,7 @@ export class SubscriptionService implements OnModuleInit {
                     payerDocumentMasked: docCheck.masked,
                     hostedInstructionsUrl: stripePixRes.hostedInstructionsUrl || null,
                     ...this.buildUpgradeGatewayMeta(pricing.pricingPolicy, options?.isRenewal),
+                    ...this.buildCouponGatewayMeta(pricing.couponRes),
                 },
             });
             sub.planConfig = config;
@@ -3143,6 +3449,18 @@ export class SubscriptionService implements OnModuleInit {
             const savedSession = await manager.save(PixPaymentSession, session);
             return { savedSub, savedSession };
         });
+
+        await this.couponService?.reserveRedemptionsForSubscription({
+            subscriptionId: saved.savedSub.id,
+            paymentReference: reference,
+            userId,
+            tier: config.tier,
+            cycle,
+            paymentMethod: 'pix',
+            countryCode: options?.countryCode || 'BR',
+            clientIp: options?.clientIp,
+            resolution: pricing.couponRes,
+        }).catch(() => {});
 
         void this.recordLedgerEventSafe({
             entryKey: `init:sub:${saved.savedSub.id}`,
@@ -3588,6 +3906,87 @@ export class SubscriptionService implements OnModuleInit {
         }
     }
 
+    async processPaySuiteInternalCallback(payload: Record<string, any>) {
+        const eventName = String(payload?.event || '').trim().toLowerCase();
+        const checkoutId = String(
+            payload?.checkout_id || payload?.transaction_id || payload?.payment_id || '',
+        ).trim();
+        const externalRef = String(
+            payload?.external_reference || payload?.reference || '',
+        ).trim();
+
+        if (!checkoutId && !externalRef) {
+            this.logger.warn('[PaySuite Callback] Payload sem checkout_id e sem external_reference.');
+            return;
+        }
+
+        const subscription = await this.subscriptionRepo.findOne({
+            where: [
+                ...(externalRef ? [{ paymentReference: externalRef }] : []),
+                ...(checkoutId ? [{ externalTransactionId: checkoutId }] : []),
+            ],
+            relations: ['planConfig'],
+        });
+
+        if (!subscription) {
+            this.logger.warn(
+                `[PaySuite Callback] Assinatura não encontrada (ref=${externalRef}, checkoutId=${checkoutId}).`,
+            );
+            return;
+        }
+
+        const resolvedRef = externalRef || subscription.paymentReference;
+        const rawStatus = String(payload?.status || '').trim().toLowerCase();
+
+        await this.invalidateResolvedStatusCache(
+            resolvedRef,
+            checkoutId,
+            subscription.paymentReference,
+            subscription.externalTransactionId,
+        );
+
+        const isPaid =
+            eventName === 'payment.paid' ||
+            ['paid', 'completed', 'approved', 'success'].includes(rawStatus);
+        const isFailed =
+            eventName === 'payment.failed' ||
+            ['failed', 'timeout', 'cancelled', 'canceled', 'expired', 'rejected'].includes(
+                rawStatus,
+            );
+
+        if (isPaid) {
+            await this.activateSubscription(subscription, resolvedRef);
+            return;
+        }
+
+        if (isFailed) {
+            const isTimeout =
+                rawStatus === 'timeout' ||
+                rawStatus === 'expired' ||
+                payload?.failure_code === 'customer_timeout';
+            const reasonMsg =
+                String(payload?.failure_message || '').trim() ||
+                (isTimeout
+                    ? 'O tempo para confirmar o PIN no telemóvel expirou.'
+                    : 'Pagamento não aprovado ou cancelado na PaySuite.');
+
+            subscription.gatewayMetadata = {
+                ...(subscription.gatewayMetadata || {}),
+                failureCode: payload?.failure_code || null,
+                failureMessage: reasonMsg,
+                failedAt: new Date().toISOString(),
+            };
+
+            await this.markSubscriptionFailedOrExpired(
+                subscription,
+                isTimeout ? SubscriptionStatus.EXPIRED : SubscriptionStatus.CANCELLED,
+                reasonMsg,
+                resolvedRef,
+                true,
+            );
+        }
+    }
+
     async processStripeWebhook(event: Record<string, any>) {
         const eventType = String(event?.type || '').trim().toLowerCase();
         const obj = event?.data?.object && typeof event.data.object === 'object' ? event.data.object : null;
@@ -3869,6 +4268,7 @@ export class SubscriptionService implements OnModuleInit {
 
         sub.status = targetStatus;
         await this.subscriptionRepo.save(sub);
+        await this.couponService?.releaseRedemptionsForSubscription(sub.id).catch(() => {});
         await this.cacheManager.del(`payment_polling:${resolvedRef}`).catch(() => {});
         await this.invalidateResolvedStatusCache(
             resolvedRef,
@@ -4762,6 +5162,9 @@ export class SubscriptionService implements OnModuleInit {
         subscription.currentPeriodEnd = effectiveExpiry;
         subscription.scheduledStartAt = null;
         subscription.status = targetStatus;
+        await this.couponService?.confirmRedemptionsForSubscription(subscription.id).catch((err) => {
+            this.logger.warn(`Coupon redemption confirmation failed for sub=${subscription.id}: ${err?.message || err}`);
+        });
         this.logger.log(
             `Processed subscription ${subscription.id} (${activationMode}) for user ${subscription.userId} (Ref: ${reference}, superseded=${txActivation.supersededIds.length}, bonusDays=${bonusDays}, periodEnd=${effectiveExpiry.toISOString()})`,
         );
@@ -4883,6 +5286,24 @@ export class SubscriptionService implements OnModuleInit {
                 actorType: 'GATEWAY_WEBHOOK',
                 notes: `Assinatura ativada (${activationMode})`,
                 occurredAt: new Date(),
+            });
+            this.productAnalytics?.capture({
+                distinctId: subscription.userId,
+                event: 'payment_succeeded',
+                properties: {
+                    subscription_id: subscription.id,
+                    tier: subscription.planConfig?.tier || 'BASIC',
+                    cycle: subscription.cycle,
+                    payment_method: subscription.paymentMethod || 'card',
+                    payment_gateway: resolveAuthoritativeGateway(
+                        subscription,
+                        subscription.paymentMethod,
+                    ),
+                    amount_usd: revenue,
+                    currency: 'USD',
+                    activation_mode: activationMode,
+                    reference: reference || subscription.paymentReference || null,
+                },
             });
             const upgradePolicy = String((subscription.gatewayMetadata as any)?.upgradePolicy || '');
             const transactionKind: 'NEW' | 'UPGRADE' | 'EXTENSION' | 'RENEWAL' =
@@ -5249,6 +5670,82 @@ export class SubscriptionService implements OnModuleInit {
                             ...(subscription.gatewayMetadata || {}),
                             failureCode: remote.failureCode || null,
                             failureCause: remote.failureCause || null,
+                            failureMessage: reasonMsg,
+                            failedAt: new Date().toISOString(),
+                        };
+
+                        await this.markSubscriptionFailedOrExpired(
+                            subscription,
+                            targetStatus,
+                            reasonMsg,
+                            subscription.paymentReference,
+                            false,
+                        );
+                        const outcome = this.buildPaymentCheckOutcome(
+                            subscription,
+                            reasonMsg,
+                            remote.failureCode || null,
+                        );
+                        await this.cacheResolvedStatusOutcome(
+                            { userId: subscription.userId, outcome },
+                            cleanRef,
+                            subscription.paymentReference,
+                            subscription.externalTransactionId,
+                        );
+                        return { userId: subscription.userId, outcome };
+                    }
+                }
+            }
+        }
+
+        // PaySuite Playwright status check ONLY for transactions owned by PaySuite
+        if (
+            (methodLower === 'mpesa' || methodLower === 'emola') &&
+            resolvedGateway === 'paysuite' &&
+            subscription.status === SubscriptionStatus.APPROVAL_PENDING &&
+            (subscription.externalTransactionId || subscription.paymentReference) &&
+            this.paySuiteService
+        ) {
+            const targetId = subscription.externalTransactionId || subscription.paymentReference;
+            const shouldQueryRemote = await this.shouldSyncRemoteWithThrottle(
+                `paysuite_status_sync:${targetId}`,
+                3500,
+                forceRequested,
+                `paysuite_force_cd:${targetId}`,
+            );
+
+            if (shouldQueryRemote) {
+                const remote = await this.paySuiteService.checkStatus(targetId);
+                if (remote.success) {
+                    if (remote.isPaid) {
+                        await this.activateSubscription(subscription, subscription.paymentReference);
+                        subscription.status = SubscriptionStatus.ACTIVE;
+                        const outcome = this.buildPaymentCheckOutcome(subscription, null);
+                        await this.cacheResolvedStatusOutcome(
+                            { userId: subscription.userId, outcome },
+                            cleanRef,
+                            subscription.paymentReference,
+                            subscription.externalTransactionId,
+                        );
+                        return { userId: subscription.userId, outcome };
+                    }
+                    if (remote.isFailed) {
+                        const isExpired =
+                            remote.rawStatus === 'timeout' ||
+                            remote.rawStatus === 'expired' ||
+                            remote.failureCode === 'customer_timeout';
+                        const targetStatus = isExpired
+                            ? SubscriptionStatus.EXPIRED
+                            : SubscriptionStatus.CANCELLED;
+                        const reasonMsg =
+                            String(remote.failureMessage || remote.message || '').trim() ||
+                            (isExpired
+                                ? 'O tempo limite de confirmação da transação expirou.'
+                                : 'A transação foi cancelada ou não autorizada na PaySuite.');
+
+                        subscription.gatewayMetadata = {
+                            ...(subscription.gatewayMetadata || {}),
+                            failureCode: remote.failureCode || null,
                             failureMessage: reasonMsg,
                             failedAt: new Date().toISOString(),
                         };

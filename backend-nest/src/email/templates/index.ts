@@ -5,7 +5,12 @@
 
 import { authTemplates } from './auth.templates';
 import { billingTemplates } from './billing.templates';
-import { BASE_LAYOUT, renderInstitutionalLayout, TOREX_LOGO_URL } from './layout';
+import {
+    BASE_LAYOUT,
+    renderInstitutionalLayout,
+    renderPersonalLetterLayout,
+    TOREX_LOGO_URL,
+} from './layout';
 import { lifecycleTemplates } from './lifecycle.templates';
 import { systemTemplates } from './system.templates';
 import { tradingTemplates } from './trading.templates';
@@ -74,15 +79,28 @@ export function renderEmailTemplate<K extends EmailTemplateName>(
     const contentHtml = def.renderBody(safeData, locale);
     const footerNote = def.footerNote ? def.footerNote(safeData, locale) : undefined;
 
-    const html = renderInstitutionalLayout({
-        category: def.category,
-        preheader,
-        tone,
-        contentHtml,
-        footerNote,
-        locale,
-        unsubscribeUrl,
-    });
+    const html =
+        template === 'PERSONAL_OUTREACH_EMAIL'
+            ? renderPersonalLetterLayout({
+                  preheader,
+                  contentHtml,
+                  senderName: String((safeData as any)?.senderName || 'Dércio Matsope'),
+                  senderRole: (safeData as any)?.senderRole
+                      ? String((safeData as any).senderRole)
+                      : undefined,
+                  senderEmail: String((safeData as any)?.senderEmail || 'dercio@torexjournal.com'),
+                  locale,
+                  unsubscribeUrl,
+              })
+            : renderInstitutionalLayout({
+                  category: def.category,
+                  preheader,
+                  tone,
+                  contentHtml,
+                  footerNote,
+                  locale,
+                  unsubscribeUrl,
+              });
 
     const text = htmlToPlainText(html);
     const inlineQr = def.buildInlineQr ? def.buildInlineQr(safeData, locale) : undefined;

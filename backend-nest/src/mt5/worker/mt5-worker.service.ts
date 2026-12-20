@@ -20,6 +20,12 @@ import { EconomicCalendarService } from '../../economic-calendar/economic-calend
 import { EmailProducerService } from '../../email/email-producer.service';
 import { TelemetryService } from '../../common/observability/telemetry.service';
 import { Mt5ClusterBalancerService, humanizeClientSyncMessage } from './mt5-cluster-balancer.service';
+import {
+    PositionModificationEvent,
+    TradeLifecycleTrackerService,
+    updateAccountDayAnchorsAndPeak,
+} from '../trade-lifecycle-tracker.service';
+import { RiskGuardrailsService } from '../../alerts/risk-guardrails.service';
 
 export enum WorkerTaskType {
     START_ACCOUNT = 'START_ACCOUNT',
@@ -169,6 +175,8 @@ export class Mt5WorkerService implements OnModuleInit, OnModuleDestroy {
         @Optional() private readonly configService?: ConfigService,
         @Optional() @Inject(forwardRef(() => Mt5ClusterBalancerService))
         private readonly clusterBalancer?: Mt5ClusterBalancerService,
+        @Optional() private readonly lifecycleTracker?: TradeLifecycleTrackerService,
+        @Optional() private readonly riskGuardrails?: RiskGuardrailsService,
     ) { }
 
     private getCredentialEncryptionKey(): string {
@@ -1157,6 +1165,7 @@ export class Mt5WorkerService implements OnModuleInit, OnModuleDestroy {
         account.marginFree = Number(accountInfo.freeMargin) || 0;
         account.marginLevel = Number(accountInfo.marginLevel) || 0;
         account.leverage = Number(accountInfo.leverage) || 1;
+        updateAccountDayAnchorsAndPeak(account, balanceNum, equityNum);
         if (reqWorkerId && !account.assignedWorkerId) {
             account.assignedWorkerId = reqWorkerId;
             if (cleanLogin) this.accountToWorkerCache.set(cleanLogin, reqWorkerId);
@@ -1277,29 +1286,84 @@ export class Mt5WorkerService implements OnModuleInit, OnModuleDestroy {
             return { success: false, message: 'Account not found' };
         }
 
+        const newlyOpenedTickets: string[] = [];
+        const liveEventsByTicket = new Map<string, PositionModificationEvent[]>();
+        let savedActivePositions: PositionEntity[] = [];
+
         await this.positionRepo.manager.transaction(async (manager) => {
+            const existingPositions = await manager.find(PositionEntity, {
+                where: { accountId: account.id },
+            });
+
             if (!positions || positions.length === 0) {
+                if (this.lifecycleTracker && existingPositions.length > 0) {
+                    for (const prev of existingPositions) {
+                        await this.lifecycleTracker.stashClosedPosition(account.id, prev);
+                    }
+                }
                 await manager.delete(PositionEntity, { accountId: account.id });
                 return;
             }
 
-            const existingPositions = await manager.find(PositionEntity, {
-                where: { accountId: account.id }
-            });
             const existingMap = new Map<string, PositionEntity>();
-            existingPositions.forEach(p => existingMap.set((p.ticket || '').toString(), p));
+            existingPositions.forEach((p) => existingMap.set((p.ticket || '').toString(), p));
 
-            const incomingTickets: string[] = [];
+            const incomingTicketSet = new Set<string>();
             const positionsToSave: PositionEntity[] = [];
 
             for (const p of positions) {
                 const ticketStr = (p.ticket || '').toString();
                 if (!ticketStr) continue;
-                incomingTickets.push(ticketStr);
+                incomingTicketSet.add(ticketStr);
 
-                let entity = existingMap.get(ticketStr);
+                const entity = existingMap.get(ticketStr);
                 const parsedPosOpenTime = p.time ? new Date(p.time) : null;
-                if (entity) {
+                const openTime =
+                    parsedPosOpenTime && !isNaN(parsedPosOpenTime.getTime())
+                        ? parsedPosOpenTime
+                        : entity?.openTime || new Date();
+
+                if (this.lifecycleTracker) {
+                    const { entityPatch, newEvents, isNew } = this.lifecycleTracker.applyLivePositionDiff(
+                        entity,
+                        {
+                            ticket: ticketStr,
+                            symbol: p.symbol || entity?.symbol || 'Unknown',
+                            type: p.type || entity?.type || 'BUY',
+                            volume: Number(p.volume) || 0,
+                            openPrice: Number(p.priceOpen ?? p.openPrice) || entity?.openPrice || 0,
+                            currentPrice: Number(p.priceCurrent ?? p.currentPrice) || 0,
+                            profit: Number(p.profit) || 0,
+                            sl: Number(p.sl) > 0 ? Number(p.sl) : null,
+                            tp: Number(p.tp) > 0 ? Number(p.tp) : null,
+                            openTime,
+                            contractSize: p.contractSize,
+                            tickValue: p.tickValue,
+                            tickSize: p.tickSize,
+                            point: p.point,
+                            digits: p.digits,
+                        },
+                        {
+                            balance: Number(account.balance) || 0,
+                            equity: Number(account.equity) || Number(account.balance) || 0,
+                        },
+                    );
+                    if (newEvents.length > 0) {
+                        liveEventsByTicket.set(ticketStr, newEvents);
+                    }
+                    if (entity) {
+                        Object.assign(entity, entityPatch);
+                        positionsToSave.push(entity);
+                    } else {
+                        positionsToSave.push(
+                            this.positionRepo.create({
+                                accountId: account.id,
+                                ...entityPatch,
+                            }),
+                        );
+                        if (isNew) newlyOpenedTickets.push(ticketStr);
+                    }
+                } else if (entity) {
                     entity.symbol = p.symbol || entity.symbol || 'Unknown';
                     entity.type = p.type || entity.type || 'BUY';
                     entity.volume = Number(p.volume) || 0;
@@ -1325,16 +1389,26 @@ export class Mt5WorkerService implements OnModuleInit, OnModuleDestroy {
                             profit: Number(p.profit) || 0,
                             sl: Number(p.sl) > 0 ? Number(p.sl) : 0,
                             tp: Number(p.tp) > 0 ? Number(p.tp) : 0,
-                            openTime: parsedPosOpenTime && !isNaN(parsedPosOpenTime.getTime()) ? parsedPosOpenTime : new Date()
-                        })
+                            openTime,
+                        }),
                     );
+                    newlyOpenedTickets.push(ticketStr);
                 }
             }
 
             if (positionsToSave.length > 0) {
-                await manager.save(PositionEntity, positionsToSave);
+                savedActivePositions = await manager.save(PositionEntity, positionsToSave);
             }
 
+            if (this.lifecycleTracker) {
+                for (const prev of existingPositions) {
+                    if (!incomingTicketSet.has((prev.ticket || '').toString())) {
+                        await this.lifecycleTracker.stashClosedPosition(account.id, prev);
+                    }
+                }
+            }
+
+            const incomingTickets = Array.from(incomingTicketSet);
             if (incomingTickets.length > 0) {
                 await manager
                     .createQueryBuilder()
@@ -1347,6 +1421,19 @@ export class Mt5WorkerService implements OnModuleInit, OnModuleDestroy {
                 await manager.delete(PositionEntity, { accountId: account.id });
             }
         });
+
+        if (this.riskGuardrails && account.userId) {
+            this.riskGuardrails
+                .evaluateLiveGuardrails({
+                    account,
+                    positions: savedActivePositions,
+                    eventsByTicket: liveEventsByTicket,
+                    newlyOpenedTickets,
+                })
+                .catch((err) =>
+                    this.logger.warn(`Cloud MT5 live guardrails warning: ${err?.message || err}`),
+                );
+        }
 
         const existingTel = this.accountTelemetry.get(cleanLogin);
         if (existingTel) {
@@ -1507,6 +1594,37 @@ export class Mt5WorkerService implements OnModuleInit, OnModuleDestroy {
                 netPnl: profit + commission + swap,
                 sl: Number(deal.sl) > 0 ? Number(deal.sl) : null,
                 tp: Number(deal.tp) > 0 ? Number(deal.tp) : null,
+                initialSl: Number(deal.initialSl) > 0 ? Number(deal.initialSl) : null,
+                initialTp: Number(deal.initialTp) > 0 ? Number(deal.initialTp) : null,
+                closeReason: deal.closeReason ? String(deal.closeReason).toUpperCase() : null,
+                orderType: deal.orderType ? String(deal.orderType).toUpperCase() : null,
+                mfe: deal.mfe !== undefined && deal.mfe !== null && Number.isFinite(Number(deal.mfe)) ? Number(deal.mfe) : null,
+                mae: deal.mae !== undefined && deal.mae !== null && Number.isFinite(Number(deal.mae)) ? Number(deal.mae) : null,
+                spreadAtOpen:
+                    deal.spreadAtOpen !== undefined && deal.spreadAtOpen !== null && Number.isFinite(Number(deal.spreadAtOpen))
+                        ? Number(deal.spreadAtOpen)
+                        : null,
+                slippagePips:
+                    deal.slippagePips !== undefined && deal.slippagePips !== null && Number.isFinite(Number(deal.slippagePips))
+                        ? Number(deal.slippagePips)
+                        : null,
+                trendM15: deal.trendM15 || null,
+                trendH1: deal.trendH1 || null,
+                trendH4: deal.trendH4 || null,
+                trendAlignment: deal.trendAlignment || null,
+                volatilityRegime: deal.volatilityRegime || null,
+                atrAtOpen:
+                    deal.atrAtOpen !== undefined && deal.atrAtOpen !== null && Number.isFinite(Number(deal.atrAtOpen))
+                        ? Number(deal.atrAtOpen)
+                        : null,
+                slToAtrRatio:
+                    deal.slToAtrRatio !== undefined && deal.slToAtrRatio !== null && Number.isFinite(Number(deal.slToAtrRatio))
+                        ? Number(deal.slToAtrRatio)
+                        : null,
+                extensionAtr:
+                    deal.extensionAtr !== undefined && deal.extensionAtr !== null && Number.isFinite(Number(deal.extensionAtr))
+                        ? Number(deal.extensionAtr)
+                        : null,
                 openTime: finalOpenTime,
                 closeTime: isOut || profit !== 0 ? dealTime : null,
                 session: this.computeCanonicalUtcSession(finalOpenTime),

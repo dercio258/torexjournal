@@ -1,4 +1,4 @@
-import { Controller, Get, Post, Patch, Param, Body, UseGuards, Request } from '@nestjs/common';
+import { Controller, Get, Post, Patch, Param, Body, Query, UseGuards, Request } from '@nestjs/common';
 import { AlertsService } from './alerts.service';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { ScoringService } from './scoring.service';
@@ -25,8 +25,14 @@ export class AlertsController {
     }
 
     @Get('score')
-    getScore(@Request() req) {
-        return this.scoringService.calculateHealthScore(req.user.id);
+    getScore(
+        @Request() req,
+        @Query('accountId') accountId?: string,
+        @Query('days') daysRaw?: string,
+    ) {
+        const parsedDays = daysRaw ? parseInt(daysRaw, 10) : 14;
+        const days = Number.isFinite(parsedDays) ? Math.max(7, Math.min(90, parsedDays)) : 14;
+        return this.scoringService.calculateHealthScore(req.user.id, { accountId, days });
     }
 
     @Patch(':id/resolve')

@@ -1,7 +1,8 @@
 import React, { useEffect, useState } from 'react';
-import { Star, Tag, Check, X } from 'lucide-react';
+import { Star, Tag, Check, X, FileBarChart2 } from 'lucide-react';
 import type { ReplayOrder } from '../../../schemas/backtestContracts';
 import type { OrderQuickTagPatch } from '../orderPreviewMath';
+import type { TradeCloseDiagnostic } from '../strategyReportEngine';
 import { useLocale } from '../../../context/LocaleContext';
 
 const DEFAULT_SETUPS = ['OB + FVG', 'Breakout', 'Sweep Liquidez', 'Pullback EMA'];
@@ -20,15 +21,19 @@ function normalizePsychChoice<T extends string>(
 
 interface PostTradeQuickTagCardProps {
     trade: ReplayOrder | null;
+    diagnostic?: TradeCloseDiagnostic | null;
     availableSetups?: string[];
     onSaveTag: (orderId: string, patch: OrderQuickTagPatch) => void;
+    onOpenSessionReport?: () => void;
     onDismiss: () => void;
 }
 
 export const PostTradeQuickTagCard: React.FC<PostTradeQuickTagCardProps> = ({
     trade,
+    diagnostic,
     availableSetups = [],
     onSaveTag,
+    onOpenSessionReport,
     onDismiss,
 }) => {
     const { locale } = useLocale();
@@ -90,26 +95,46 @@ export const PostTradeQuickTagCard: React.FC<PostTradeQuickTagCardProps> = ({
             <form onSubmit={handleSubmit} className="space-y-3">
                 {/* Header */}
                 <div className="flex items-start justify-between gap-2 border-b border-line pb-2">
-                    <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-fg-muted">
-                            <Tag size={11} className="text-accent-fg shrink-0" />
-                            <span>{isEn ? 'Post-Trade Tagging' : 'Tagging Rápido Pós-Trade'}</span>
+                    <div className="flex items-center gap-2.5 min-w-0">
+                        {/* Glossy 3D post-close emblem */}
+                        <div
+                            className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 shadow-md"
+                            style={{
+                                background: isWin
+                                    ? 'radial-gradient(circle at 30% 25%, #34d399, #059669)'
+                                    : 'radial-gradient(circle at 30% 25%, #fb7185, #e11d48)',
+                                boxShadow: 'inset 0 1px 1px rgba(255,255,255,0.45)',
+                            }}
+                        >
+                            <svg viewBox="0 0 24 24" className="w-4 h-4 text-white" fill="none" aria-hidden>
+                                {isWin ? (
+                                    <path d="M5 13l4 4L19 7" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" />
+                                ) : (
+                                    <path d="M12 6v7m0 4h.01" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" />
+                                )}
+                            </svg>
                         </div>
-                        <div className="flex items-center gap-2 mt-0.5 text-xs font-bold">
-                            <span className="font-mono text-fg">{trade.symbol}</span>
-                            <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                    trade.side === 'BUY'
-                                        ? 'bg-emerald-500/15 text-emerald-500'
-                                        : 'bg-rose-500/15 text-rose-500'
-                                }`}
-                            >
-                                {trade.side}
-                            </span>
-                            <span className={`font-mono ${isWin ? 'text-emerald-500' : 'text-rose-500'}`}>
-                                {isWin ? '+' : ''}${trade.pnl.toFixed(2)}
-                                {trade.rMultiple !== undefined ? ` (${trade.rMultiple >= 0 ? '+' : ''}${trade.rMultiple}R)` : ''}
-                            </span>
+                        <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-fg-muted">
+                                <Tag size={11} className="text-accent-fg shrink-0" />
+                                <span>{diagnostic ? diagnostic.badgeLabel : isEn ? 'Post-Trade Tagging' : 'Tagging Rápido Pós-Trade'}</span>
+                            </div>
+                            <div className="flex items-center gap-2 mt-0.5 text-xs font-bold">
+                                <span className="font-mono text-fg">{trade.symbol}</span>
+                                <span
+                                    className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                        trade.side === 'BUY'
+                                            ? 'bg-emerald-500/15 text-emerald-500'
+                                            : 'bg-rose-500/15 text-rose-500'
+                                    }`}
+                                >
+                                    {trade.side}
+                                </span>
+                                <span className={`font-mono ${isWin ? 'text-emerald-500' : 'text-rose-500'}`}>
+                                    {isWin ? '+' : ''}${trade.pnl.toFixed(2)}
+                                    {trade.rMultiple !== undefined ? ` (${trade.rMultiple >= 0 ? '+' : ''}${trade.rMultiple}R)` : ''}
+                                </span>
+                            </div>
                         </div>
                     </div>
                     <button
@@ -121,6 +146,23 @@ export const PostTradeQuickTagCard: React.FC<PostTradeQuickTagCardProps> = ({
                         <X size={14} />
                     </button>
                 </div>
+
+                {/* Instant Strategy Feedback Box (SL / TP / Manual) */}
+                {diagnostic && (
+                    <div
+                        className={`rounded-xl border p-2.5 space-y-1 ${
+                            diagnostic.tone === 'positive'
+                                ? 'border-emerald-500/25 bg-emerald-500/8'
+                                : diagnostic.tone === 'negative'
+                                  ? 'border-rose-500/25 bg-rose-500/8'
+                                  : 'border-amber-500/25 bg-amber-500/8'
+                        }`}
+                    >
+                        <div className="text-[11px] font-bold text-fg leading-snug">{diagnostic.headline}</div>
+                        <p className="text-[11px] text-fg-muted leading-snug">{diagnostic.strategyExplanation}</p>
+                        <p className="text-[10px] font-semibold text-accent-fg leading-snug">{diagnostic.nextCue}</p>
+                    </div>
+                )}
 
                 {/* Star Rating */}
                 <div className="flex items-center justify-between gap-2">
@@ -286,21 +328,35 @@ export const PostTradeQuickTagCard: React.FC<PostTradeQuickTagCardProps> = ({
                 />
 
                 {/* Actions */}
-                <div className="flex items-center justify-end gap-2 pt-1">
-                    <button
-                        type="button"
-                        onClick={onDismiss}
-                        className="px-3 py-1.5 rounded-lg bg-surface-2 hover:bg-surface-3 text-xs font-semibold text-fg-muted cursor-pointer transition-colors"
-                    >
-                        {isEn ? 'Skip' : 'Pular'}
-                    </button>
-                    <button
-                        type="submit"
-                        className="px-3.5 py-1.5 rounded-lg bg-accent hover:opacity-90 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer shadow-sm transition-opacity"
-                    >
-                        <Check size={13} />
-                        <span>{isEn ? 'Save Tag' : 'Salvar Tag'}</span>
-                    </button>
+                <div className="flex items-center justify-between gap-2 pt-1">
+                    {onOpenSessionReport ? (
+                        <button
+                            type="button"
+                            onClick={onOpenSessionReport}
+                            className="px-2.5 py-1.5 rounded-lg border border-accent/30 bg-accent/10 hover:bg-accent/18 text-[11px] font-bold text-accent-fg flex items-center gap-1 cursor-pointer transition-colors"
+                        >
+                            <FileBarChart2 size={13} />
+                            <span>{isEn ? 'Report' : 'Relatório'}</span>
+                        </button>
+                    ) : (
+                        <span />
+                    )}
+                    <div className="flex items-center gap-2">
+                        <button
+                            type="button"
+                            onClick={onDismiss}
+                            className="px-3 py-1.5 rounded-lg bg-surface-2 hover:bg-surface-3 text-xs font-semibold text-fg-muted cursor-pointer transition-colors"
+                        >
+                            {isEn ? 'Skip' : 'Pular'}
+                        </button>
+                        <button
+                            type="submit"
+                            className="px-3.5 py-1.5 rounded-lg bg-accent hover:opacity-90 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer shadow-sm transition-opacity"
+                        >
+                            <Check size={13} />
+                            <span>{isEn ? 'Save Tag' : 'Salvar Tag'}</span>
+                        </button>
+                    </div>
                 </div>
             </form>
         </div>

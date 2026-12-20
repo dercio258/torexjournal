@@ -478,6 +478,13 @@ export class AccountService {
         if (dto.broker !== undefined) account.broker = dto.broker.trim();
         if (dto.currency !== undefined) account.currency = dto.currency.toUpperCase();
         if (dto.propFirmRules !== undefined) account.propFirmRules = dto.propFirmRules;
+        if (dto.dayResetTimezone !== undefined) {
+            const cleanTz = dto.dayResetTimezone.trim();
+            if (cleanTz) account.dayResetTimezone = cleanTz.slice(0, 64);
+        }
+        if (dto.drawdownMode !== undefined) {
+            account.drawdownMode = dto.drawdownMode;
+        }
         if (dto.initialBalance !== undefined) {
             account.initialBalance = Number(dto.initialBalance);
         }

@@ -191,7 +191,7 @@ describe('Phase 2 Critical Automations, Billing & Consumer Fixes', () => {
         });
 
         expect(prevBasicSub.status).toBe(SubscriptionStatus.CANCELLED);
-        expect(h.removedJobs).toContain('renewal-sched:sub-basic-prev');
+        expect(h.removedJobs).toContain('renewal-sched__sub-basic-prev');
         expect(h.cacheManager.del).toHaveBeenCalledWith('user_plan_tier:user-upg');
 
         // Now test refund webhook on an ACTIVE subscription
@@ -211,8 +211,8 @@ describe('Phase 2 Critical Automations, Billing & Consumer Fixes', () => {
         });
 
         expect(activeSub.status).toBe(SubscriptionStatus.CANCELLED);
-        expect(h.removedJobs).toContain('exp-warn-sched:sub-pro-new');
-        expect(h.removedJobs).toContain('renewal-sched:sub-pro-new');
+        expect(h.removedJobs).toContain('exp-warn-sched__sub-pro-new');
+        expect(h.removedJobs).toContain('renewal-sched__sub-pro-new');
     });
 
     it('PlanPermissionService.getFullUserSubscription deterministically selects highest valid tier', async () => {

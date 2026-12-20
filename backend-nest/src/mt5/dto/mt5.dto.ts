@@ -244,6 +244,12 @@ export class CreateManualTradeDto {
     tp?: number;
 
     @IsOptional()
+    @Transform(trimStr)
+    @IsString()
+    @MaxLength(32)
+    closeReason?: string;
+
+    @IsOptional()
     @IsString()
     @MaxLength(64)
     openTime?: string;

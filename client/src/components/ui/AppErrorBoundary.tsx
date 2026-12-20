@@ -1,5 +1,6 @@
 import React from 'react';
 import { AlertTriangle, Home, RefreshCw, RotateCcw } from 'lucide-react';
+import { captureClientException } from '../../lib/sentry';
 
 interface AppErrorBoundaryState {
     hasError: boolean;
@@ -46,10 +47,14 @@ export class AppErrorBoundary extends React.Component<
         };
     }
 
-    componentDidCatch(error: unknown) {
+    componentDidCatch(error: unknown, errorInfo: React.ErrorInfo) {
         if (import.meta.env.DEV) {
-            console.error('[AppErrorBoundary]', error);
+            console.error('[AppErrorBoundary]', error, errorInfo);
         }
+        captureClientException(error, {
+            componentStack: errorInfo?.componentStack,
+            isChunkError: detectChunkError(error),
+        });
     }
 
     private handleRetryInline = () => {

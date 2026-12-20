@@ -57,6 +57,10 @@ export interface ReplayOrder {
         entryDriver?: string | null;
         riskComfort?: string | null;
     };
+    /** Pre-entry strategy checklist compliance & score (0..100). */
+    planFollowed?: boolean;
+    checklistScore?: number;
+    checklistCheckedRules?: string[];
 }
 
 export const TIMEFRAMES: Period[] = [

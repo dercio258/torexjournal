@@ -6,6 +6,7 @@ import {
     redactSensitiveMetadata,
     resolveErrorDomain,
 } from './error-sanitizer.util';
+import { captureBackendException } from './sentry.bootstrap';
 
 export type TechnicalErrorSeverity = 'critical' | 'error' | 'warning';
 export type TechnicalErrorStatus = 'OPEN' | 'RESOLVED';
@@ -271,6 +272,18 @@ export class TelemetryService {
         this.recentErrors.unshift(entry);
         if (this.recentErrors.length > MAX_ERROR_BUFFER) {
             this.recentErrors.length = MAX_ERROR_BUFFER;
+        }
+
+        // Capture background/worker errors (HTTP errors are captured by GenericExceptionFilter)
+        if (!entry.method && (entry.severity === 'critical' || entry.severity === 'error')) {
+            captureBackendException(new Error(entry.technicalMessage), {
+                errorRef: entry.errorRef,
+                domain: entry.domain,
+                severity: entry.severity,
+                userId: entry.userId,
+                correlationId: entry.correlationId,
+                meta: entry.meta,
+            });
         }
 
         void this.persistErrorLog(entry);

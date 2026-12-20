@@ -7,6 +7,8 @@ import api, {
     trySilentSessionRefresh,
 } from '../api';
 import { identifyUserOnTracker } from '../lib/tracking';
+import { resetPostHogUser } from '../lib/posthog';
+import { setClientSentryUser } from '../lib/sentry';
 import {
     isKnownSessionFlagSet,
     isStandalonePwaClient,
@@ -379,6 +381,8 @@ export const AuthProvider = ({ children }: { children: ReactNode }) => {
         });
         inFlightProfileRef.current = null;
         identifiedSessionRef.current = null;
+        resetPostHogUser();
+        setClientSentryUser(null);
         setTokenObj(null);
         setUserEmail(null);
         setUser(null);

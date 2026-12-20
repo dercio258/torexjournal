@@ -1,0 +1,114 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { appHref, type Locale } from '../data/site';
+
+interface Props {
+  locale: Locale;
+}
+
+const { locale } = Astro.props;
+const isEn = locale === 'en';
+
+const tracks = isEn
+  ? [
+      {
+        level: 'Foundation',
+        title: 'Trading Basics & Market Structure',
+        desc: 'Order types, liquidity sessions, spreads, risk-to-reward math, and building your first repeatable rulebook.',
+      },
+      {
+        level: 'Quantitative',
+        title: 'Journaling, Expectancy & MFE/MAE Mastery',
+        desc: 'How to audit win rate, profit factor, R-multiples, and exit efficiency to systematically cut leaks.',
+      },
+      {
+        level: 'Psychology',
+        title: 'Anti-Tilt & Prop Firm Risk Discipline',
+        desc: 'Structured daily drawdown routines, post-loss cooldown rules, and emotional check-ins that protect funded capital.',
+      },
+      {
+        level: 'Execution',
+        title: 'Systematic Backtesting & Playbook Validation',
+        desc: 'Run statistically meaningful 100-trade replay samples before scaling risk on live accounts.',
+      },
+    ]
+  : [
+      {
+        level: 'Base',
+        title: 'Fundamentos do Trading & Estrutura de Mercado',
+        desc: 'Tipos de ordens, sessões de liquidez, spreads, matemática de risco-retorno e construção do primeiro plano operacional.',
+      },
+      {
+        level: 'Quantitativo',
+        title: 'Diário de Trading, Expectativa & MFE/MAE',
+        desc: 'Como auditar Win Rate, Profit Factor, R-múltiplos e eficiência de saída para eliminar fugas de capital.',
+      },
+      {
+        level: 'Psicologia',
+        title: 'Anti-Tilt & Disciplina para Prop Firms',
+        desc: 'Rotinas de controlo de drawdown diário, pausas pós-perda e check-ins mentais para proteger contas financiadas.',
+      },
+      {
+        level: 'Execução',
+        title: 'Backtesting Sistemático & Validação de Playbooks',
+        desc: 'Como conduzir amostras de 100 operações no Market Replay antes de escalar risco em conta real.',
+      },
+    ];
+---
+
+<BaseLayout
+  title={isEn ? 'Torex University — Trading Education & Playbooks' : 'Torex University — Cursos, Playbooks e Educação de Trading'}
+  description={
+    isEn
+      ? 'Structured trading education, quantitative journaling playbooks, risk management rules, and practical guides on Torex University.'
+      : 'Cursos estruturados de trading, playbooks de diário quantitativo, gestão de risco e guias práticos na Torex University.'
+  }
+  locale={locale}
+  canonicalPath={isEn ? '/en/university' : '/universidade'}
+  ptPath="/universidade"
+  enPath="/en/university"
+  ogImage="/assets/seo/torex-university-academy.jpg"
+>
+  <section class="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
+    <div class="grid grid-cols-1 gap-10 lg:grid-cols-12 items-center">
+      <div class="lg:col-span-7">
+        <p class="text-xs font-bold uppercase tracking-widest text-emerald-400">TOREX UNIVERSITY</p>
+        <h1 class="mt-3 text-3xl sm:text-5xl font-black text-white">
+          {isEn ? 'Learn disciplined, data-driven trading' : 'Aprenda trading disciplinado e orientado a dados'}
+        </h1>
+        <p class="mt-4 text-sm sm:text-base text-slate-300 leading-relaxed">
+          {isEn
+            ? 'Move from guesswork to repeatable execution with playbooks, risk calculators, and quantitative review frameworks.'
+            : 'Saia do improviso para uma execução repetível com playbooks, calculadoras de risco e métodos de revisão quantitativa.'}
+        </p>
+        <div class="mt-7 flex flex-wrap gap-3">
+          <a
+            href={appHref('/register', locale)}
+            class="rounded-xl bg-emerald-500 px-6 py-3 text-sm font-bold text-slate-950 hover:bg-emerald-400"
+          >
+            {isEn ? 'Access Academy in App →' : 'Aceder à Academia no App →'}
+          </a>
+        </div>
+      </div>
+      <div class="lg:col-span-5">
+        <img
+          src="/assets/seo/torex-university-academy.jpg"
+          alt="Torex University"
+          width="800"
+          height="500"
+          class="w-full rounded-2xl border border-slate-800 object-cover"
+        />
+      </div>
+    </div>
+
+    <div class="mt-14 grid grid-cols-1 gap-5 sm:grid-cols-2">
+      {tracks.map((t) => (
+        <article class="rounded-2xl border border-slate-800 bg-[#070b14] p-6">
+          <span class="rounded-md bg-emerald-500/10 px-2.5 py-1 text-[11px] font-bold text-emerald-300">{t.level}</span>
+          <h2 class="mt-3 text-lg font-bold text-white">{t.title}</h2>
+          <p class="mt-2 text-xs sm:text-sm text-slate-300 leading-relaxed">{t.desc}</p>
+        </article>
+      ))}
+    </div>
+  </section>
+</BaseLayout>

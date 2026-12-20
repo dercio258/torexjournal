@@ -1,4 +1,4 @@
-import React, { memo, useMemo } from 'react';
+import React, { memo, useMemo, useState } from 'react';
 import {
     X,
     CheckCircle2,
@@ -17,10 +17,17 @@ import {
     Camera,
     AlertTriangle,
     Zap,
+    Flame,
+    ShieldCheck,
 } from 'lucide-react';
 import { SessionScreenshotItem } from '../types';
 import { buildMarketExecutionPreview } from '../../../schemas/backtestContracts';
 import { useLocale } from '../../../context/LocaleContext';
+import {
+    DEFAULT_PRE_ENTRY_RULES,
+    DisciplineStreakStats,
+    evaluatePreEntryChecklist,
+} from '../checklistDiscipline';
 
 export interface DrawnObjectItem {
     id: string;
@@ -68,7 +75,12 @@ interface RightSidePanelLayerProps {
     onSetSpread: (val: number) => void;
     onSetCommission: (val: number) => void;
     onSetJournalNotes: (val: string) => void;
-    onExecuteOrder: () => void;
+    onExecuteOrder: (compliance?: {
+        planFollowed?: boolean;
+        checklistScore?: number;
+        checklistCheckedRules?: string[];
+    }) => void;
+    disciplineStats?: DisciplineStreakStats;
     onSaveSession: () => void;
     onClearDrawings: () => void;
     onRemoveDrawingById?: (id: string) => void;
@@ -117,6 +129,7 @@ export const RightSidePanelLayer: React.FC<RightSidePanelLayerProps> = memo(({
     onSetCommission,
     onSetJournalNotes,
     onExecuteOrder,
+    disciplineStats,
     onSaveSession,
     onClearDrawings,
     onRemoveDrawingById,
@@ -131,6 +144,44 @@ export const RightSidePanelLayer: React.FC<RightSidePanelLayerProps> = memo(({
 }) => {
     const { locale } = useLocale();
     const isEn = locale === 'en';
+    const [checklistEnabled, setChecklistEnabled] = useState<boolean>(() => {
+        try {
+            return localStorage.getItem('torex_replay_checklist_enabled_v1') !== 'false';
+        } catch (_) {
+            return true;
+        }
+    });
+    const [checkedRules, setCheckedRules] = useState<string[]>([]);
+
+    const toggleChecklistEnabled = () => {
+        setChecklistEnabled((prev) => {
+            const next = !prev;
+            try {
+                localStorage.setItem('torex_replay_checklist_enabled_v1', String(next));
+            } catch (_) {}
+            return next;
+        });
+    };
+
+    const toggleRule = (ruleId: string) => {
+        setCheckedRules((prev) => (prev.includes(ruleId) ? prev.filter((id) => id !== ruleId) : [...prev, ruleId]));
+    };
+
+    const allRulesChecked = checkedRules.length === DEFAULT_PRE_ENTRY_RULES.length;
+
+    const handleSubmitOrderWithChecklist = () => {
+        const evaluated = evaluatePreEntryChecklist(checklistEnabled, checkedRules, DEFAULT_PRE_ENTRY_RULES.length);
+        onExecuteOrder(
+            checklistEnabled
+                ? {
+                      planFollowed: evaluated.planFollowed,
+                      checklistScore: evaluated.checklistScore,
+                      checklistCheckedRules: [...checkedRules],
+                  }
+                : undefined
+        );
+        setCheckedRules([]);
+    };
 
     const executionPreview = useMemo(() => {
         const parsedEntry = parseFloat(limitEntryPrice);
@@ -589,10 +640,89 @@ export const RightSidePanelLayer: React.FC<RightSidePanelLayerProps> = memo(({
                                 )}
                             </div>
 
+                            {/* Pre-Entry Strategy Checklist + Live Discipline Streak */}
+                            <div className="rounded-xl border border-line bg-surface-2/60 p-2.5 space-y-2">
+                                <div className="flex items-center justify-between gap-2">
+                                    <button
+                                        type="button"
+                                        onClick={toggleChecklistEnabled}
+                                        className="flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wider text-fg cursor-pointer"
+                                    >
+                                        <ShieldCheck
+                                            size={13}
+                                            className={checklistEnabled ? 'text-emerald-500' : 'text-fg-subtle'}
+                                        />
+                                        <span>{isEn ? 'Pre-Entry Checklist' : 'Checklist Pré-Entrada'}</span>
+                                    </button>
+                                    {disciplineStats && disciplineStats.trackedCount > 0 ? (
+                                        <span
+                                            className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-bold ${
+                                                disciplineStats.currentStreak >= 2
+                                                    ? 'bg-amber-500/15 text-amber-500 border border-amber-500/30'
+                                                    : 'bg-surface-3 text-fg-muted'
+                                            }`}
+                                            title={
+                                                isEn
+                                                    ? `In-plan streak: ${disciplineStats.currentStreak} | Compliance: ${disciplineStats.disciplineRatePct}%`
+                                                    : `Sequência no plano: ${disciplineStats.currentStreak} | Disciplina: ${disciplineStats.disciplineRatePct}%`
+                                            }
+                                        >
+                                            <Flame size={10} />
+                                            <span>
+                                                {disciplineStats.currentStreak > 0
+                                                    ? `${disciplineStats.currentStreak}x`
+                                                    : `${disciplineStats.disciplineRatePct ?? 0}%`}
+                                            </span>
+                                        </span>
+                                    ) : (
+                                        <button
+                                            type="button"
+                                            onClick={toggleChecklistEnabled}
+                                            className="text-[10px] font-semibold text-fg-subtle hover:text-fg cursor-pointer"
+                                        >
+                                            {checklistEnabled ? (isEn ? 'On' : 'Ativo') : isEn ? 'Off' : 'Oculto'}
+                                        </button>
+                                    )}
+                                </div>
+
+                                {checklistEnabled && (
+                                    <div className="space-y-1">
+                                        {DEFAULT_PRE_ENTRY_RULES.map((rule) => {
+                                            const checked = checkedRules.includes(rule.id);
+                                            return (
+                                                <label
+                                                    key={rule.id}
+                                                    className={`flex items-center gap-2 px-2 py-1 rounded-lg text-[11px] cursor-pointer transition-colors ${
+                                                        checked
+                                                            ? 'bg-emerald-500/12 text-fg font-semibold'
+                                                            : 'hover:bg-surface-3/60 text-fg-muted'
+                                                    }`}
+                                                >
+                                                    <input
+                                                        type="checkbox"
+                                                        checked={checked}
+                                                        onChange={() => toggleRule(rule.id)}
+                                                        className="rounded accent-emerald-500 cursor-pointer"
+                                                    />
+                                                    <span className="truncate">{isEn ? rule.labelEn : rule.labelPt}</span>
+                                                </label>
+                                            );
+                                        })}
+                                        {!allRulesChecked && (
+                                            <div className="text-[10px] text-amber-500/90 font-medium px-1 pt-0.5">
+                                                {isEn
+                                                    ? `${DEFAULT_PRE_ENTRY_RULES.length - checkedRules.length} rule(s) unchecked — entry will be flagged off-plan.`
+                                                    : `${DEFAULT_PRE_ENTRY_RULES.length - checkedRules.length} regra(s) pendente(s) — entrada será marcada fora do plano.`}
+                                            </div>
+                                        )}
+                                    </div>
+                                )}
+                            </div>
+
                             <button
                                 type="button"
                                 disabled={!executionPreview.valid}
-                                onClick={onExecuteOrder}
+                                onClick={handleSubmitOrderWithChecklist}
                                 className={`w-full py-2.5 rounded-xl font-bold text-xs text-white shadow-md cursor-pointer transition-transform active:scale-98 disabled:opacity-40 disabled:cursor-not-allowed ${
                                     orderSide === 'BUY' ? 'bg-emerald-600 hover:bg-emerald-500' : 'bg-rose-600 hover:bg-rose-500'
                                 }`}

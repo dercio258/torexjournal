@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import { getCorrelationId } from '../observability/correlation.context';
 import { TelemetryService } from '../observability/telemetry.service';
 import { formatErrorDetails } from '../observability/error-formatter';
+import { captureBackendException } from '../observability/sentry.bootstrap';
 import {
     SUPPORT_EMAIL,
     sanitizePublicErrorResponse,
@@ -456,6 +457,23 @@ export class GenericExceptionFilter implements ExceptionFilter {
                 correlationId,
                 meta: {
                     domainLabel: sanitized.domainLabel,
+                },
+            });
+        }
+
+        if (status >= 500 || (isApiRoute && sanitized.wasSanitized)) {
+            captureBackendException(exception, {
+                errorRef: sanitized.errorRef,
+                domain: sanitized.domainCode,
+                severity: status >= 500 ? 'critical' : 'error',
+                statusCode: status,
+                method: request.method,
+                path: cleanPath,
+                userId: reqUserId ? String(reqUserId) : null,
+                correlationId,
+                meta: {
+                    domainLabel: sanitized.domainLabel,
+                    errorCode,
                 },
             });
         }

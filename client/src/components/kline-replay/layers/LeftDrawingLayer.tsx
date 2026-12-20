@@ -105,12 +105,13 @@ const TOOL_GROUPS: Record<string, DrawingToolOption[]> = {
         { id: 'triangle', label: 'Triangle (Triângulo)', labelEn: 'Triangle', iconType: 'triangle' },
     ],
     text: [
-        { id: 'tvTextAnnotation', label: 'BOS (Break of Structure)', labelEn: 'BOS (Break of Structure)', section: 'SMC & TEXTO', sectionEn: 'SMC & TEXT', extendData: 'BOS', extendDataEn: 'BOS', iconType: 'text_badge' },
+        { id: 'tvTextAnnotation', label: 'Comentário / Nota no Gráfico', labelEn: 'Chart Comment / Note', section: 'COMENTÁRIOS & SMC', sectionEn: 'COMMENTS & SMC', extendData: 'Comentário', extendDataEn: 'Comment', iconType: 'text_badge' },
+        { id: 'tvPriceCallout', label: 'Callout c/ Preço (Caixa + Seta)', labelEn: 'Price Callout (Box + Arrow)', extendData: 'Zona Chave', extendDataEn: 'Key Zone', iconType: 'callout' },
+        { id: 'tvTextAnnotation', label: 'BOS (Break of Structure)', labelEn: 'BOS (Break of Structure)', section: 'TAGS SMC', sectionEn: 'SMC TAGS', extendData: 'BOS', extendDataEn: 'BOS', iconType: 'text_badge' },
         { id: 'tvTextAnnotation', label: 'CHoCH (Change of Character)', labelEn: 'CHoCH (Change of Character)', extendData: 'CHoCH', extendDataEn: 'CHoCH', iconType: 'text_badge' },
         { id: 'tvTextAnnotation', label: 'FVG (Fair Value Gap)', labelEn: 'FVG (Fair Value Gap)', extendData: 'FVG', extendDataEn: 'FVG', iconType: 'text_badge' },
         { id: 'tvTextAnnotation', label: 'Order Block (OB Institucional)', labelEn: 'Order Block (Institutional OB)', extendData: 'OB', extendDataEn: 'OB', iconType: 'text_badge' },
         { id: 'tvTextAnnotation', label: 'Liquidez ($$$ Sweep)', labelEn: 'Liquidity ($$$ Sweep)', extendData: '$$$ Liquidez', extendDataEn: '$$$ Liquidity', iconType: 'text_badge' },
-        { id: 'tvPriceCallout', label: 'Callout c/ Preço (Caixa + Seta)', labelEn: 'Price Callout (Box + Arrow)', section: 'CALLOUTS', sectionEn: 'CALLOUTS', extendData: 'Zona Chave', extendDataEn: 'Key Zone', iconType: 'callout' },
     ],
     emoji: [
         { id: 'tvEmojiMarker', label: '🎯 Alvo / Entrada Sniper', labelEn: '🎯 Target / Sniper Entry', section: 'MARCADORES', sectionEn: 'MARKERS', extendData: '🎯', iconType: 'emoji' },
@@ -379,7 +380,7 @@ export const LeftDrawingLayer: React.FC<LeftDrawingLayerProps> = memo(({
         return ['segment', 'tvHorizontalSegment', 'fibonacciLine', 'tvLongPosition', 'rect'];
     });
     const [showFavBar, setShowFavBar] = useState<boolean>(false);
-    const [customText, setCustomText] = useState<string>('BOS');
+    const [customText, setCustomText] = useState<string>('');
     const sidebarRef = useRef<HTMLDivElement | null>(null);
 
     // Close flyout when user clicks outside (e.g. directly on the chart canvas),
@@ -629,18 +630,27 @@ export const LeftDrawingLayer: React.FC<LeftDrawingLayerProps> = memo(({
                                     type="text"
                                     value={customText}
                                     onChange={e => setCustomText(e.target.value)}
-                                    placeholder={isEn ? 'Type your note...' : 'Digite sua nota...'}
+                                    onKeyDown={e => {
+                                        if (e.key === 'Enter') {
+                                            e.preventDefault();
+                                            const txt = customText.trim() || (isEn ? 'Comment' : 'Comentário');
+                                            onSelectDrawingTool('tvTextAnnotation', txt, `${isEn ? 'Comment' : 'Comentário'}: ${txt}`, true);
+                                            setActiveToolGroup(null);
+                                        }
+                                    }}
+                                    placeholder={isEn ? 'Type your comment & press Enter...' : 'Digite seu comentário e Enter...'}
                                     className="flex-1 px-2 py-1 rounded border border-line bg-surface-2 text-xs text-fg focus:outline-none focus:border-accent"
                                 />
                                 <button
+                                    type="button"
                                     onClick={() => {
-                                        const txt = customText.trim() || (isEn ? 'Note' : 'Nota');
-                                        onSelectDrawingTool('tvTextAnnotation', txt, `${isEn ? 'Text' : 'Texto'}: ${txt}`, true);
+                                        const txt = customText.trim() || (isEn ? 'Comment' : 'Comentário');
+                                        onSelectDrawingTool('tvTextAnnotation', txt, `${isEn ? 'Comment' : 'Comentário'}: ${txt}`, true);
                                         setActiveToolGroup(null);
                                     }}
                                     className="px-2.5 py-1 rounded bg-accent text-accent-on text-xs font-bold cursor-pointer hover:opacity-95"
                                 >
-                                    {isEn ? 'Apply' : 'Usar'}
+                                    {isEn ? 'Place' : 'Colocar'}
                                 </button>
                             </div>
                         </div>

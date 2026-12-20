@@ -1,12 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ChevronDown, ChevronRight, Layers, Play, SlidersHorizontal, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, Crown, Layers, Play, SlidersHorizontal, X } from 'lucide-react';
 import { Button } from '../ui/Button';
 import { Field, inputCls, Toggle } from './primitives';
 import { useBacktestWorkspace } from '../../pages/backtesting/BacktestWorkspaceContext';
 import { prefetchSessionViaSharedDemoAccount } from '../../services/historicalBatchCache';
+import { useAuth } from '../../context/AuthContext';
 import { useLocale } from '../../context/LocaleContext';
 import { cn } from '../../lib/cn';
+import {
+    BASIC_BACKTEST_MAX_SESSIONS,
+    canCreateNewBacktestSession,
+    openWorkspacePlansModal,
+} from '../../lib/planGate';
 
 const QUICK_TIMEFRAMES = ['1m', '5m', '15m', '1h', '4h', 'D'] as const;
 const QUICK_SYMBOLS = ['XAUUSD', 'EURUSD', 'NAS100', 'GBPUSD', 'BTCUSD', 'US30'] as const;
@@ -38,9 +44,11 @@ export const QuickSessionModal: React.FC<QuickSessionModalProps> = ({
     onClose,
 }) => {
     const navigate = useNavigate();
+    const { user } = useAuth();
     const { locale } = useLocale();
     const isEn = locale === 'en';
     const { strategies, sessions, createStrategy, createSession } = useBacktestWorkspace();
+    const canCreateSession = canCreateNewBacktestSession(user?.tier, sessions.length);
 
     const [strategyId, setStrategyId] = useState<string>(
         () => initialStrategyId || strategies[0]?.id || ''
@@ -104,6 +112,14 @@ export const QuickSessionModal: React.FC<QuickSessionModalProps> = ({
 
     const handleLaunch = (e: React.FormEvent) => {
         e.preventDefault();
+        if (!canCreateSession) {
+            onClose();
+            openWorkspacePlansModal('backtest_session_limit', {
+                usedSessions: sessions.length,
+                maxSessions: BASIC_BACKTEST_MAX_SESSIONS,
+            });
+            return;
+        }
         if (submitting || !validDates || !validRisk) return;
         setSubmitting(true);
 
@@ -200,6 +216,54 @@ export const QuickSessionModal: React.FC<QuickSessionModalProps> = ({
                 </header>
 
                 <form onSubmit={handleLaunch} className="space-y-4 p-5">
+                    {!canCreateSession ? (
+                        <div className="space-y-4 py-2 text-center">
+                            <div className="mx-auto flex h-11 w-11 items-center justify-center rounded-2xl border border-amber-500/30 bg-amber-500/15 text-amber-400">
+                                <Crown size={20} />
+                            </div>
+                            <div className="space-y-1">
+                                <h3 className="text-sm font-bold text-fg">
+                                    {isEn
+                                        ? 'Basic Plan Test Limit Reached (1/1)'
+                                        : 'Limite de Teste do Plano Básico Atingido (1/1)'}
+                                </h3>
+                                <p className="text-xs leading-relaxed text-fg-muted">
+                                    {isEn
+                                        ? 'Your Basic plan includes 1 real Backtest/Replay test session. Upgrade to Pro or Premium for unlimited sessions, or open/delete your current session.'
+                                        : 'O plano Básico inclui 1 sessão real de Backtest/Replay para testes. Atualize para Pro ou Premium para criar sessões ilimitadas, ou abra/exclua a sua sessão atual.'}
+                                </p>
+                            </div>
+                            <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                                {sessions[0] && (
+                                    <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="sm"
+                                        icon={<Play size={12} fill="currentColor" />}
+                                        onClick={() => {
+                                            onClose();
+                                            navigate(`/backtesting/replay/${sessions[0].id}`);
+                                        }}
+                                    >
+                                        {isEn ? 'Open Current Session' : 'Abrir Sessão Atual'}
+                                    </Button>
+                                )}
+                                <Button
+                                    type="button"
+                                    variant="brand"
+                                    size="sm"
+                                    icon={<Crown size={13} />}
+                                    onClick={() => {
+                                        onClose();
+                                        openWorkspacePlansModal('backtest_session_limit');
+                                    }}
+                                >
+                                    {isEn ? 'Upgrade to Pro' : 'Atualizar para Pro'}
+                                </Button>
+                            </div>
+                        </div>
+                    ) : (
+                        <>
                     {/* 1. Playbook */}
                     {strategies.length > 0 ? (
                         <Field label={isEn ? '1. Playbook' : '1. Estratégia'} htmlFor="qs-strategy">
@@ -400,6 +464,8 @@ export const QuickSessionModal: React.FC<QuickSessionModalProps> = ({
                             </Button>
                         </div>
                     </footer>
+                        </>
+                    )}
                 </form>
             </div>
         </div>

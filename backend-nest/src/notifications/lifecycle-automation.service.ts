@@ -7,7 +7,7 @@ import {
     Optional,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { In, MoreThanOrEqual, Repository } from 'typeorm';
+import { Between, In, MoreThanOrEqual, Repository } from 'typeorm';
 import { OnEvent } from '@nestjs/event-emitter';
 import {
     CrmSystemTemplateEntity,
@@ -29,6 +29,7 @@ import {
 import { isUserSuppressedForChannel } from '../email/email-deliverability.util';
 import { EmailAccentTone } from '../email/templates/types';
 import { AlertsService } from '../alerts/alerts.service';
+import { ScoringService } from '../alerts/scoring.service';
 import { AlertSeverity, AlertType } from '../alerts/alert.entity';
 import { NotificationsService } from './notifications.service';
 import { NotificationType } from './notification.entity';
@@ -37,6 +38,29 @@ import { PushSubscriptionEntity } from './push/push-subscription.entity';
 import { PushDeliveryLogEntity } from './push/push-delivery-log.entity';
 import { RedisSecurityService } from '../common/security/redis-security.service';
 import { resolveUserPaymentRegion } from './geo-payment.util';
+import {
+    evaluateTradingCoachSignals,
+    formatScoreDelta,
+    formatSignedUsd,
+    summarizePostImportBatch,
+    TradingCoachEvaluationResult,
+    TradingCoachScoreSnapshot,
+} from './trading-coach-evaluator.util';
+import {
+    chooseStaggeredExternalChannels,
+    claimAutomatedChannelCooldown,
+    getLastExternalChannel,
+    isAutomatedChannelInCooldown,
+    markAutomatedChannelSent,
+    PUSH_FIRST_STAGGER_KEYS,
+    recordLastExternalChannel,
+    URGENT_MULTI_CHANNEL_KEYS,
+} from './channel-cadence.util';
+import {
+    pickPersonalAdvisorForUser,
+    resolveSenderIdentity,
+} from '../email/email-sender-identity.util';
+import { buildSubtleOnboardingProfile } from './onboarding-personalization.util';
 
 export interface DefaultCrmTemplateSeed {
     key: string;
@@ -97,6 +121,29 @@ export const CRM_TEMPLATE_VARIABLES: Array<{ token: string; description: string;
     { token: '{{targetPlan}}', description: 'Plano do checkout pendente', sample: 'Pro' },
     { token: '{{targetTier}}', description: 'Tier do checkout pendente', sample: 'PRO' },
     { token: '{{targetCycle}}', description: 'Ciclo do checkout pendente', sample: 'MONTHLY' },
+    { token: '{{consistencyScore}}', description: 'Pontuação de consistência (0-100)', sample: '84' },
+    { token: '{{consistencyGrade}}', description: 'Grau de consistência (A+ a D)', sample: 'A' },
+    { token: '{{consistencyDelta}}', description: 'Evolução da consistência vs. 30 dias', sample: '+9 pts' },
+    { token: '{{withTrendWinRate}}', description: 'Taxa de acerto a favor da tendência', sample: '68%' },
+    { token: '{{counterTrendWinRate}}', description: 'Taxa de acerto contra a tendência', sample: '29%' },
+    { token: '{{counterTrendPnlUsd}}', description: 'Resultado líquido contra a tendência', sample: '-$340.50' },
+    { token: '{{withTrendCount}}', description: 'Trades a favor da tendência no período', sample: '6' },
+    { token: '{{volatilityRegime}}', description: 'Regime de volatilidade predominante', sample: 'HIGH' },
+    { token: '{{highVolCount}}', description: 'Trades em alta volatilidade', sample: '3' },
+    { token: '{{avgSlToAtr}}', description: 'Relação média entre Stop Loss e ATR', sample: '0.52' },
+    { token: '{{avgExtensionAtr}}', description: 'Extensão média da entrada em ATR', sample: '2.35' },
+    { token: '{{slViolationCount}}', description: 'Quantidade de violações de Stop Loss', sample: '3' },
+    { token: '{{slViolationCostUsd}}', description: 'Custo financeiro de mexer no Stop Loss', sample: '-$415.00' },
+    { token: '{{avgExitEfficiency}}', description: 'Eficiência média de saída manual', sample: '31%' },
+    { token: '{{topSymbol}}', description: 'Ativo com maior volume no período', sample: 'XAUUSD' },
+    { token: '{{primaryFocusNote}}', description: 'Foco principal de melhoria da semana', sample: 'evitar entradas contra a tendência de H1/H4 em alta volatilidade' },
+    { token: '{{senderName}}', description: 'Nome do membro da equipa (Dércio ou Helidio)', sample: 'Helidio Cossa' },
+    { token: '{{senderFirstName}}', description: 'Primeiro nome do especialista (Dércio ou Helidio)', sample: 'Helidio' },
+    { token: '{{senderRole}}', description: 'Função do membro da equipa', sample: 'Equipa Torex Journal' },
+    { token: '{{senderEmail}}', description: 'Endereço direto de resposta', sample: 'helidio@torexjournal.com' },
+    { token: '{{onboardingMarketLabel}}', description: 'Mercado principal escolhido no onboarding', sample: 'Forex e Ouro' },
+    { token: '{{onboardingPainHook}}', description: 'Contexto sutil ligado ao perfil de trading', sample: 'em muitos dias difíceis, o que mais pesa é repetir decisões sob pressão' },
+    { token: '{{onboardingSolutionHint}}', description: 'Solução prática alinhada ao perfil', sample: 'organizar automaticamente as execuções para ver onde cada sessão entrega resultado' },
 ];
 
 export const DEFAULT_CRM_SYSTEM_TEMPLATES: DefaultCrmTemplateSeed[] = [
@@ -639,7 +686,7 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES: DefaultCrmTemplateSeed[] = [
         triggerValue: 1,
         cooldownHours: 18,
         enabled: true,
-        sendEmail: true,
+        sendEmail: false,
         sendPush: true,
         sendInApp: true,
         tone: 'crimson',
@@ -766,6 +813,351 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES: DefaultCrmTemplateSeed[] = [
         pushBody: 'Faltam notas em {{tradesCount}} operações. Leva 2 minutos para completar.',
         ctaLabel: 'Preencher diário',
         ctaUrl: '/journal',
+    },
+    {
+        key: 'COUNTER_TREND_LEAK_ALERT',
+        name: 'Tendência — Alerta de Entradas Contra H1/H4',
+        description:
+            'Enviado quando há 3+ trades seguidos contra a tendência ou queda de desempenho operando contra H1/H4.',
+        category: 'TRADING_COACH',
+        triggerUnit: 'trades',
+        triggerValue: 3,
+        cooldownHours: 72,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'amber',
+        subject: '{{userName}}, operar contra a tendência está a custar {{counterTrendPnlUsd}}',
+        eyebrow: 'Análise de tendência',
+        headline: 'A favor vs. contra a tendência nos últimos 7 dias',
+        body: 'Nos últimos 7 dias em {{topSymbol}}, as suas entradas a favor da tendência registaram {{withTrendWinRate}} de acerto, contra {{counterTrendWinRate}} ao operar contra H1/H4 (impacto de {{counterTrendPnlUsd}}).\nFoco prático: {{primaryFocusNote}}.',
+        pushTitle: 'Alerta de tendência em {{topSymbol}}',
+        pushBody: 'Contra H1/H4: {{counterTrendWinRate}} de acerto ({{counterTrendPnlUsd}}). Veja o comparativo.',
+        ctaLabel: 'Ver análise de tendência',
+        ctaUrl: '/reports',
+    },
+    {
+        key: 'WITH_TREND_EDGE_REINFORCEMENT',
+        name: 'Tendência — Reforço Positivo a Favor do Fluxo',
+        description:
+            'Enviado após 5+ trades a favor da tendência na semana com taxa de acerto igual ou superior a 60% e lucro líquido.',
+        category: 'TRADING_COACH',
+        triggerUnit: 'trades',
+        triggerValue: 5,
+        cooldownHours: 168,
+        enabled: true,
+        sendEmail: true,
+        sendPush: false,
+        sendInApp: true,
+        tone: 'emerald',
+        subject: 'Boa leitura de fluxo em {{topSymbol}} ({{withTrendWinRate}} de acerto), {{userName}}',
+        eyebrow: 'Ponto forte confirmado',
+        headline: 'A sua vantagem aparece quando opera a favor de H1/H4',
+        body: 'Nesta semana você fechou {{withTrendCount}} operações a favor da tendência com {{withTrendWinRate}} de acerto em {{topSymbol}}.\nReforce esse padrão validando variações de entrada e gestão de alvo no Backtesting antes de aumentar o risco.',
+        pushTitle: 'Ponto forte em {{topSymbol}}',
+        pushBody: '{{withTrendCount}} trades a favor da tendência com {{withTrendWinRate}} de acerto.',
+        ctaLabel: 'Validar no Backtesting',
+        ctaUrl: '/backtesting',
+    },
+    {
+        key: 'TIGHT_SL_ATR_STOPOUT_ALERT',
+        name: 'Volatilidade — Stop Loss Curto Face ao ATR',
+        description:
+            'Disparado quando há 2+ saídas por Stop Loss em alta volatilidade com distância inferior a 0.7x ATR.',
+        category: 'TRADING_COACH',
+        triggerUnit: 'trades',
+        triggerValue: 2,
+        cooldownHours: 72,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'amber',
+        subject: '{{userName}}, o seu Stop Loss em {{symbol}} está dentro do ruído do ATR',
+        eyebrow: 'Calibração de risco',
+        headline: 'Stops curtos demais em regime de volatilidade {{volatilityRegime}}',
+        body: 'Nas suas últimas saídas por stop em {{symbol}}, a distância média foi de apenas {{avgSlToAtr}}x ATR em alta volatilidade ({{highVolCount}} trades nesse regime).\nQuando o stop fica abaixo de 0.7x ATR, a oscilação normal do preço encerra boas leituras antes da hora. Revise a calibração nos relatórios.',
+        pushTitle: 'Stop curto em {{symbol}} ({{avgSlToAtr}}x ATR)',
+        pushBody: 'A volatilidade {{volatilityRegime}} está a acionar os seus stops por ruído.',
+        ctaLabel: 'Rever relatórios de risco',
+        ctaUrl: '/reports',
+    },
+    {
+        key: 'FOMO_EXTENDED_ENTRY_ALERT',
+        name: 'Execução — Entradas Esticadas (FOMO)',
+        description:
+            'Enviado quando há 2+ perdas na semana abrindo posição muito longe da média (> 2.0x ATR).',
+        category: 'TRADING_COACH',
+        triggerUnit: 'trades',
+        triggerValue: 2,
+        cooldownHours: 48,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'amber',
+        subject: 'Entradas esticadas em {{symbol}} ({{avgExtensionAtr}}x ATR), {{userName}}',
+        eyebrow: 'Timing de entrada',
+        headline: 'Cuidado ao perseguir o preço longe da média',
+        body: 'Identificamos entradas com perda abertas em média a {{avgExtensionAtr}}x ATR de distância da média em {{symbol}}.\nEntrar esticado reduz o espaço até ao alvo e aumenta o drawdown inicial. Peça à Torex AI um diagnóstico das suas últimas entradas para definir gatilhos de pullback.',
+        pushTitle: 'Entrada esticada detetada em {{symbol}}',
+        pushBody: 'Média de {{avgExtensionAtr}}x ATR nas perdas recentes. Veja com a Torex AI.',
+        ctaLabel: 'Rever com a Torex AI',
+        ctaUrl: '/torex-ai',
+    },
+    {
+        key: 'SL_VIOLATION_COST_ALERT',
+        name: 'Stop Loss — Custo de Alargar ou Remover o Stop',
+        description:
+            'Alerta imediato em Push/In-App ao alargar ou remover Stop Loss, e por e-mail quando há remoção ou reincidência.',
+        category: 'TRADING_COACH',
+        triggerUnit: 'event',
+        triggerValue: 1,
+        cooldownHours: 48,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'crimson',
+        subject: '{{userName}}, mexer no Stop Loss custou {{slViolationCostUsd}} ({{slViolationCount}} trades)',
+        eyebrow: 'Disciplina de execução',
+        headline: 'O custo real de alargar ou remover o Stop Loss',
+        body: 'Detetámos {{slViolationCount}} operação(ões) em que o Stop Loss foi afastado ou removido em {{symbol}}, somando um impacto de {{slViolationCostUsd}}.\nAceitar o risco planeado na abertura protege o saldo e mantém a sua consistência ({{consistencyScore}}/100) estável no longo prazo.',
+        pushTitle: 'Stop Loss alterado em {{symbol}}',
+        pushBody: '{{slViolationCount}} violação(ões) recente(s) com impacto de {{slViolationCostUsd}}.',
+        ctaLabel: 'Analisar execução',
+        ctaUrl: '/reports',
+    },
+    {
+        key: 'EARLY_MANUAL_EXIT_PROFIT_LEAK',
+        name: 'Gestão de Saída — Fechos Manuais Antecipados',
+        description:
+            'Enviado quando 3+ trades vencedores são fechados manualmente com eficiência de saída abaixo de 40%.',
+        category: 'TRADING_COACH',
+        triggerUnit: 'trades',
+        triggerValue: 3,
+        cooldownHours: 120,
+        enabled: true,
+        sendEmail: true,
+        sendPush: false,
+        sendInApp: true,
+        tone: 'blue',
+        subject: '{{userName}}, está a deixar lucro na mesa em {{topSymbol}} ({{avgExitEfficiency}} de eficiência)',
+        eyebrow: 'Gestão de alvos',
+        headline: 'Saídas manuais estão a encerrar ganhos cedo demais',
+        body: 'Nos seus últimos trades positivos fechados manualmente, a eficiência média de saída ficou em {{avgExitEfficiency}} em {{topSymbol}}.\nAvalie usar realização parcial ou proteção no ponto de entrada para capturar mais movimento sem ansiedade.',
+        pushTitle: 'Eficiência de saída em {{avgExitEfficiency}}',
+        pushBody: 'Revise as suas saídas manuais recentes em {{topSymbol}}.',
+        ctaLabel: 'Ver operações fechadas',
+        ctaUrl: '/trades',
+    },
+    {
+        key: 'NEWS_BLACKOUT_GUARDRAIL_DIGEST',
+        name: 'Proteção de Notícias — Operação em Janela de Alto Impacto',
+        description:
+            'Enviado quando uma nova operação é aberta dentro da janela de proteção de notícia económica de alto impacto.',
+        category: 'TRADING_COACH',
+        triggerUnit: 'event',
+        triggerValue: 1,
+        cooldownHours: 48,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'crimson',
+        subject: 'Trade aberto durante {{eventTitle}} ({{eventCurrency}}) em {{symbol}}',
+        eyebrow: 'Proteção de notícias',
+        headline: 'Abertura registada perto de notícia de alto impacto',
+        body: 'Registámos a abertura de uma operação em {{symbol}} na janela de {{eventTitle}} ({{eventCurrency}}, {{eventTime}}).\nNotícias de alto impacto aumentam spreads e derrapagem. Ajuste os seus limites de proteção de notícias nas configurações da conta se preferir bloquear esse horário.',
+        pushTitle: 'Alerta de notícia em {{symbol}}',
+        pushBody: 'Operação aberta perto de {{eventTitle}} ({{eventCurrency}} às {{eventTime}}).',
+        ctaLabel: 'Ajustar configurações',
+        ctaUrl: '/configuration',
+    },
+    {
+        key: 'WEEKLY_PERFORMANCE_PULSE',
+        name: 'Pulso Semanal — Consistência, Tendência e Foco',
+        description:
+            'Resumo semanal automático enviado ao domingo para contas com pelo menos 1 operação fechada nos últimos 7 dias.',
+        category: 'TRADING_COACH',
+        triggerUnit: 'days',
+        triggerValue: 7,
+        cooldownHours: 144,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'blue',
+        subject: 'Seu pulso semanal: consistência {{consistencyScore}}/100 ({{consistencyGrade}}), {{userName}}',
+        eyebrow: 'Resumo semanal',
+        headline: 'Nota {{consistencyGrade}} ({{consistencyDelta}} vs. 30 dias)',
+        body: 'Resumo da semana em {{topSymbol}}: {{tradesCount}} trades fechados ({{winRate}} de acerto). A favor da tendência: {{withTrendWinRate}} | Contra H1/H4: {{counterTrendWinRate}} ({{counterTrendPnlUsd}}).\nViolações de Stop Loss: {{slViolationCount}} ({{slViolationCostUsd}}). Foco único para a próxima semana: {{primaryFocusNote}}.',
+        pushTitle: 'Seu pulso semanal chegou ({{consistencyGrade}})',
+        pushBody: 'Consistência {{consistencyScore}}/100 ({{consistencyDelta}}). Confira o seu foco.',
+        ctaLabel: 'Abrir painel',
+        ctaUrl: '/dashboard',
+    },
+    {
+        key: 'FATIGUE_CONSISTENCY_DROP_ALERT',
+        name: 'Consistência — Queda Brusca e Alerta de Fadiga',
+        description:
+            'Disparado quando o índice de consistência de 7 dias cai 12 ou mais pontos face à média de 30 dias.',
+        category: 'TRADING_COACH',
+        triggerUnit: 'days',
+        triggerValue: 7,
+        cooldownHours: 72,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'crimson',
+        subject: 'Atenção, {{userName}}: consistência caiu {{consistencyDelta}} nesta semana',
+        eyebrow: 'Prevenção de fadiga',
+        headline: 'Hora de abrandar e recalibrar o ritmo',
+        body: 'O seu índice de consistência nos últimos 7 dias passou para {{consistencyScore}}/100 ({{consistencyGrade}}), uma variação de {{consistencyDelta}} frente aos últimos 30 dias.\nQuedas rápidas costumam indicar cansaço ou excesso de confiança. Considere reduzir o lote ou treinar no Backtesting antes de retomar o tamanho habitual.',
+        pushTitle: 'Queda na consistência ({{consistencyDelta}})',
+        pushBody: 'Índice atual: {{consistencyScore}}/100. Reduza o ritmo ou treine no simulador.',
+        ctaLabel: 'Treinar no Backtesting',
+        ctaUrl: '/backtesting',
+    },
+    {
+        key: 'CONSISTENCY_MILESTONE_CONGRATS',
+        name: 'Consistência — Marco de Evolução e Disciplina',
+        description:
+            'Reforço positivo quando o trader sobe de grau de consistência ou completa 10+ trades seguidos respeitando o Stop Loss.',
+        category: 'TRADING_COACH',
+        triggerUnit: 'trades',
+        triggerValue: 10,
+        cooldownHours: 336,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'emerald',
+        subject: 'Parabéns, {{userName}}: subiu para grau {{consistencyGrade}} em consistência',
+        eyebrow: 'Marco alcançado',
+        headline: 'A sua disciplina está a aparecer nos números',
+        body: 'Você atingiu {{consistencyScore}}/100 ({{consistencyGrade}}, {{consistencyDelta}} vs. 30 dias) com foco consistente em {{topSymbol}}.\nDisciplina no Stop Loss e revisão regular valem mais do que um único dia forte. Continue a seguir o mesmo plano.',
+        pushTitle: 'Novo marco: grau {{consistencyGrade}}',
+        pushBody: 'Consistência em {{consistencyScore}}/100 ({{consistencyDelta}}). Excelente trabalho.',
+        ctaLabel: 'Ver minha evolução',
+        ctaUrl: '/dashboard',
+    },
+    {
+        key: 'POST_IMPORT_CONTEXT_REVIEW',
+        name: 'Pós-Importação — Revisão Rápida com Contexto',
+        description:
+            'Enviado 2h a 6h após importação de novas operações sem notas, trazendo resumo automático de tendência e volatilidade.',
+        category: 'TRADING_COACH',
+        triggerUnit: 'hours',
+        triggerValue: 2,
+        cooldownHours: 24,
+        enabled: true,
+        sendEmail: true,
+        sendPush: true,
+        sendInApp: true,
+        tone: 'blue',
+        subject: '{{userName}}, {{tradesCount}} trades importados já têm contexto pronto',
+        eyebrow: 'Diário inteligente',
+        headline: 'Dedique 2 minutos enquanto a sessão ainda está fresca',
+        body: 'Importámos {{tradesCount}} nova(s) operação(ões) na conta {{accountName}} ({{withTrendCount}} a favor de H1/H4 e {{highVolCount}} em alta volatilidade, destaque em {{topSymbol}}).\nRegiste o motivo da entrada e o seu estado emocional no diário agora para melhorar a precisão das próximas análises.',
+        pushTitle: '{{tradesCount}} trades prontos para anotar',
+        pushBody: '{{withTrendCount}} a favor da tendência, {{highVolCount}} em alta vol. Abra o diário.',
+        ctaLabel: 'Registar no diário',
+        ctaUrl: '/journal',
+    },
+    {
+        key: 'PERSONAL_WELCOME_FOLLOWUP',
+        name: 'Boas-vindas Pessoal — Equipa (30m a 5h)',
+        description:
+            'Enviado pessoalmente por Dércio Matsope ou Helidio Cossa entre 30 minutos e 5 horas após o registo, com tom humano e contexto sutil.',
+        category: 'ONBOARDING',
+        triggerUnit: 'hours',
+        triggerValue: 1,
+        cooldownHours: 720,
+        enabled: true,
+        sendEmail: true,
+        sendPush: false,
+        sendInApp: false,
+        tone: 'emerald',
+        subject: 'Bem-vindo ao Torex Journal, {{userName}}',
+        eyebrow: '',
+        headline: 'Uma nota rápida de boas-vindas',
+        body: 'Parabéns por dar um passo em direção à melhoria do seu desempenho nas negociações, começando a monitorar suas operações.\nMeu nome é {{senderFirstName}}, e meu trabalho é garantir que você aproveite ao máximo o seu Diário de Negociação aqui no Torex Journal.\nPara quem acompanha {{onboardingMarketLabel}}, {{onboardingPainHook}} — e {{onboardingSolutionHint}}.\nSugiro que comece importando o seu lote de negociações. Depois disso, você começará a ver métricas reais e possíveis áreas de melhoria.\nPara importar suas negociações, basta clicar em "Adicionar trades", selecionar sua corretora e seguir as instruções rápidas.\nSe tiver alguma dúvida, basta responder a este e-mail ou falar connosco no chat (canto inferior direito).',
+        pushTitle: 'Bem-vindo ao Torex Journal',
+        pushBody: 'Olá {{userName}}, comece clicando em Adicionar trades.',
+        ctaLabel: 'Adicionar trades',
+        ctaUrl: '/add-trades',
+    },
+    {
+        key: 'PERSONAL_NO_PLAN_CONCIERGE',
+        name: 'Apoio Pessoal — Dúvidas sobre Planos e Configuração',
+        description:
+            'Contacto atencioso e consultivo enviado por Dércio Matsope ou Helidio Cossa para traders que ainda não escolheram um plano pago.',
+        category: 'TRIAL_INVITE',
+        triggerUnit: 'days',
+        triggerValue: 3,
+        cooldownHours: 336,
+        enabled: true,
+        sendEmail: true,
+        sendPush: false,
+        sendInApp: false,
+        tone: 'emerald',
+        subject: 'Posso ajudar com alguma dúvida, {{userName}}?',
+        eyebrow: '',
+        headline: 'Estou disponível para ajudar na sua rotina',
+        body: 'Meu nome é {{senderFirstName}}, faço parte da equipa do Torex Journal.\nNo dia a dia em {{onboardingMarketLabel}}, {{onboardingPainHook}}.\nSe tiver qualquer dúvida sobre como escolher o plano certo para a sua fase, configurar a sua corretora ou esclarecer opções de pagamento, estou por aqui para responder com calma.\nÉ só responder diretamente a este e-mail ou chamar no chat (canto inferior direito).',
+        pushTitle: 'Estamos aqui para ajudar',
+        pushBody: 'Se tiver dúvidas sobre planos ou setup, fale diretamente connosco.',
+        ctaLabel: 'Ver planos disponíveis',
+        ctaUrl: '/dashboard?plans=1',
+    },
+    {
+        key: 'PERSONAL_INACTIVE_CHECKIN',
+        name: 'Check-in Pessoal — Contacto Sutil de Apoio',
+        description:
+            'Mensagem humana e sutil enviada por Dércio Matsope ou Helidio Cossa focando na dor do trader sem mencionar inatividade diretamente.',
+        category: 'RETENTION_7D',
+        triggerUnit: 'days',
+        triggerValue: 6,
+        cooldownHours: 336,
+        enabled: true,
+        sendEmail: true,
+        sendPush: false,
+        sendInApp: false,
+        tone: 'blue',
+        subject: 'Uma ideia rápida para as suas sessões em {{onboardingMarketLabel}}, {{userName}}',
+        eyebrow: '',
+        headline: 'Como estão a correr as suas últimas semanas?',
+        body: 'Aqui é o {{senderFirstName}}, da equipa do Torex Journal.\nEstive a conversar com alguns traders de {{onboardingMarketLabel}} esta semana e surgiu sempre o mesmo ponto: {{onboardingPainHook}}.\nNa prática, {{onboardingSolutionHint}}.\nSe quiser uma dica rápida para organizar a sua revisão semanal ou tiver qualquer dúvida, basta responder a este e-mail ou falar connosco no chat (canto inferior direito).',
+        pushTitle: 'Uma ideia rápida para o seu trading',
+        pushBody: 'Conte connosco se quiser simplificar a sua revisão semanal.',
+        ctaLabel: 'Abrir o Torex Journal',
+        ctaUrl: '/dashboard',
+    },
+    {
+        key: 'SALES_PROPOSAL_OFFER',
+        name: 'Proposta Comercial — Condição Especial de Retorno',
+        description:
+            'E-mail comercial promocional separado no endereço sales@ com proposta de valor e desconto personalizado.',
+        category: 'WINBACK_EXPIRED',
+        triggerUnit: 'days',
+        triggerValue: 10,
+        cooldownHours: 504,
+        enabled: true,
+        sendEmail: true,
+        sendPush: false,
+        sendInApp: true,
+        tone: 'emerald',
+        subject: 'Proposta especial para reativar o {{expiredPlan}} com {{discountPercent}} off, {{userName}}',
+        eyebrow: 'Proposta especial',
+        headline: 'Condição exclusiva para retomar as suas análises com desconto',
+        body: 'Preparamos uma proposta direta para facilitar o seu regresso ao plano {{expiredPlan}}: {{discountPercent}} de desconto nos ciclos estendidos.\nVocê recupera imediatamente a sincronização automática, relatórios completos, Backtesting e o acompanhamento da Torex AI usando {{paymentMethodsLabel}}.',
+        pushTitle: 'Proposta especial: {{discountPercent}} off',
+        pushBody: 'Reative o {{expiredPlan}} hoje com condição exclusiva.',
+        ctaLabel: 'Aproveitar proposta',
+        ctaUrl: '/dashboard?plans=1&{{checkoutQuery}}',
     },
 ];
 
@@ -1042,6 +1434,141 @@ export const DEFAULT_CRM_SYSTEM_TEMPLATES_EN: Record<
         pushBody: '{{tradesCount}} trades need notes. Takes 2 minutes to complete.',
         ctaLabel: 'Complete journal',
     },
+    COUNTER_TREND_LEAK_ALERT: {
+        subject: '{{userName}}, counter-trend trades are costing {{counterTrendPnlUsd}}',
+        eyebrow: 'Trend analysis',
+        headline: 'With-trend vs. counter-trend over the last 7 days',
+        body: 'Over the last 7 days on {{topSymbol}}, your with-trend entries hit a {{withTrendWinRate}} win rate compared to {{counterTrendWinRate}} against H1/H4 (impact of {{counterTrendPnlUsd}}).\nNext focus: {{primaryFocusNote}}.',
+        pushTitle: 'Trend alert on {{topSymbol}}',
+        pushBody: 'Against H1/H4: {{counterTrendWinRate}} win rate ({{counterTrendPnlUsd}}). View breakdown.',
+        ctaLabel: 'View trend report',
+    },
+    WITH_TREND_EDGE_REINFORCEMENT: {
+        subject: 'Strong flow reading on {{topSymbol}} ({{withTrendWinRate}} win rate), {{userName}}',
+        eyebrow: 'Confirmed edge',
+        headline: 'Your strongest results come trading with H1/H4',
+        body: 'This week you closed {{withTrendCount}} with-trend trades at a {{withTrendWinRate}} win rate on {{topSymbol}}.\nDouble down on this edge by stress-testing entry variations in Backtesting before scaling risk.',
+        pushTitle: 'Edge confirmed on {{topSymbol}}',
+        pushBody: '{{withTrendCount}} with-trend trades at {{withTrendWinRate}} win rate.',
+        ctaLabel: 'Validate in Backtesting',
+    },
+    TIGHT_SL_ATR_STOPOUT_ALERT: {
+        subject: '{{userName}}, your Stop Loss on {{symbol}} sits inside ATR noise',
+        eyebrow: 'Risk calibration',
+        headline: 'Stops are too tight for {{volatilityRegime}} volatility',
+        body: 'Across your recent stop-outs on {{symbol}}, the average stop distance was only {{avgSlToAtr}}x ATR during high volatility ({{highVolCount}} trades in this regime).\nWhen stops sit below 0.7x ATR, normal market noise closes good setups early. Review calibration in your reports.',
+        pushTitle: 'Tight stop on {{symbol}} ({{avgSlToAtr}}x ATR)',
+        pushBody: '{{volatilityRegime}} volatility is sweeping stops inside normal noise.',
+        ctaLabel: 'Review risk reports',
+    },
+    FOMO_EXTENDED_ENTRY_ALERT: {
+        subject: 'Extended entries on {{symbol}} ({{avgExtensionAtr}}x ATR), {{userName}}',
+        eyebrow: 'Entry timing',
+        headline: 'Be careful chasing price far from the average',
+        body: 'We detected losing trades opened an average of {{avgExtensionAtr}}x ATR away from equilibrium on {{symbol}}.\nChasing extended candles shrinks room to target and raises initial drawdown. Ask Torex AI to review those entries and refine pullback triggers.',
+        pushTitle: 'Extended entry flagged on {{symbol}}',
+        pushBody: 'Average {{avgExtensionAtr}}x ATR on recent losses. Check with Torex AI.',
+        ctaLabel: 'Review with Torex AI',
+    },
+    SL_VIOLATION_COST_ALERT: {
+        subject: '{{userName}}, moving your Stop Loss cost {{slViolationCostUsd}} ({{slViolationCount}} trades)',
+        eyebrow: 'Execution discipline',
+        headline: 'The real cost of widening or removing your Stop Loss',
+        body: 'We detected {{slViolationCount}} trade(s) where the Stop Loss was widened or removed on {{symbol}}, totaling an impact of {{slViolationCostUsd}}.\nRespecting planned risk protects your balance and keeps your consistency ({{consistencyScore}}/100) steady over time.',
+        pushTitle: 'Stop Loss modified on {{symbol}}',
+        pushBody: '{{slViolationCount}} recent violation(s) totaling {{slViolationCostUsd}}.',
+        ctaLabel: 'Analyze execution',
+    },
+    EARLY_MANUAL_EXIT_PROFIT_LEAK: {
+        subject: '{{userName}}, you may be leaving profit on the table in {{topSymbol}} ({{avgExitEfficiency}})',
+        eyebrow: 'Target management',
+        headline: 'Manual exits are cutting winning trades early',
+        body: 'Across your recent winning manual closes, average exit efficiency was {{avgExitEfficiency}} on {{topSymbol}}.\nConsider partial take-profits or breakeven trails to let strong moves play out with less stress.',
+        pushTitle: 'Exit efficiency at {{avgExitEfficiency}}',
+        pushBody: 'Review your recent manual exits on {{topSymbol}}.',
+        ctaLabel: 'Review closed trades',
+    },
+    NEWS_BLACKOUT_GUARDRAIL_DIGEST: {
+        subject: 'Trade opened during {{eventTitle}} ({{eventCurrency}}) on {{symbol}}',
+        eyebrow: 'News protection',
+        headline: 'Entry placed near a high-impact release',
+        body: 'A trade on {{symbol}} was opened inside the window of {{eventTitle}} ({{eventCurrency}}, {{eventTime}}).\nHigh-impact releases widen spreads and slippage. Update your news protection preferences in account settings if you want stricter alerts.',
+        pushTitle: 'News alert on {{symbol}}',
+        pushBody: 'Entry opened near {{eventTitle}} ({{eventCurrency}} at {{eventTime}}).',
+        ctaLabel: 'Adjust settings',
+    },
+    WEEKLY_PERFORMANCE_PULSE: {
+        subject: 'Your weekly pulse: consistency {{consistencyScore}}/100 ({{consistencyGrade}}), {{userName}}',
+        eyebrow: 'Weekly summary',
+        headline: 'Grade {{consistencyGrade}} ({{consistencyDelta}} vs. 30 days)',
+        body: 'Week in review on {{topSymbol}}: {{tradesCount}} closed trades ({{winRate}} win rate). With trend: {{withTrendWinRate}} | Counter H1/H4: {{counterTrendWinRate}} ({{counterTrendPnlUsd}}).\nStop Loss violations: {{slViolationCount}} ({{slViolationCostUsd}}). Single focus for next week: {{primaryFocusNote}}.',
+        pushTitle: 'Your weekly pulse is ready ({{consistencyGrade}})',
+        pushBody: 'Consistency {{consistencyScore}}/100 ({{consistencyDelta}}). Check your focus.',
+        ctaLabel: 'Open dashboard',
+    },
+    FATIGUE_CONSISTENCY_DROP_ALERT: {
+        subject: 'Heads up, {{userName}}: consistency dropped {{consistencyDelta}} this week',
+        eyebrow: 'Fatigue prevention',
+        headline: 'Time to slow down and reset your rhythm',
+        body: 'Your 7-day consistency index moved to {{consistencyScore}}/100 ({{consistencyGrade}}), a shift of {{consistencyDelta}} vs. the last 30 days.\nSharp drops often point to fatigue or overconfidence. Consider sizing down or running a practice session in Backtesting first.',
+        pushTitle: 'Consistency drop ({{consistencyDelta}})',
+        pushBody: 'Current score: {{consistencyScore}}/100. Ease up or practice in replay.',
+        ctaLabel: 'Practice in Backtesting',
+    },
+    CONSISTENCY_MILESTONE_CONGRATS: {
+        subject: 'Congrats, {{userName}}: you reached grade {{consistencyGrade}} consistency',
+        eyebrow: 'Milestone reached',
+        headline: 'Your discipline is showing up in the numbers',
+        body: 'You reached {{consistencyScore}}/100 ({{consistencyGrade}}, {{consistencyDelta}} vs. 30 days) with steady execution on {{topSymbol}}.\nConsistent Stop Loss habits and regular reviews beat any single big green day. Keep executing your plan.',
+        pushTitle: 'New milestone: grade {{consistencyGrade}}',
+        pushBody: 'Consistency at {{consistencyScore}}/100 ({{consistencyDelta}}). Great work.',
+        ctaLabel: 'View my progress',
+    },
+    POST_IMPORT_CONTEXT_REVIEW: {
+        subject: '{{userName}}, {{tradesCount}} imported trades are ready for context review',
+        eyebrow: 'Smart journal',
+        headline: 'Take 2 minutes while the session is still fresh',
+        body: 'We imported {{tradesCount}} new trade(s) on {{accountName}} ({{withTrendCount}} with H1/H4 trend and {{highVolCount}} in high volatility, led by {{topSymbol}}).\nLog your setup reasoning and mindset now to sharpen future analytics.',
+        pushTitle: '{{tradesCount}} trades ready for notes',
+        pushBody: '{{withTrendCount}} with trend, {{highVolCount}} high vol. Open your journal.',
+        ctaLabel: 'Log in journal',
+    },
+    PERSONAL_WELCOME_FOLLOWUP: {
+        subject: 'Welcome to Torex Journal, {{userName}}',
+        eyebrow: '',
+        headline: 'A quick personal welcome',
+        body: 'Congratulations on taking a step toward improving your trading performance by tracking your executions.\nMy name is {{senderFirstName}}, and my job is to make sure you get the most out of your Trading Journal here at Torex Journal.\nFor traders focused on {{onboardingMarketLabel}}, {{onboardingPainHook}} — and {{onboardingSolutionHint}}.\nI suggest starting by importing your latest batch of trades. Once you do, you will immediately see real metrics and areas to improve.\nTo import your trades, simply click "Add Trades", pick your broker, and follow the quick instructions.\nIf you have any questions, just reply to this email or message us in the chat (bottom-right corner).',
+        pushTitle: 'Welcome to Torex Journal',
+        pushBody: 'Hi {{userName}}, start by clicking Add Trades.',
+        ctaLabel: 'Add Trades',
+    },
+    PERSONAL_NO_PLAN_CONCIERGE: {
+        subject: 'Anything I can help clarify, {{userName}}?',
+        eyebrow: '',
+        headline: 'Here if you have any questions',
+        body: 'My name is {{senderFirstName}}, and I am part of the Torex Journal team.\nTrading {{onboardingMarketLabel}}, {{onboardingPainHook}}.\nIf you have any questions about choosing the right plan for your stage, connecting your broker, or payment options, I am happy to help.\nJust reply directly to this email or reach us in the chat (bottom-right corner).',
+        pushTitle: 'Happy to help anytime',
+        pushBody: 'Questions on plans or setup? Reply directly to our team.',
+        ctaLabel: 'See available plans',
+    },
+    PERSONAL_INACTIVE_CHECKIN: {
+        subject: 'A quick thought for your {{onboardingMarketLabel}} sessions, {{userName}}',
+        eyebrow: '',
+        headline: 'How have your recent weeks been going?',
+        body: 'This is {{senderFirstName}} from the Torex Journal team.\nI was chatting with a few {{onboardingMarketLabel}} traders this week and the same point kept coming up: {{onboardingPainHook}}.\nIn practice, {{onboardingSolutionHint}}.\nIf you want a quick tip on simplifying your weekly review or have any questions, just reply to this email or ping us in the chat (bottom-right corner).',
+        pushTitle: 'Quick note for your trading',
+        pushBody: 'Reach out anytime to simplify your weekly review.',
+        ctaLabel: 'Open Torex Journal',
+    },
+    SALES_PROPOSAL_OFFER: {
+        subject: 'Special proposal to reactivate {{expiredPlan}} at {{discountPercent}} off, {{userName}}',
+        eyebrow: 'Special proposal',
+        headline: 'An exclusive offer to resume your full analytics',
+        body: 'We put together a direct proposal to make returning to {{expiredPlan}} simple: {{discountPercent}} off extended cycles.\nUnlock automatic sync, full performance reports, Backtesting, and Torex AI coaching right away via {{paymentMethodsLabel}}.',
+        pushTitle: 'Special offer: {{discountPercent}} off',
+        pushBody: 'Reactivate {{expiredPlan}} today with an exclusive rate.',
+        ctaLabel: 'Claim proposal',
+    },
 };
 
 @Injectable()
@@ -1074,6 +1601,7 @@ export class LifecycleAutomationService implements OnModuleInit {
         @Optional()
         @InjectRepository(TechnicalJournal)
         private readonly journalRepo?: Repository<TechnicalJournal>,
+        @Optional() private readonly scoringService?: ScoringService,
     ) {}
 
     async onModuleInit(): Promise<void> {
@@ -1174,6 +1702,31 @@ export class LifecycleAutomationService implements OnModuleInit {
             targetPlan: 'Pro',
             targetTier: 'PRO',
             targetCycle: 'MONTHLY',
+            consistencyScore: 84,
+            consistencyGrade: 'A',
+            consistencyDelta: '+9 pts',
+            withTrendWinRate: '68%',
+            counterTrendWinRate: '29%',
+            counterTrendPnlUsd: '-$340.50',
+            withTrendCount: 6,
+            volatilityRegime: 'HIGH',
+            highVolCount: 3,
+            avgSlToAtr: '0.52',
+            avgExtensionAtr: '2.35',
+            slViolationCount: 3,
+            slViolationCostUsd: '-$415.00',
+            avgExitEfficiency: '31%',
+            topSymbol: 'XAUUSD',
+            primaryFocusNote: 'evitar entradas contra a tendência de H1/H4 em alta volatilidade',
+            senderName: 'Helidio Cossa',
+            senderFirstName: 'Helidio',
+            senderRole: 'Equipa Torex Journal',
+            senderEmail: 'helidio@torexjournal.com',
+            onboardingMarketLabel: 'Forex e Ouro',
+            onboardingPainHook:
+                'em muitos dias difíceis, o que mais pesa não é a leitura do gráfico — mas aquela sequência rápida fora do plano que apaga o esforço da semana',
+            onboardingSolutionHint:
+                'ter as execuções organizadas automaticamente deixa visível onde cada sessão realmente entrega resultado',
         };
     }
 
@@ -1350,6 +1903,11 @@ export class LifecycleAutomationService implements OnModuleInit {
         const enCopy =
             resolvedLocale === 'en' ? DEFAULT_CRM_SYSTEM_TEMPLATES_EN[tpl.key] : undefined;
 
+        const isPersonalTemplate =
+            tpl.key === 'PERSONAL_WELCOME_FOLLOWUP' ||
+            tpl.key === 'PERSONAL_NO_PLAN_CONCIERGE' ||
+            tpl.key === 'PERSONAL_INACTIVE_CHECKIN';
+
         const subject = interpolateTemplateVars(enCopy?.subject ?? tpl.subject, vars);
         const eyebrow = interpolateTemplateVars(enCopy?.eyebrow ?? tpl.eyebrow, vars);
         const headline = interpolateTemplateVars(enCopy?.headline ?? tpl.headline, vars);
@@ -1361,6 +1919,69 @@ export class LifecycleAutomationService implements OnModuleInit {
         const tone = (['blue', 'emerald', 'amber', 'crimson', 'slate'].includes(tpl.tone)
             ? tpl.tone
             : 'blue') as EmailAccentTone;
+
+        const resolvedSender = resolveSenderIdentity({
+            templateName: isPersonalTemplate
+                ? 'PERSONAL_OUTREACH_EMAIL'
+                : tpl.key === 'FREE_TRIAL_INVITE_ELIGIBLE'
+                  ? 'FREE_TRIAL_INVITATION'
+                  : tpl.category === 'BEHAVIORAL' ||
+                      tpl.category === 'SYNC' ||
+                      tpl.category === 'CALENDAR' ||
+                      tpl.category === 'TRADING_COACH'
+                    ? 'BEHAVIORAL_TRIGGER_EMAIL'
+                    : 'LIFECYCLE_REENGAGEMENT',
+            utmCampaign: tpl.key,
+            userId: vars.userId ? String(vars.userId) : undefined,
+            locale: resolvedLocale,
+        });
+
+        if (isPersonalTemplate) {
+            const senderName = String(vars.senderName || resolvedSender.displayName);
+            const senderRole = String(
+                vars.senderRole ||
+                    (resolvedLocale === 'en' ? 'Torex Journal Team' : 'Equipa Torex Journal'),
+            );
+            const senderEmail = String(vars.senderEmail || resolvedSender.address);
+            const rendered = renderEmailTemplate(
+                'PERSONAL_OUTREACH_EMAIL',
+                {
+                    userName: vars.userName ? String(vars.userName) : undefined,
+                    senderName,
+                    senderRole,
+                    senderEmail,
+                    headline,
+                    message,
+                    ctaLabel,
+                    ctaUrl,
+                    subject,
+                    locale: resolvedLocale,
+                },
+                { locale: resolvedLocale },
+            );
+            return {
+                templateName: 'PERSONAL_OUTREACH_EMAIL' as const,
+                senderRole: resolvedSender.role,
+                fromAddress: resolvedSender.from,
+                replyTo: resolvedSender.replyTo,
+                tone,
+                locale: resolvedLocale,
+                subject: rendered.subject,
+                preheader: rendered.preheader,
+                html: rendered.html,
+                text: rendered.text,
+                pushTitle,
+                pushBody,
+                ctaLabel,
+                ctaUrl,
+                eyebrow,
+                headline,
+                message,
+                senderName,
+                senderTitle: senderRole,
+                senderEmail,
+            };
+        }
 
         if (tpl.key === 'FREE_TRIAL_INVITE_ELIGIBLE') {
             const rendered = renderEmailTemplate(
@@ -1375,6 +1996,9 @@ export class LifecycleAutomationService implements OnModuleInit {
             );
             return {
                 templateName: 'FREE_TRIAL_INVITATION' as const,
+                senderRole: resolvedSender.role,
+                fromAddress: resolvedSender.from,
+                replyTo: resolvedSender.replyTo,
                 tone,
                 locale: resolvedLocale,
                 subject: rendered.subject,
@@ -1392,7 +2016,10 @@ export class LifecycleAutomationService implements OnModuleInit {
         }
 
         const templateName: 'BEHAVIORAL_TRIGGER_EMAIL' | 'LIFECYCLE_REENGAGEMENT' =
-            tpl.category === 'BEHAVIORAL' || tpl.category === 'SYNC' || tpl.category === 'CALENDAR'
+            tpl.category === 'BEHAVIORAL' ||
+            tpl.category === 'SYNC' ||
+            tpl.category === 'CALENDAR' ||
+            tpl.category === 'TRADING_COACH'
                 ? 'BEHAVIORAL_TRIGGER_EMAIL'
                 : 'LIFECYCLE_REENGAGEMENT';
 
@@ -1414,6 +2041,9 @@ export class LifecycleAutomationService implements OnModuleInit {
 
         return {
             templateName,
+            senderRole: resolvedSender.role,
+            fromAddress: resolvedSender.from,
+            replyTo: resolvedSender.replyTo,
             tone,
             locale: resolvedLocale,
             subject: rendered.subject,
@@ -1521,6 +2151,10 @@ export class LifecycleAutomationService implements OnModuleInit {
             bypassCooldown?: boolean;
             bypassGlobalPushCooldown?: boolean;
             enforceDailyCap?: boolean;
+            enforceCoachEmailCap?: boolean;
+            enforceChannelCooldown?: boolean;
+            allowMultiChannel?: boolean;
+            skipEmail?: boolean;
         } = {},
     ): Promise<boolean> {
         if (!user?.id) return false;
@@ -1559,7 +2193,10 @@ export class LifecycleAutomationService implements OnModuleInit {
         const locale = normalizeEmailLocale(user.preferredLocale);
         const displayName = String(user.name || user.username || 'Trader').trim();
         const region = resolveUserPaymentRegion(user);
+        const advisor = pickPersonalAdvisorForUser(user.id);
+        const onboardingProfile = buildSubtleOnboardingProfile(user, locale);
         const mergedVars: Record<string, string | number | null | undefined> = {
+            userId: user.id,
             userName: displayName,
             countryCode: region.countryCode,
             preferredMethod: region.preferredMethod,
@@ -1568,6 +2205,13 @@ export class LifecycleAutomationService implements OnModuleInit {
             lastMethodLabel:
                 locale === 'en' ? region.lastMethodLabelEn : region.lastMethodLabelPt,
             checkoutQuery: region.checkoutQuery,
+            senderName: advisor.name,
+            senderFirstName: advisor.name.split(/\s+/)[0] || advisor.name,
+            senderRole: locale === 'en' ? advisor.roleTitleEn : advisor.roleTitlePt,
+            senderEmail: `${advisor.localPart}@torexjournal.com`,
+            onboardingMarketLabel: onboardingProfile.onboardingMarketLabel,
+            onboardingPainHook: onboardingProfile.onboardingPainHook,
+            onboardingSolutionHint: onboardingProfile.onboardingSolutionHint,
             ...vars,
         };
         const built = this.buildRenderedEmailForTemplate(tpl, mergedVars, locale);
@@ -1575,127 +2219,251 @@ export class LifecycleAutomationService implements OnModuleInit {
 
         let dispatchedAny = false;
 
+        const isUrgentMultiChannel =
+            options.allowMultiChannel ?? URGENT_MULTI_CHANNEL_KEYS.has(key);
+        const shouldEnforceChannelCooldown =
+            options.enforceChannelCooldown ??
+            (!options.bypassCooldown && !URGENT_MULTI_CHANNEL_KEYS.has(key));
+
+        const isCoachAlertEmail =
+            tpl.category === 'TRADING_COACH' &&
+            tpl.key !== 'WEEKLY_PERFORMANCE_PULSE' &&
+            tpl.key !== 'POST_IMPORT_CONTEXT_REVIEW';
+        const shouldEnforceCoachEmailCap =
+            options.enforceCoachEmailCap ?? (!options.bypassCooldown && isCoachAlertEmail);
+
         const emailBlockedByPref =
             isUserSuppressedForChannel(prefs, 'marketing') || prefs.system === false;
-        if (tpl.sendEmail && user.email && !emailBlockedByPref) {
-            const jobId = `crm:${key}:${user.id}:${new Date().toISOString().slice(0, 10)}`;
-            const emailPayload =
-                built.templateName === 'FREE_TRIAL_INVITATION'
-                    ? {
-                          userName: displayName,
-                          pricingUrl: built.ctaUrl,
-                          subject: built.subject,
-                          locale,
-                      }
-                    : {
-                          userName: displayName,
-                          eyebrow: built.eyebrow,
-                          headline: built.headline,
-                          message: built.message,
-                          subject: built.subject,
-                          tone: built.tone,
-                          ctaLabel: built.ctaLabel,
-                          ctaUrl: built.ctaUrl,
-                          locale,
-                      };
+        const emailRequested = Boolean(
+            tpl.sendEmail && !options.skipEmail && user.email && !emailBlockedByPref,
+        );
 
-            const emailSent = await this.emailProducer.enqueue(
-                user.email,
-                built.templateName as any,
-                emailPayload as any,
-                {
-                    jobId,
-                    locale,
-                    trackingMeta: {
-                        userId: user.id,
-                        utmCampaign: key.toLowerCase(),
-                        utmMedium: tpl.category.toLowerCase(),
+        let hasActivePushDevice = true;
+        if (typeof this.pushSubRepo?.count === 'function') {
+            hasActivePushDevice =
+                (await this.pushSubRepo
+                    .count({ where: { userId: user.id, isActive: true } })
+                    .catch(() => 0)) > 0;
+        }
+        const pushRequested = Boolean(
+            tpl.sendPush && this.pushProducer && prefs.push !== false && hasActivePushDevice,
+        );
+
+        const emailAvailable = emailRequested
+            ? !(
+                  (shouldEnforceChannelCooldown || shouldEnforceCoachEmailCap) &&
+                  (await isAutomatedChannelInCooldown(this.redisSecurity, user.id, 'email'))
+              )
+            : false;
+        const pushAvailable = pushRequested
+            ? !(
+                  shouldEnforceChannelCooldown &&
+                  (await isAutomatedChannelInCooldown(this.redisSecurity, user.id, 'push'))
+              )
+            : false;
+
+        const lastExternalChannel = await getLastExternalChannel(this.redisSecurity, user.id);
+        const chosen = chooseStaggeredExternalChannels({
+            emailRequested,
+            pushRequested,
+            emailAvailable,
+            pushAvailable,
+            lastExternalChannel,
+            preferPushFirst: PUSH_FIRST_STAGGER_KEYS.has(key),
+            allowMultiChannel: isUrgentMultiChannel,
+        });
+
+        let emailClaimed = false;
+        if (chosen.sendEmail) {
+            let canSendEmail = true;
+            if (shouldEnforceChannelCooldown || shouldEnforceCoachEmailCap) {
+                canSendEmail = await claimAutomatedChannelCooldown(
+                    this.redisSecurity,
+                    user.id,
+                    'email',
+                    key,
+                );
+                emailClaimed = canSendEmail;
+            }
+            if (canSendEmail) {
+                const jobId = `crm:${key}:${user.id}:${new Date().toISOString().slice(0, 10)}`;
+                const emailPayload =
+                    built.templateName === 'FREE_TRIAL_INVITATION'
+                        ? {
+                              userName: displayName,
+                              pricingUrl: built.ctaUrl,
+                              subject: built.subject,
+                              locale,
+                          }
+                        : built.templateName === 'PERSONAL_OUTREACH_EMAIL'
+                          ? {
+                                userName: displayName,
+                                senderName: (built as any).senderName || advisor.name,
+                                senderRole:
+                                    (built as any).senderTitle ||
+                                    (locale === 'en' ? advisor.roleTitleEn : advisor.roleTitlePt),
+                                senderEmail:
+                                    (built as any).senderEmail ||
+                                    `${advisor.localPart}@torexjournal.com`,
+                                headline: built.headline,
+                                message: built.message,
+                                ctaLabel: built.ctaLabel,
+                                ctaUrl: built.ctaUrl,
+                                subject: built.subject,
+                                locale,
+                            }
+                          : {
+                                userName: displayName,
+                                eyebrow: built.eyebrow,
+                                headline: built.headline,
+                                message: built.message,
+                                subject: built.subject,
+                                tone: built.tone,
+                                ctaLabel: built.ctaLabel,
+                                ctaUrl: built.ctaUrl,
+                                locale,
+                            };
+
+                const emailSent = await this.emailProducer.enqueue(
+                    user.email,
+                    built.templateName as any,
+                    emailPayload as any,
+                    {
+                        jobId,
+                        locale,
+                        senderRole: built.senderRole,
+                        trackingMeta: {
+                            userId: user.id,
+                            utmCampaign: key.toLowerCase(),
+                            utmMedium: tpl.category.toLowerCase(),
+                        },
                     },
-                },
-            );
-            if (emailSent) dispatchedAny = true;
+                );
+                if (emailSent) {
+                    dispatchedAny = true;
+                    if (emailClaimed) {
+                        await recordLastExternalChannel(this.redisSecurity, user.id, 'email');
+                    } else {
+                        await markAutomatedChannelSent(this.redisSecurity, user.id, 'email', key);
+                    }
+                }
+            }
         }
 
-        if (tpl.sendPush && this.pushProducer && prefs.push !== false) {
-            const pushCategory =
-                tpl.category === 'BEHAVIORAL'
-                    ? 'behavior-alert'
-                    : tpl.category === 'SYNC'
-                      ? 'sync-alert'
-                      : tpl.category === 'SOLUTIONS'
-                        ? 'solutions'
-                        : tpl.key === 'ECONOMIC_CALENDAR_HIGH_IMPACT'
-                          ? 'economic-calendar'
-                          : tpl.key === 'TRADE_CALENDAR_REMINDER'
-                            ? 'calendar-reminder'
-                            : 'crm-retention';
+        if (chosen.sendPush && this.pushProducer) {
+            let canSendPush = true;
+            let pushClaimed = false;
+            if (shouldEnforceChannelCooldown) {
+                canSendPush = await claimAutomatedChannelCooldown(
+                    this.redisSecurity,
+                    user.id,
+                    'push',
+                    key,
+                );
+                pushClaimed = canSendPush;
+            }
+            if (canSendPush) {
+                const pushCategory =
+                    tpl.category === 'TRADING_COACH'
+                        ? 'trading-coach'
+                        : tpl.category === 'BEHAVIORAL'
+                          ? 'behavior-alert'
+                          : tpl.category === 'SYNC'
+                            ? 'sync-alert'
+                            : tpl.category === 'SOLUTIONS'
+                              ? 'solutions'
+                              : tpl.key === 'ECONOMIC_CALENDAR_HIGH_IMPACT'
+                                ? 'economic-calendar'
+                                : tpl.key === 'TRADE_CALENDAR_REMINDER'
+                                  ? 'calendar-reminder'
+                                  : 'crm-retention';
 
-            const pushQueued = await this.pushProducer.enqueueSystemTriggerPush({
-                userId: user.id,
-                title: built.pushTitle,
-                body: built.pushBody,
-                url: built.ctaUrl,
-                tag: `crm-${key.toLowerCase()}`,
-                category: pushCategory,
-                actionLabel: built.ctaLabel,
-                bypassGlobalCooldown: options.bypassGlobalPushCooldown,
-                priority:
-                    tpl.tone === 'crimson' || tpl.category === 'CALENDAR' ? 'high' : 'normal',
-            });
-            if (pushQueued) dispatchedAny = true;
+                const pushQueued = await this.pushProducer.enqueueSystemTriggerPush({
+                    userId: user.id,
+                    title: built.pushTitle,
+                    body: built.pushBody,
+                    url: built.ctaUrl,
+                    tag: `crm-${key.toLowerCase()}`,
+                    category: pushCategory,
+                    actionLabel: built.ctaLabel,
+                    bypassGlobalCooldown: options.bypassGlobalPushCooldown,
+                    channelAlreadyClaimed: pushClaimed,
+                    priority:
+                        tpl.tone === 'crimson' || tpl.category === 'CALENDAR' ? 'high' : 'normal',
+                });
+                if (pushQueued) {
+                    dispatchedAny = true;
+                    if (pushClaimed) {
+                        await recordLastExternalChannel(this.redisSecurity, user.id, 'push');
+                    } else {
+                        await markAutomatedChannelSent(this.redisSecurity, user.id, 'push', key);
+                    }
+                }
+            }
         }
 
         if (tpl.sendInApp) {
-            const alertType =
-                tpl.category === 'BEHAVIORAL'
-                    ? AlertType.PSYCHOLOGY
-                    : tpl.category === 'SYNC' || tpl.category === 'CALENDAR'
-                      ? AlertType.SYSTEM
-                      : AlertType.MARKETING;
-            const alertSeverity =
-                tpl.tone === 'crimson'
-                    ? AlertSeverity.CRITICAL
-                    : tpl.tone === 'amber'
-                      ? AlertSeverity.WARNING
-                      : AlertSeverity.INFO;
+            const canSendInApp =
+                !shouldEnforceChannelCooldown ||
+                tpl.tone === 'crimson' ||
+                (await claimAutomatedChannelCooldown(this.redisSecurity, user.id, 'inapp', key));
+            if (canSendInApp) {
+                const alertType =
+                    tpl.category === 'TRADING_COACH'
+                        ? tpl.tone === 'crimson'
+                            ? AlertType.DISCIPLINE
+                            : AlertType.COACHING
+                        : tpl.category === 'BEHAVIORAL'
+                          ? AlertType.PSYCHOLOGY
+                          : tpl.category === 'SYNC' || tpl.category === 'CALENDAR'
+                            ? AlertType.SYSTEM
+                            : AlertType.MARKETING;
+                const alertSeverity =
+                    tpl.tone === 'crimson'
+                        ? AlertSeverity.CRITICAL
+                        : tpl.tone === 'amber'
+                          ? AlertSeverity.WARNING
+                          : AlertSeverity.INFO;
 
-            await this.alertsService
-                .create(user.id, {
-                    type: alertType,
-                    severity: alertSeverity,
-                    title: built.headline,
-                    description: built.pushBody,
-                    metadata: {
-                        templateKey: key,
-                        category: tpl.category,
-                        ctaUrl: built.ctaUrl,
-                    },
-                })
-                .catch(() => {});
-
-            await this.notificationsService
-                .create(
-                    user.id,
-                    {
-                        title: built.pushTitle,
-                        message: built.pushBody,
-                        type:
-                            tpl.category === 'BEHAVIORAL'
-                                ? NotificationType.RISK_ALERT
-                                : NotificationType.SYSTEM,
-                        actionUrl: built.ctaUrl,
-                        actionLabel: built.ctaLabel,
+                await this.alertsService
+                    .create(user.id, {
+                        type: alertType,
+                        severity: alertSeverity,
+                        title: built.headline,
+                        description: built.pushBody,
                         metadata: {
                             templateKey: key,
+                            category: tpl.category,
+                            ctaUrl: built.ctaUrl,
+                        },
+                    })
+                    .catch(() => {});
+
+                await this.notificationsService
+                    .create(
+                        user.id,
+                        {
+                            title: built.pushTitle,
+                            message: built.pushBody,
+                            type:
+                                tpl.category === 'BEHAVIORAL' ||
+                                (tpl.category === 'TRADING_COACH' && tpl.tone === 'crimson')
+                                    ? NotificationType.RISK_ALERT
+                                    : NotificationType.SYSTEM,
                             actionUrl: built.ctaUrl,
                             actionLabel: built.ctaLabel,
+                            metadata: {
+                                templateKey: key,
+                                actionUrl: built.ctaUrl,
+                                actionLabel: built.ctaLabel,
+                            },
                         },
-                    },
-                    { skipEmail: true },
-                )
-                .catch(() => {});
+                        { skipEmail: true },
+                    )
+                    .catch(() => {});
 
-            dispatchedAny = true;
+                dispatchedAny = true;
+            }
         }
 
         if (dispatchedAny) {
@@ -1717,7 +2485,8 @@ export class LifecycleAutomationService implements OnModuleInit {
         if (daysExpired === 3) return { key: 'EXPIRED_WINBACK_D3', discountPercent: '15%' };
         // Pausa de 5 dias após o Dia 3 (dias 4, 5, 6 e 7 permanecem sem envio)
         if (daysExpired >= 4 && daysExpired <= 7) return { key: null, discountPercent: '20%' };
-        if (daysExpired >= 8 && daysExpired <= 13) return { key: 'EXPIRED_WINBACK_D8', discountPercent: '20%' };
+        if (daysExpired >= 8 && daysExpired <= 9) return { key: 'EXPIRED_WINBACK_D8', discountPercent: '20%' };
+        if (daysExpired >= 10 && daysExpired <= 13) return { key: 'SALES_PROPOSAL_OFFER', discountPercent: '20%' };
         if (daysExpired >= 14 && daysExpired <= 20) return { key: 'EXPIRED_WINBACK_D14', discountPercent: '25%' };
         if (daysExpired >= 21 && daysExpired <= 29) return { key: 'EXPIRED_WINBACK_D21', discountPercent: '25%' };
         return { key: 'EXPIRED_WINBACK_D30', discountPercent: '30%' };
@@ -1995,6 +2764,30 @@ export class LifecycleAutomationService implements OnModuleInit {
                 }
             }
 
+            // 4.5 Apoio pessoal consultivo (Dércio / Helidio) para quem ainda não tem plano pago (3+ dias)
+            if (
+                !isPaidActiveSub &&
+                accountAgeDays >= 3 &&
+                enabledKeySet.has('PERSONAL_NO_PLAN_CONCIERGE')
+            ) {
+                const sent = await this.dispatchTriggerForUser(
+                    'PERSONAL_NO_PLAN_CONCIERGE',
+                    user,
+                    {
+                        accountAgeDays,
+                        daysInactive,
+                        symbol: topSymbol,
+                    },
+                    { enforceDailyCap: true },
+                );
+                if (sent) {
+                    dispatchedByTrigger.PERSONAL_NO_PLAN_CONCIERGE =
+                        (dispatchedByTrigger.PERSONAL_NO_PLAN_CONCIERGE || 0) + 1;
+                    totalDispatched++;
+                    continue;
+                }
+            }
+
             // 5. Descoberta de Soluções (Torex AI & Backtest/Replay) + Pico positivo para afiliados
             if (hasActiveSub && accountAgeDays >= 3 && enabledKeySet.has('SOLUTION_TOREX_AI_COACH')) {
                 const sent = await this.dispatchTriggerForUser(
@@ -2083,6 +2876,25 @@ export class LifecycleAutomationService implements OnModuleInit {
         let onboardingReminded = 0;
         let checkoutRecovered = 0;
         let trialsEndingNotified = 0;
+
+        // 0. Boas-vindas pessoal (Dércio Matsope / Helidio Cossa) entre 30 min e 5h após criação da conta
+        const newUsersForPersonalWelcome = await this.userRepo.find({
+            where: { isBlocked: false },
+            order: { createdAt: 'DESC' },
+            take: 150,
+        });
+        for (const u of newUsersForPersonalWelcome) {
+            if (!u.email || !u.createdAt) continue;
+            const ageHours = (nowMs - new Date(u.createdAt).getTime()) / 3_600_000;
+            if (ageHours >= 0.5 && ageHours <= 5) {
+                await this.dispatchTriggerForUser(
+                    'PERSONAL_WELCOME_FOLLOWUP',
+                    u,
+                    { accountAgeDays: 0 },
+                    { enforceDailyCap: false, enforceChannelCooldown: false },
+                );
+            }
+        }
 
         // 1. Onboarding incompleto há 2h+ (contas recentes entre 2h e 48h)
         const recentUsers = await this.userRepo.find({
@@ -2414,5 +3226,465 @@ export class LifecycleAutomationService implements OnModuleInit {
         } catch (err: any) {
             this.logger.warn(`handleMt5SyncDisconnected error: ${err?.message || err}`);
         }
+    }
+
+    private buildCoachVarsFromEvaluation(
+        evalResult: TradingCoachEvaluationResult,
+        score7d: TradingCoachScoreSnapshot | null,
+        score30d: TradingCoachScoreSnapshot | null,
+        extra: Record<string, string | number | null | undefined> = {},
+    ): Record<string, string | number | null | undefined> {
+        const delta =
+            score7d && score30d ? Math.round(score7d.score - score30d.score) : 0;
+        return {
+            topSymbol: evalResult.topSymbol,
+            symbol: evalResult.topSymbol,
+            tradesCount: evalResult.tradesCount,
+            winRate: `${evalResult.winRatePct}%`,
+            withTrendCount: evalResult.withTrendCount,
+            withTrendWinRate: `${evalResult.withTrendWinRatePct}%`,
+            counterTrendWinRate: `${evalResult.counterTrendWinRatePct}%`,
+            counterTrendPnlUsd: formatSignedUsd(evalResult.counterTrendPnlUsd),
+            volatilityRegime: evalResult.highVolCount > 0 ? 'HIGH' : 'NORMAL',
+            highVolCount: evalResult.highVolCount,
+            avgSlToAtr:
+                evalResult.avgTightSlToAtr !== null
+                    ? evalResult.avgTightSlToAtr.toFixed(2)
+                    : '0.00',
+            avgExtensionAtr:
+                evalResult.avgFomoExtensionAtr !== null
+                    ? evalResult.avgFomoExtensionAtr.toFixed(2)
+                    : '0.00',
+            slViolationCount: evalResult.slViolationCount,
+            slViolationCostUsd: formatSignedUsd(evalResult.slViolationCostUsd),
+            avgExitEfficiency:
+                evalResult.avgEarlyExitEfficiencyPct !== null
+                    ? `${Math.round(evalResult.avgEarlyExitEfficiencyPct)}%`
+                    : '0%',
+            consistencyScore: score7d ? Math.round(score7d.score) : 100,
+            consistencyGrade: score7d?.grade || 'B',
+            consistencyDelta: formatScoreDelta(delta),
+            primaryFocusNote: evalResult.primaryFocusNote,
+            ...extra,
+        };
+    }
+
+    @OnEvent('guardrail.triggered', { async: true })
+    async handleGuardrailTriggered(event: {
+        userId?: string;
+        accountId?: string;
+        accountName?: string;
+        ticket?: string;
+        symbol?: string;
+        patternCode?: string;
+        fromSl?: number | null;
+        toSl?: number | null;
+        unrealizedPnl?: number;
+        eventTitle?: string;
+        eventCurrency?: string;
+        eventTime?: string;
+    }) {
+        const userId = String(event?.userId || '').trim();
+        const patternCode = String(event?.patternCode || '').toLowerCase();
+        if (!userId || !patternCode) return;
+
+        try {
+            const user = await this.userRepo.findOne({ where: { id: userId, isBlocked: false } });
+            if (!user) return;
+
+            if (patternCode === 'news_blackout_violation') {
+                await this.dispatchTriggerForUser(
+                    'NEWS_BLACKOUT_GUARDRAIL_DIGEST',
+                    user,
+                    {
+                        symbol: event.symbol || 'sua conta',
+                        accountName: event.accountName || 'Principal',
+                        eventTitle: event.eventTitle || 'Evento Económico',
+                        eventCurrency: event.eventCurrency || 'USD',
+                        eventTime: event.eventTime || '',
+                    },
+                    {
+                        bypassGlobalPushCooldown: true,
+                        enforceDailyCap: false,
+                    },
+                );
+                return;
+            }
+
+            if (patternCode === 'sl_widened' || patternCode === 'sl_removed') {
+                const sevenDaysAgo = new Date(Date.now() - 7 * 86_400_000);
+                const accounts = await this.accountRepo.find({
+                    where: { userId, isArchived: false },
+                    select: ['id', 'name', 'mt5Id'],
+                });
+                const accountIds = accounts.map((a) => a.id);
+                const recentTrades =
+                    accountIds.length > 0
+                        ? await this.tradeRepo
+                              .find({
+                                  where: {
+                                      accountId: In(accountIds),
+                                      status: 'CLOSED',
+                                      closeTime: MoreThanOrEqual(sevenDaysAgo),
+                                  },
+                                  order: { closeTime: 'DESC' },
+                                  take: 200,
+                              })
+                              .catch(() => [] as TradeEntity[])
+                        : [];
+
+                const locale = normalizeEmailLocale(user.preferredLocale);
+                const evalResult = evaluateTradingCoachSignals({
+                    recentTrades7d: recentTrades,
+                    locale,
+                });
+                const score7d = this.scoringService
+                    ? await this.scoringService
+                          .calculateHealthScore(user.id, { days: 7 })
+                          .catch(() => null)
+                    : null;
+
+                const closedViolations = evalResult.slViolationCount;
+                const slViolationCount = Math.max(1, closedViolations);
+                const liveLoss =
+                    typeof event.unrealizedPnl === 'number' && event.unrealizedPnl < 0
+                        ? event.unrealizedPnl
+                        : 0;
+                const totalViolationCost =
+                    closedViolations > 0
+                        ? evalResult.slViolationCostUsd
+                        : liveLoss;
+
+                const vars = this.buildCoachVarsFromEvaluation(evalResult, score7d, null, {
+                    symbol: event.symbol || evalResult.topSymbol,
+                    accountName: event.accountName || accounts[0]?.name || 'Principal',
+                    slViolationCount,
+                    slViolationCostUsd: formatSignedUsd(totalViolationCost),
+                });
+
+                const shouldSkipEmail =
+                    patternCode === 'sl_widened' && slViolationCount < 2;
+
+                await this.dispatchTriggerForUser('SL_VIOLATION_COST_ALERT', user, vars, {
+                    bypassGlobalPushCooldown: true,
+                    enforceDailyCap: false,
+                    skipEmail: shouldSkipEmail,
+                });
+            }
+        } catch (err: any) {
+            this.logger.warn(`handleGuardrailTriggered error: ${err?.message || err}`);
+        }
+    }
+
+    async runTradingCoachDailySweep(): Promise<{
+        evaluatedUsers: number;
+        totalDispatched: number;
+        dispatchedByTrigger: Record<string, number>;
+    }> {
+        await this.ensureDefaultTemplatesSeeded();
+        const nowMs = Date.now();
+        const sevenDaysAgo = new Date(nowMs - 7 * 86_400_000);
+        const thirtyDaysAgo = new Date(nowMs - 30 * 86_400_000);
+
+        const recent7dTrades = await this.tradeRepo.find({
+            where: {
+                status: 'CLOSED',
+                closeTime: MoreThanOrEqual(sevenDaysAgo),
+            },
+            order: { closeTime: 'DESC' },
+            take: 5000,
+        });
+        if (recent7dTrades.length === 0) {
+            return { evaluatedUsers: 0, totalDispatched: 0, dispatchedByTrigger: {} };
+        }
+
+        const accIds = Array.from(new Set(recent7dTrades.map((t) => t.accountId).filter(Boolean)));
+        const accounts = await this.accountRepo.find({
+            where: { id: In(accIds), isArchived: false },
+            select: ['id', 'userId', 'name', 'mt5Id', 'broker'],
+        });
+        const userIdByAccId = new Map<string, string>();
+        const accIdsByUserId = new Map<string, string[]>();
+        for (const acc of accounts) {
+            if (!acc.userId) continue;
+            userIdByAccId.set(acc.id, acc.userId);
+            const list = accIdsByUserId.get(acc.userId) || [];
+            list.push(acc.id);
+            accIdsByUserId.set(acc.userId, list);
+        }
+
+        const trades7dByUser = new Map<string, TradeEntity[]>();
+        for (const t of recent7dTrades) {
+            const uid = userIdByAccId.get(t.accountId);
+            if (!uid) continue;
+            const list = trades7dByUser.get(uid) || [];
+            list.push(t);
+            trades7dByUser.set(uid, list);
+        }
+
+        const targetUserIds = Array.from(trades7dByUser.keys()).slice(0, 500);
+        const dispatchedByTrigger: Record<string, number> = {};
+        let evaluatedUsers = 0;
+        let totalDispatched = 0;
+
+        for (const userId of targetUserIds) {
+            const user = await this.userRepo.findOne({ where: { id: userId, isBlocked: false } });
+            if (!user?.email) continue;
+            evaluatedUsers++;
+
+            const user7dTrades = trades7dByUser.get(userId) || [];
+            const userAccIds = accIdsByUserId.get(userId) || [];
+            const user30dTrades =
+                userAccIds.length > 0
+                    ? await this.tradeRepo
+                          .find({
+                              where: {
+                                  accountId: In(userAccIds),
+                                  status: 'CLOSED',
+                                  closeTime: MoreThanOrEqual(thirtyDaysAgo),
+                              },
+                              order: { closeTime: 'DESC' },
+                              take: 500,
+                          })
+                          .catch(() => user7dTrades)
+                    : user7dTrades;
+
+            const [score7d, score30d] = this.scoringService
+                ? await Promise.all([
+                      this.scoringService.calculateHealthScore(userId, { days: 7 }).catch(() => null),
+                      this.scoringService.calculateHealthScore(userId, { days: 30 }).catch(() => null),
+                  ])
+                : [null, null];
+
+            const locale = normalizeEmailLocale(user.preferredLocale);
+            const evalResult = evaluateTradingCoachSignals({
+                recentTrades7d: user7dTrades,
+                recentTrades30d: user30dTrades,
+                score7d,
+                score30d,
+                locale,
+            });
+
+            if (!evalResult.topPriorityTriggerKey) continue;
+
+            const symOverride =
+                evalResult.topPriorityTriggerKey === 'TIGHT_SL_ATR_STOPOUT_ALERT'
+                    ? evalResult.tightSlSymbol
+                    : evalResult.topPriorityTriggerKey === 'FOMO_EXTENDED_ENTRY_ALERT'
+                      ? evalResult.fomoSymbol
+                      : evalResult.topSymbol;
+
+            const vars = this.buildCoachVarsFromEvaluation(evalResult, score7d, score30d, {
+                symbol: symOverride,
+            });
+
+            const sent = await this.dispatchTriggerForUser(
+                evalResult.topPriorityTriggerKey,
+                user,
+                vars,
+                {
+                    enforceDailyCap: false,
+                    enforceCoachEmailCap: true,
+                },
+            );
+            if (sent) {
+                dispatchedByTrigger[evalResult.topPriorityTriggerKey] =
+                    (dispatchedByTrigger[evalResult.topPriorityTriggerKey] || 0) + 1;
+                totalDispatched++;
+            }
+        }
+
+        return { evaluatedUsers, totalDispatched, dispatchedByTrigger };
+    }
+
+    async runWeeklyPerformancePulseSweep(): Promise<{ evaluatedUsers: number; sent: number }> {
+        await this.ensureDefaultTemplatesSeeded();
+        const nowMs = Date.now();
+        const sevenDaysAgo = new Date(nowMs - 7 * 86_400_000);
+        const thirtyDaysAgo = new Date(nowMs - 30 * 86_400_000);
+
+        const recent7dTrades = await this.tradeRepo.find({
+            where: {
+                status: 'CLOSED',
+                closeTime: MoreThanOrEqual(sevenDaysAgo),
+            },
+            order: { closeTime: 'DESC' },
+            take: 5000,
+        });
+        if (recent7dTrades.length === 0) return { evaluatedUsers: 0, sent: 0 };
+
+        const accIds = Array.from(new Set(recent7dTrades.map((t) => t.accountId).filter(Boolean)));
+        const accounts = await this.accountRepo.find({
+            where: { id: In(accIds), isArchived: false },
+            select: ['id', 'userId'],
+        });
+        const userIdByAccId = new Map<string, string>();
+        const accIdsByUserId = new Map<string, string[]>();
+        for (const acc of accounts) {
+            if (!acc.userId) continue;
+            userIdByAccId.set(acc.id, acc.userId);
+            const list = accIdsByUserId.get(acc.userId) || [];
+            list.push(acc.id);
+            accIdsByUserId.set(acc.userId, list);
+        }
+
+        const trades7dByUser = new Map<string, TradeEntity[]>();
+        for (const t of recent7dTrades) {
+            const uid = userIdByAccId.get(t.accountId);
+            if (!uid) continue;
+            const list = trades7dByUser.get(uid) || [];
+            list.push(t);
+            trades7dByUser.set(uid, list);
+        }
+
+        const targetUserIds = Array.from(trades7dByUser.keys()).slice(0, 500);
+        let evaluatedUsers = 0;
+        let sentCount = 0;
+
+        for (const userId of targetUserIds) {
+            const user = await this.userRepo.findOne({ where: { id: userId, isBlocked: false } });
+            if (!user?.email) continue;
+            evaluatedUsers++;
+
+            const user7dTrades = trades7dByUser.get(userId) || [];
+            const userAccIds = accIdsByUserId.get(userId) || [];
+            const user30dTrades =
+                userAccIds.length > 0
+                    ? await this.tradeRepo
+                          .find({
+                              where: {
+                                  accountId: In(userAccIds),
+                                  status: 'CLOSED',
+                                  closeTime: MoreThanOrEqual(thirtyDaysAgo),
+                              },
+                              order: { closeTime: 'DESC' },
+                              take: 500,
+                          })
+                          .catch(() => user7dTrades)
+                    : user7dTrades;
+
+            const [score7d, score30d] = this.scoringService
+                ? await Promise.all([
+                      this.scoringService.calculateHealthScore(userId, { days: 7 }).catch(() => null),
+                      this.scoringService.calculateHealthScore(userId, { days: 30 }).catch(() => null),
+                  ])
+                : [null, null];
+
+            const locale = normalizeEmailLocale(user.preferredLocale);
+            const evalResult = evaluateTradingCoachSignals({
+                recentTrades7d: user7dTrades,
+                recentTrades30d: user30dTrades,
+                score7d,
+                score30d,
+                locale,
+            });
+            const vars = this.buildCoachVarsFromEvaluation(evalResult, score7d, score30d);
+
+            const sent = await this.dispatchTriggerForUser('WEEKLY_PERFORMANCE_PULSE', user, vars, {
+                enforceDailyCap: false,
+                enforceCoachEmailCap: false,
+                enforceChannelCooldown: true,
+                allowMultiChannel: false,
+            });
+            if (sent) sentCount++;
+        }
+
+        return { evaluatedUsers, sent: sentCount };
+    }
+
+    async runPostImportContextReviewSweep(): Promise<{ reviewed: number; sent: number }> {
+        await this.ensureDefaultTemplatesSeeded();
+        const nowMs = Date.now();
+        const sixHoursAgo = new Date(nowMs - 6 * 3_600_000);
+        const twoHoursAgo = new Date(nowMs - 2 * 3_600_000);
+
+        const recentImports = await this.tradeRepo.find({
+            where: {
+                created_at: Between(sixHoursAgo, twoHoursAgo),
+            },
+            order: { created_at: 'DESC' },
+            take: 1500,
+        });
+        if (recentImports.length === 0) return { reviewed: 0, sent: 0 };
+
+        const accIds = Array.from(new Set(recentImports.map((t) => t.accountId).filter(Boolean)));
+        const accounts = await this.accountRepo.find({
+            where: { id: In(accIds), isArchived: false },
+            select: ['id', 'userId', 'name', 'mt5Id'],
+        });
+        const accById = new Map(accounts.map((a) => [a.id, a]));
+        const batchByUser = new Map<string, TradeEntity[]>();
+        const accIdsByUser = new Map<string, string[]>();
+        const primaryAccByUser = new Map<string, AccountEntity>();
+
+        for (const t of recentImports) {
+            const acc = accById.get(t.accountId);
+            if (!acc?.userId) continue;
+            const list = batchByUser.get(acc.userId) || [];
+            list.push(t);
+            batchByUser.set(acc.userId, list);
+            if (!primaryAccByUser.has(acc.userId)) {
+                primaryAccByUser.set(acc.userId, acc);
+            }
+            const uAccs = accIdsByUser.get(acc.userId) || [];
+            if (!uAccs.includes(acc.id)) {
+                uAccs.push(acc.id);
+                accIdsByUser.set(acc.userId, uAccs);
+            }
+        }
+
+        const todayKey = new Date().toISOString().slice(0, 10);
+        let sentCount = 0;
+
+        for (const [userId, batch] of batchByUser.entries()) {
+            const user = await this.userRepo.findOne({ where: { id: userId, isBlocked: false } });
+            if (!user?.email) continue;
+
+            const locale = normalizeEmailLocale(user.preferredLocale);
+            const summary = summarizePostImportBatch(batch, locale);
+            if (summary.unjournaledCount < 1) continue;
+
+            if (this.journalRepo) {
+                const uAccIds = accIdsByUser.get(userId) || [];
+                const journalCount =
+                    uAccIds.length > 0
+                        ? await this.journalRepo
+                              .count({
+                                  where: {
+                                      accountId: In(uAccIds),
+                                      date: todayKey,
+                                  },
+                              })
+                              .catch(() => 0)
+                        : 0;
+                if (
+                    journalCount > 0 &&
+                    summary.unjournaledCount / Math.max(1, summary.tradesCount) < 0.5
+                ) {
+                    continue;
+                }
+            }
+
+            const primaryAcc = primaryAccByUser.get(userId);
+            const sent = await this.dispatchTriggerForUser(
+                'POST_IMPORT_CONTEXT_REVIEW',
+                user,
+                {
+                    tradesCount: summary.tradesCount,
+                    withTrendCount: summary.withTrendCount,
+                    highVolCount: summary.highVolCount,
+                    topSymbol: summary.topSymbol,
+                    symbol: summary.topSymbol,
+                    accountName: primaryAcc?.name || primaryAcc?.mt5Id || 'Principal',
+                },
+                {
+                    enforceDailyCap: false,
+                    enforceCoachEmailCap: false,
+                },
+            );
+            if (sent) sentCount++;
+        }
+
+        return { reviewed: batchByUser.size, sent: sentCount };
     }
 }

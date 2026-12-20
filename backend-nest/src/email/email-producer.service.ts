@@ -5,6 +5,7 @@ import { sanitizeBullMqJobId } from '../common/queues/bullmq.util';
 import { getCorrelationId } from '../common/observability/correlation.context';
 import { TelemetryService } from '../common/observability/telemetry.service';
 import { EmailLocale, EmailTemplateName, EmailTemplatePayload } from './templates';
+import { EmailSenderRole } from './email-sender-identity.util';
 
 export interface EmailTrackingMeta {
     broadcastId?: string;
@@ -21,6 +22,7 @@ export interface EnqueueEmailOptions {
     correlationId?: string;
     trackingMeta?: EmailTrackingMeta;
     locale?: EmailLocale;
+    senderRole?: EmailSenderRole;
 }
 
 const TEMPLATE_DEFAULT_PRIORITY: Record<EmailTemplateName, 1 | 2 | 3> = {
@@ -49,6 +51,7 @@ const TEMPLATE_DEFAULT_PRIORITY: Record<EmailTemplateName, 1 | 2 | 3> = {
     REMARKETING_FOLLOWUP: 3,
     LIFECYCLE_REENGAGEMENT: 3,
     FREE_TRIAL_INVITATION: 3,
+    PERSONAL_OUTREACH_EMAIL: 2,
     BEHAVIORAL_TRIGGER_EMAIL: 2,
 };
 
@@ -132,6 +135,7 @@ export class EmailProducerService {
                         correlationId,
                         trackingMeta: options.trackingMeta,
                         locale: options.locale ?? (data as any)?.locale,
+                        senderRole: options.senderRole,
                         enqueuedAt: new Date().toISOString(),
                     },
                     jobOptions,
@@ -191,6 +195,7 @@ export class EmailProducerService {
                         correlationId,
                         trackingMeta: item.trackingMeta || options.trackingMeta,
                         locale: item.locale ?? options.locale ?? (item.data as any)?.locale,
+                        senderRole: options.senderRole,
                         enqueuedAt: new Date().toISOString(),
                     },
                     opts: {

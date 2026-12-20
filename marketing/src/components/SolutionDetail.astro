@@ -1,0 +1,150 @@
+---
+import BaseLayout from '../layouts/BaseLayout.astro';
+import { SOLUTIONS, appHref, type Locale, type SolutionDefinition } from '../data/site';
+
+interface Props {
+  locale: Locale;
+  solution: SolutionDefinition;
+}
+
+const { locale, solution } = Astro.props;
+const isEn = locale === 'en';
+const copy = isEn ? solution.en : solution.pt;
+const otherSolutions = SOLUTIONS.filter((s) => s.slug !== solution.slug);
+
+const faqSchema = {
+  '@context': 'https://schema.org',
+  '@type': 'FAQPage',
+  mainEntity: copy.faqs.map((f) => ({
+    '@type': 'Question',
+    name: f.question,
+    acceptedAnswer: { '@type': 'Answer', text: f.answer },
+  })),
+};
+---
+
+<BaseLayout
+  title={copy.seoTitle}
+  description={copy.seoDescription}
+  keywords={copy.keywords}
+  locale={locale}
+  canonicalPath={isEn ? solution.enPath : solution.ptPath}
+  ptPath={solution.ptPath}
+  enPath={solution.enPath}
+  ogImage={solution.image}
+  jsonLd={faqSchema}
+>
+  <section class="mx-auto max-w-6xl px-4 py-16 sm:px-6 lg:px-8">
+    <a href={isEn ? '/en/solutions' : '/solucoes'} class="text-xs font-semibold text-emerald-400 hover:text-emerald-300">
+      ← {isEn ? 'All Solutions' : 'Todas as Soluções'}
+    </a>
+
+    <div class="mt-5 grid grid-cols-1 gap-10 lg:grid-cols-12 items-center">
+      <div class="lg:col-span-7">
+        <span class="inline-block rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs font-semibold text-emerald-300">
+          {copy.badge}
+        </span>
+        <h1 class="mt-4 text-3xl sm:text-5xl font-black tracking-tight text-white leading-tight">
+          {copy.title}
+        </h1>
+        <p class="mt-4 text-sm sm:text-base text-slate-300 leading-relaxed">{copy.subtitle}</p>
+
+        <div class="mt-7 flex flex-wrap gap-3">
+          <a
+            href={appHref('/register', locale)}
+            class="rounded-xl bg-emerald-500 px-6 py-3 text-sm font-bold text-slate-950 hover:bg-emerald-400 transition-colors"
+          >
+            {isEn ? 'Start Free Account →' : 'Criar Conta Grátis →'}
+          </a>
+          <a
+            href={appHref('/login', locale)}
+            class="rounded-xl border border-slate-700 px-6 py-3 text-sm font-semibold text-white hover:border-slate-500 transition-colors"
+          >
+            {isEn ? 'Log In' : 'Entrar'}
+          </a>
+        </div>
+      </div>
+
+      <div class="lg:col-span-5">
+        <img
+          src={solution.image}
+          alt={copy.title}
+          width="800"
+          height="500"
+          class="w-full rounded-2xl border border-slate-800 object-cover shadow-2xl"
+        />
+      </div>
+    </div>
+
+    <!-- Stats -->
+    <div class="mt-12 grid grid-cols-1 gap-4 sm:grid-cols-3">
+      {copy.stats.map((s) => (
+        <div class="rounded-2xl border border-slate-800 bg-[#070b14] p-5">
+          <div class="text-xs text-slate-400">{s.label}</div>
+          <div class="mt-1 text-lg font-black text-emerald-400">{s.value}</div>
+        </div>
+      ))}
+    </div>
+
+    <!-- Capabilities -->
+    <div class="mt-14">
+      <h2 class="text-2xl font-black text-white">
+        {isEn ? 'Key Capabilities' : 'Funcionalidades Principais'}
+      </h2>
+      <div class="mt-6 grid grid-cols-1 gap-5 sm:grid-cols-2">
+        {copy.capabilities.map((cap) => (
+          <div class="rounded-2xl border border-slate-800 bg-[#070b14] p-6">
+            <h3 class="text-base font-bold text-white">{cap.title}</h3>
+            <p class="mt-2 text-xs sm:text-sm text-slate-300 leading-relaxed">{cap.description}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+
+    <!-- Workflow -->
+    <div class="mt-14">
+      <h2 class="text-2xl font-black text-white">
+        {isEn ? 'How it works' : 'Como funciona na prática'}
+      </h2>
+      <div class="mt-6 grid grid-cols-1 gap-5 md:grid-cols-3">
+        {copy.workflowSteps.map((step) => (
+          <div class="rounded-2xl border border-slate-800 bg-[#070b14] p-6">
+            <span class="font-mono text-xs font-bold text-emerald-400">{step.step}</span>
+            <h3 class="mt-2 text-base font-bold text-white">{step.title}</h3>
+            <p class="mt-2 text-xs text-slate-300 leading-relaxed">{step.description}</p>
+          </div>
+        ))}
+      </div>
+    </div>
+
+    <!-- FAQs -->
+    <div class="mt-14">
+      <h2 class="text-2xl font-black text-white">{isEn ? 'Common Questions' : 'Dúvidas Frequentes'}</h2>
+      <div class="mt-5 space-y-3">
+        {copy.faqs.map((f) => (
+          <details class="rounded-2xl border border-slate-800 bg-[#070b14] p-5">
+            <summary class="cursor-pointer list-none font-bold text-sm text-white">{f.question}</summary>
+            <p class="mt-2.5 text-xs sm:text-sm text-slate-300 leading-relaxed">{f.answer}</p>
+          </details>
+        ))}
+      </div>
+    </div>
+
+    <!-- Cross-links -->
+    <div class="mt-16 border-t border-slate-800/80 pt-10">
+      <h2 class="text-sm font-bold uppercase tracking-wider text-slate-400">
+        {isEn ? 'Other Solutions' : 'Outras Soluções'}
+      </h2>
+      <div class="mt-4 flex flex-wrap gap-2.5">
+        {otherSolutions.map((other) => (
+          <a
+            href={isEn ? other.enPath : other.ptPath}
+            class="rounded-xl border border-slate-800 bg-[#070b14] px-4 py-2 text-xs font-semibold text-slate-200 hover:border-emerald-500/50 hover:text-white"
+          >
+            {isEn ? other.en.shortTitle : other.pt.shortTitle} →
+          </a>
+        ))}
+      </div>
+    </div>
+  </section>
+</BaseLayout>

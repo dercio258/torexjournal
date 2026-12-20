@@ -1,4 +1,59 @@
-import { IsBoolean, IsIn, IsOptional, IsString, IsUrl, MaxLength } from 'class-validator';
+import {
+    ArrayMaxSize,
+    IsArray,
+    IsBoolean,
+    IsIn,
+    IsOptional,
+    IsString,
+    IsUrl,
+    MaxLength,
+} from 'class-validator';
+
+export class ValidateCouponDto {
+    @IsOptional()
+    @IsString()
+    @MaxLength(40)
+    couponCode?: string;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(5)
+    @IsString({ each: true })
+    @MaxLength(40, { each: true })
+    existingCodes?: string[];
+
+    @IsString()
+    @MaxLength(30)
+    tier: string;
+
+    @IsString()
+    @IsIn(['MONTHLY', 'QUARTERLY', 'YEARLY', 'BIENNIAL'])
+    cycle: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(32)
+    paymentMethod?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(8)
+    countryCode?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(64)
+    checkoutSessionId?: string;
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(12)
+    locale?: string;
+
+    @IsOptional()
+    @IsBoolean()
+    isRevalidation?: boolean;
+}
 
 export class SubscribeMobileDto {
     @IsString()
@@ -24,6 +79,18 @@ export class SubscribeMobileDto {
     @IsOptional()
     @IsBoolean()
     useReferralCredits?: boolean;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(5)
+    @IsString({ each: true })
+    @MaxLength(40, { each: true })
+    couponCodes?: string[];
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(8)
+    countryCode?: string;
 }
 
 export class SubscribeCardDto {
@@ -60,6 +127,18 @@ export class SubscribeCardDto {
     @IsOptional()
     @IsBoolean()
     useReferralCredits?: boolean;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(5)
+    @IsString({ each: true })
+    @MaxLength(40, { each: true })
+    couponCodes?: string[];
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(8)
+    countryCode?: string;
 }
 
 export class RedeemReferralCreditsDto {
@@ -92,6 +171,18 @@ export class SubscribeCryptoDto {
     @IsOptional()
     @IsBoolean()
     forceNew?: boolean;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(5)
+    @IsString({ each: true })
+    @MaxLength(40, { each: true })
+    couponCodes?: string[];
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(8)
+    countryCode?: string;
 }
 
 export class SubscribePixDto {
@@ -119,6 +210,18 @@ export class SubscribePixDto {
     @IsOptional()
     @IsBoolean()
     forceNew?: boolean;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(5)
+    @IsString({ each: true })
+    @MaxLength(40, { each: true })
+    couponCodes?: string[];
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(8)
+    countryCode?: string;
 }
 
 export class SubscribePayFastDto {
@@ -144,6 +247,18 @@ export class SubscribePayFastDto {
     @IsOptional()
     @IsBoolean()
     useReferralCredits?: boolean;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(5)
+    @IsString({ each: true })
+    @MaxLength(40, { each: true })
+    couponCodes?: string[];
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(8)
+    countryCode?: string;
 }
 
 export class SubscribeStripeMethodDto {
@@ -189,6 +304,18 @@ export class SubscribeStripeMethodDto {
     @IsOptional()
     @IsBoolean()
     useReferralCredits?: boolean;
+
+    @IsOptional()
+    @IsArray()
+    @ArrayMaxSize(5)
+    @IsString({ each: true })
+    @MaxLength(40, { each: true })
+    couponCodes?: string[];
+
+    @IsOptional()
+    @IsString()
+    @MaxLength(8)
+    countryCode?: string;
 }
 
 export class PayRenewalInvoiceDto {

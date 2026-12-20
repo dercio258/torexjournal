@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { Card } from '../components/ui/Card';
 import { AiMemoryCard } from '../components/ai/AiMemoryCard';
+import { AccountRiskGuardrailsPanel } from '../components/trading/AccountRiskGuardrailsPanel';
 import { LanguageSwitcher } from '../components/ui/LanguageSwitcher';
 import { ConfigurationSkeleton } from '../components/ui/Skeleton';
 import { useAuth } from '../context/AuthContext';
@@ -91,6 +92,26 @@ export const Configuration = () => {
     const [isSensitiveRevealed, setIsSensitiveRevealed] = useState(false);
     const [isLoadingSensitive, setIsLoadingSensitive] = useState(false);
     const [sensitiveData, setSensitiveData] = useState<{ email: string; whatsapp: string } | null>(null);
+    const [guardrailAccounts, setGuardrailAccounts] = useState<any[]>([]);
+    const [selectedGuardrailAccountId, setSelectedGuardrailAccountId] = useState<string>('');
+
+    useEffect(() => {
+        let active = true;
+        api.get('/accounts')
+            .then((res) => {
+                if (!active) return;
+                const list = Array.isArray(res.data) ? res.data : [];
+                setGuardrailAccounts(list);
+                if (list.length > 0) {
+                    const primary = list.find((a: any) => a.isPrimary) || list[0];
+                    setSelectedGuardrailAccountId(primary.id);
+                }
+            })
+            .catch(() => {});
+        return () => {
+            active = false;
+        };
+    }, []);
 
     // Feedback banners
     const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -1011,6 +1032,43 @@ export const Configuration = () => {
                     <AiMemoryCard isEn={isEn} />
                 </div>
             </div>
+
+            {guardrailAccounts.length > 0 && (
+                <div className="space-y-2.5">
+                    {guardrailAccounts.length > 1 && (
+                        <div className="flex items-center gap-2 text-xs">
+                            <span className="text-fg-muted font-semibold">
+                                {isEn ? 'Account for Risk Guardrails:' : 'Conta para Guardrails de Risco:'}
+                            </span>
+                            <select
+                                value={selectedGuardrailAccountId}
+                                onChange={(e) => setSelectedGuardrailAccountId(e.target.value)}
+                                className="rounded-lg border border-line bg-surface px-3 py-1.5 text-xs text-fg"
+                            >
+                                {guardrailAccounts.map((a: any) => (
+                                    <option key={a.id} value={a.id}>
+                                        {a.name} ({a.broker})
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+                    )}
+                    <AccountRiskGuardrailsPanel
+                        account={
+                            guardrailAccounts.find((a: any) => a.id === selectedGuardrailAccountId) ||
+                            guardrailAccounts[0]
+                        }
+                        isEn={isEn}
+                        onSaved={() => {
+                            api.get('/accounts')
+                                .then((res) => {
+                                    if (Array.isArray(res.data)) setGuardrailAccounts(res.data);
+                                })
+                                .catch(() => {});
+                        }}
+                    />
+                </div>
+            )}
         </div>
     );
 };

@@ -15,7 +15,8 @@ export type CrmTemplateCategory =
     | 'WINBACK_EXPIRED'
     | 'TRIAL_INVITE'
     | 'SOLUTIONS'
-    | 'CALENDAR';
+    | 'CALENDAR'
+    | 'TRADING_COACH';
 export type CrmTriggerUnit = 'days' | 'hours' | 'trades' | 'event';
 
 @Entity('crm_system_templates')

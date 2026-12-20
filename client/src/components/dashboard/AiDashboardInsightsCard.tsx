@@ -1,20 +1,13 @@
 import React, { useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-    Sparkles,
-    RefreshCw,
     ArrowUpRight,
-    BookOpen,
-    AlertTriangle,
-    CheckCircle2,
-    TrendingUp,
-    ShieldAlert,
-    Brain,
     ChevronDown,
     ChevronUp,
-    Clock,
+    RefreshCw,
+    Sparkles,
+    X,
 } from 'lucide-react';
-import { Skeleton } from '../ui/Skeleton';
 import {
     DashboardAiCategory,
     DashboardAiInsightItem,
@@ -29,91 +22,191 @@ interface AiDashboardInsightsCardProps {
     totalTrades?: number;
 }
 
-function formatRelativeTime(isoDate?: string, locale: 'pt' | 'en' = 'pt'): string {
-    if (!isoDate) return '';
-    const diffMs = Math.max(0, Date.now() - new Date(isoDate).getTime());
-    const mins = Math.floor(diffMs / 60_000);
-    if (mins < 1) return locale === 'en' ? 'just now' : 'agora';
-    if (mins < 60) return locale === 'en' ? `${mins}m ago` : `há ${mins} min`;
-    const hours = Math.floor(mins / 60);
-    if (hours < 24) return locale === 'en' ? `${hours}h ago` : `há ${hours}h`;
-    const days = Math.floor(hours / 24);
-    return locale === 'en' ? `${days}d ago` : `há ${days}d`;
-}
-
-function getCategoryMeta(category: DashboardAiCategory | undefined, locale: 'pt' | 'en') {
+function getCategoryLabel(category: DashboardAiCategory | undefined, locale: 'pt' | 'en'): string {
     const isEn = locale === 'en';
     switch (category) {
         case 'RISK':
-            return {
-                label: isEn ? 'Risk' : 'Risco',
-                Icon: ShieldAlert,
-            };
+            return isEn ? 'Risk Alert' : 'Alerta de Risco';
         case 'EDGE':
-            return {
-                label: 'Edge',
-                Icon: TrendingUp,
-            };
+            return isEn ? 'Trend & Edge' : 'Tendência & Edge';
         case 'JOURNAL':
-            return {
-                label: isEn ? 'Journal' : 'Diário',
-                Icon: BookOpen,
-            };
+            return isEn ? 'Journal Sync' : 'Sintonia Diário';
         case 'PSYCHOLOGY':
-            return {
-                label: isEn ? 'Mindset' : 'Psicologia',
-                Icon: Brain,
-            };
+            return isEn ? 'Behavior' : 'Comportamento';
         case 'DISCIPLINE':
         default:
-            return {
-                label: isEn ? 'Discipline' : 'Disciplina',
-                Icon: CheckCircle2,
-            };
+            return isEn ? 'Discipline' : 'Disciplina';
     }
 }
 
-function getTriggerLabel(triggerType: string | null | undefined, locale: 'pt' | 'en'): string {
-    const isEn = locale === 'en';
-    switch (String(triggerType || '').toUpperCase()) {
-        case 'IMPORT':
-            return isEn ? 'Post-Import AI' : 'Pós-Importação';
-        case 'JOURNAL':
-            return isEn ? 'Journal Sync' : 'Análise do Diário';
-        case 'SCHEDULED':
-            return isEn ? 'Behavioral Check' : 'Revisão Periódica';
-        case 'MANUAL':
-            return isEn ? 'On-Demand' : 'Sob Demanda';
-        default:
-            return 'Torex AI';
-    }
-}
-
-function getSeverityStyles(severity: DashboardAiSeverity) {
+function getSeverityTone(severity: DashboardAiSeverity) {
     if (severity === 'red') {
         return {
-            border: 'border-danger/35 bg-danger/[0.04]',
-            dot: 'bg-danger-fg',
-            badge: 'bg-danger/10 text-danger-fg border-danger/25',
-            accentText: 'text-danger-fg',
+            strip: 'border-rose-500/40 bg-rose-500/[0.06]',
+            pill: 'bg-rose-500/15 text-rose-400 border-rose-500/30',
+            dot: 'bg-rose-500',
+            glow: 'shadow-rose-500/25',
         };
     }
     if (severity === 'green') {
         return {
-            border: 'border-emerald-500/30 bg-emerald-500/[0.04]',
+            strip: 'border-emerald-500/35 bg-emerald-500/[0.05]',
+            pill: 'bg-emerald-500/15 text-emerald-400 border-emerald-500/30',
             dot: 'bg-emerald-500',
-            badge: 'bg-emerald-500/10 text-emerald-500 border-emerald-500/25',
-            accentText: 'text-emerald-500',
+            glow: 'shadow-emerald-500/25',
         };
     }
     return {
-        border: 'border-amber-500/30 bg-amber-500/[0.04]',
-        dot: 'bg-amber-500',
-        badge: 'bg-amber-500/10 text-amber-500 border-amber-500/25',
-        accentText: 'text-amber-500',
+        strip: 'border-amber-500/40 bg-amber-500/[0.06]',
+        pill: 'bg-amber-500/15 text-amber-400 border-amber-500/30',
+        dot: 'bg-amber-400',
+        glow: 'shadow-amber-500/25',
     };
 }
 
+/**
+ * Custom communicative 3D-styled glossy SVG emblems per AI insight domain & severity.
+ * Pure inline SVG (0 KB external dependencies, instant paint, crisp on Retina/HiDPI).
+ */
+const Insight3DIcon: React.FC<{
+    category?: DashboardAiCategory;
+    severity?: DashboardAiSeverity;
+    size?: 'sm' | 'lg';
+}> = ({ category = 'DISCIPLINE', severity = 'yellow', size = 'sm' }) => {
+    const dim = size === 'lg' ? 56 : 32;
+    const uid = `i3d-${category}-${severity}-${size}`;
+
+    if (category === 'RISK') {
+        const c1 = severity === 'red' ? '#fb7185' : '#fbbf24';
+        const c2 = severity === 'red' ? '#e11d48' : '#d97706';
+        const c3 = severity === 'red' ? '#881337' : '#78350f';
+        return (
+            <svg width={dim} height={dim} viewBox="0 0 64 64" fill="none" aria-hidden="true" className="shrink-0 drop-shadow-md">
+                <defs>
+                    <linearGradient id={`${uid}-body`} x1="12" y1="6" x2="54" y2="58" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stopColor={c1} />
+                        <stop offset="55%" stopColor={c2} />
+                        <stop offset="100%" stopColor={c3} />
+                    </linearGradient>
+                    <linearGradient id={`${uid}-shine`} x1="16" y1="8" x2="36" y2="38" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stopColor="#ffffff" stopOpacity="0.65" />
+                        <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+                    </linearGradient>
+                </defs>
+                {/* 3D depth extrusion */}
+                <path d="M34 9L54 17V32C54 45.5 44.5 54.5 34 58C23.5 54.5 14 45.5 14 32V17L34 9Z" fill={c3} opacity="0.7" />
+                {/* Main glossy shield */}
+                <path d="M31 6L51 14V29C51 42.5 41.5 51.5 31 55C20.5 51.5 11 42.5 11 29V14L31 6Z" fill={`url(#${uid}-body)`} stroke="rgba(255,255,255,0.35)" strokeWidth="1.5" />
+                {/* Top specular bevel */}
+                <path d="M31 9L48 16V27C40 24 23 26 14 32V16L31 9Z" fill={`url(#${uid}-shine)`} />
+                {/* 3D exclamation symbol */}
+                <rect x="28.2" y="19" width="5.6" height="15" rx="2.8" fill="#ffffff" />
+                <circle cx="31" cy="40.5" r="3.2" fill="#ffffff" />
+            </svg>
+        );
+    }
+
+    if (category === 'EDGE') {
+        const isNeg = severity === 'red';
+        const c1 = isNeg ? '#fb7185' : '#34d399';
+        const c2 = isNeg ? '#e11d48' : '#059669';
+        const c3 = isNeg ? '#881337' : '#064e3b';
+        return (
+            <svg width={dim} height={dim} viewBox="0 0 64 64" fill="none" aria-hidden="true" className="shrink-0 drop-shadow-md">
+                <defs>
+                    <linearGradient id={`${uid}-bg`} x1="8" y1="8" x2="56" y2="56" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stopColor={c1} />
+                        <stop offset="60%" stopColor={c2} />
+                        <stop offset="100%" stopColor={c3} />
+                    </linearGradient>
+                    <linearGradient id={`${uid}-gl`} x1="12" y1="10" x2="40" y2="34" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stopColor="#ffffff" stopOpacity="0.6" />
+                        <stop offset="100%" stopColor="#ffffff" stopOpacity="0" />
+                    </linearGradient>
+                </defs>
+                {/* 3D rounded cube shadow */}
+                <rect x="11" y="12" width="46" height="46" rx="15" fill={c3} opacity="0.7" />
+                {/* Front glossy tile */}
+                <rect x="8" y="8" width="46" height="46" rx="15" fill={`url(#${uid}-bg)`} stroke="rgba(255,255,255,0.35)" strokeWidth="1.5" />
+                <path d="M11 22C11 14 15 11 23 11H42C47 11 51 14 51 19C39 18 25 22 11 31V22Z" fill={`url(#${uid}-gl)`} />
+                {/* 3D directional trend arrow */}
+                <path d="M18 39L28 29L34 34L44 22" stroke="#ffffff" strokeWidth="4.2" strokeLinecap="round" strokeLinejoin="round" />
+                <path d="M36 22H44V30" stroke="#ffffff" strokeWidth="4.2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+        );
+    }
+
+    if (category === 'JOURNAL') {
+        return (
+            <svg width={dim} height={dim} viewBox="0 0 64 64" fill="none" aria-hidden="true" className="shrink-0 drop-shadow-md">
+                <defs>
+                    <linearGradient id={`${uid}-bk`} x1="10" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stopColor="#a78bfa" />
+                        <stop offset="55%" stopColor="#6366f1" />
+                        <stop offset="100%" stopColor="#312e81" />
+                    </linearGradient>
+                    <linearGradient id={`${uid}-pg`} x1="18" y1="16" x2="46" y2="44" gradientUnits="userSpaceOnUse">
+                        <stop offset="0%" stopColor="#ffffff" stopOpacity="0.95" />
+                        <stop offset="100%" stopColor="#e0e7ff" stopOpacity="0.85" />
+                    </linearGradient>
+                </defs>
+                {/* 3D spine & back cover */}
+                <rect x="14" y="12" width="40" height="46" rx="10" fill="#1e1b4b" opacity="0.75" />
+                {/* Main glossy book */}
+                <rect x="10" y="8" width="40" height="46" rx="10" fill={`url(#${uid}-bk)`} stroke="rgba(255,255,255,0.35)" strokeWidth="1.5" />
+                {/* Glowing bookmark ribbon */}
+                <path d="M36 8H44V24L40 20.5L36 24V8Z" fill="#34d399" />
+                {/* Embossed journal lines */}
+                <rect x="18" y="24" width="20" height="4" rx="2" fill={`url(#${uid}-pg)`} />
+                <rect x="18" y="32" width="24" height="4" rx="2" fill={`url(#${uid}-pg)`} opacity="0.9" />
+                <rect x="18" y="40" width="15" height="4" rx="2" fill={`url(#${uid}-pg)`} opacity="0.75" />
+            </svg>
+        );
+    }
+
+    if (category === 'PSYCHOLOGY') {
+        return (
+            <svg width={dim} height={dim} viewBox="0 0 64 64" fill="none" aria-hidden="true" className="shrink-0 drop-shadow-md">
+                <defs>
+                    <radialGradient id={`${uid}-orb`} cx="35%" cy="28%" r="70%">
+                        <stop offset="0%" stopColor="#67e8f9" />
+                        <stop offset="55%" stopColor="#0284c7" />
+                        <stop offset="100%" stopColor="#1e1b4b" />
+                    </radialGradient>
+                </defs>
+                <circle cx="34" cy="34" r="22" fill="#0f172a" opacity="0.55" />
+                <circle cx="31" cy="31" r="22" fill={`url(#${uid}-orb)`} stroke="rgba(255,255,255,0.4)" strokeWidth="1.5" />
+                {/* Glass highlight */}
+                <ellipse cx="24" cy="21" rx="8" ry="4.5" transform="rotate(-24 24 21)" fill="#ffffff" opacity="0.55" />
+                {/* Neural pulse ring */}
+                <path d="M18 32H24L27.5 23L33.5 39L37 30H44" stroke="#ffffff" strokeWidth="3.2" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+        );
+    }
+
+    // DISCIPLINE (default) — 3D Emerald/Cyan Verified Medallion
+    return (
+        <svg width={dim} height={dim} viewBox="0 0 64 64" fill="none" aria-hidden="true" className="shrink-0 drop-shadow-md">
+            <defs>
+                <linearGradient id={`${uid}-med`} x1="10" y1="8" x2="54" y2="56" gradientUnits="userSpaceOnUse">
+                    <stop offset="0%" stopColor="#34d399" />
+                    <stop offset="55%" stopColor="#0d9488" />
+                    <stop offset="100%" stopColor="#115e59" />
+                </linearGradient>
+            </defs>
+            <circle cx="34" cy="34" r="22" fill="#042f2e" opacity="0.7" />
+            <circle cx="31" cy="31" r="22" fill={`url(#${uid}-med)`} stroke="rgba(255,255,255,0.4)" strokeWidth="1.5" />
+            <ellipse cx="24" cy="20" rx="8" ry="4" transform="rotate(-22 24 20)" fill="#ffffff" opacity="0.5" />
+            <path d="M21 31.5L28 38.5L42 24.5" stroke="#ffffff" strokeWidth="4.4" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+    );
+};
+
+/**
+ * Alert-driven, minimized-by-default Torex AI Diagnostic Strip.
+ * Hidden completely until the backend completes a verified deep study with an alert
+ * occasion or audited findings. Uses expressive 3D communicative icons (no charts).
+ */
 export const AiDashboardInsightsCard: React.FC<AiDashboardInsightsCardProps> = ({
     accountId,
     locale = 'pt',
@@ -121,279 +214,217 @@ export const AiDashboardInsightsCard: React.FC<AiDashboardInsightsCardProps> = (
 }) => {
     const navigate = useNavigate();
     const isEn = locale === 'en';
-    const [collapsed, setCollapsed] = useState(false);
+    const [expanded, setExpanded] = useState(false);
+    const [dismissedId, setDismissedId] = useState<string | null>(null);
+    const [activeIdx, setActiveIdx] = useState(0);
 
     const { data, isLoading, isError } = useDashboardAiInsights(accountId, locale);
     const refreshMutation = useRefreshDashboardAiInsights(accountId, locale);
 
-    // Hide cleanly if access is restricted (e.g., trial/free user without AI feature)
-    if (isError) {
-        return null;
-    }
-
     const insight = data?.insight || null;
-    const effectiveTotalTrades = data?.totalTrades ?? totalTrades ?? 0;
+    const items: DashboardAiInsightItem[] = Array.isArray(insight?.insights) ? insight!.insights : [];
+    const meta: any = insight?.metadata || {};
 
-    if (isLoading) {
-        return (
-            <section
-                id="ai-insights"
-                aria-label="Torex AI Insights"
-                className="bg-surface border border-line rounded-xl p-3.5 sm:p-4 space-y-3"
-            >
-                <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                        <Skeleton className="h-6 w-6 rounded-lg" />
-                        <Skeleton className="h-4 w-36 rounded" />
-                        <Skeleton className="h-4 w-24 rounded-full" />
-                    </div>
-                    <Skeleton className="h-7 w-24 rounded-lg" />
-                </div>
-                <Skeleton className="h-5 w-3/4 rounded" />
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
-                    <Skeleton className="h-24 rounded-xl" />
-                    <Skeleton className="h-24 rounded-xl" />
-                    <Skeleton className="h-24 rounded-xl" />
-                </div>
-            </section>
-        );
-    }
+    const effectiveTrades = Number(meta?.totalTrades ?? data?.totalTrades ?? totalTrades ?? 0);
+    const hasAlertItem = items.some((i) => i.severity === 'red' || i.severity === 'yellow');
+    const deepStudyVerified =
+        meta?.deepStudyVerified !== undefined
+            ? Boolean(meta.deepStudyVerified)
+            : effectiveTrades >= 3 && items.length > 0;
+    const hasAlertOccasion =
+        meta?.hasAlertOccasion !== undefined
+            ? Boolean(meta.hasAlertOccasion)
+            : Boolean(hasAlertItem || meta?.notifyRequested || (meta?.slWidenedTrades ?? 0) > 0);
 
-    if (!insight && effectiveTotalTrades === 0 && !data?.isGenerating) {
+    // Strict visibility gate: hide completely unless deep backend study & alert/verified finding exist
+    if (
+        isLoading ||
+        isError ||
+        !insight ||
+        !deepStudyVerified ||
+        !hasAlertOccasion ||
+        items.length === 0 ||
+        dismissedId === insight.id
+    ) {
         return null;
     }
 
-    const meta = insight?.metadata;
-    const coveragePct =
-        meta?.journalCoveragePct !== undefined && meta?.journalCoveragePct !== null
-            ? Number(meta.journalCoveragePct)
-            : null;
-    const daysSinceJournal = meta?.daysSinceLastJournal ?? null;
-    const isGeneratingNow = Boolean(data?.isGenerating || refreshMutation.isPending);
-    const canRefresh = Boolean(data?.canRefresh) && !isGeneratingNow;
+    const selectedItem = items[Math.min(activeIdx, Math.max(0, items.length - 1))] || items[0];
+    const topSeverity: DashboardAiSeverity = items.some((i) => i.severity === 'red')
+        ? 'red'
+        : items.some((i) => i.severity === 'yellow')
+          ? 'yellow'
+          : 'green';
+    const tone = getSeverityTone(topSeverity);
+    const topCategory = items[0]?.category || 'DISCIPLINE';
 
-    const handleCardAction = (item: DashboardAiInsightItem) => {
+    const handleAction = (item: DashboardAiInsightItem) => {
         const target = item.ctaPath || '/torex-ai';
         if (target === '/torex-ai') {
             navigate('/torex-ai', {
-                state: {
-                    prefillPrompt: item.title
-                        ? `${item.title}: ${item.text}`
-                        : item.text,
-                },
+                state: { prefillPrompt: `${item.title || ''} — ${item.text}` },
             });
             return;
         }
         navigate(target);
     };
 
-    const journalPillClass =
-        coveragePct === null
-            ? 'bg-surface-2 text-fg-muted border-line'
-            : coveragePct >= 65
-              ? 'bg-emerald-500/10 text-emerald-500 border-emerald-500/25'
-              : coveragePct >= 35
-                ? 'bg-amber-500/10 text-amber-500 border-amber-500/25'
-                : 'bg-danger/10 text-danger-fg border-danger/25';
-
     return (
         <section
             id="ai-insights"
-            aria-label="Torex AI Insights"
-            className="bg-surface border border-line hover:border-line-strong rounded-xl p-3.5 sm:p-4 transition-colors"
+            aria-label="Torex AI Alert Insights"
+            className={`rounded-2xl border transition-all ${tone.strip}`}
         >
-            {/* Header Strip */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0 flex-wrap">
-                    <div className="w-7 h-7 rounded-lg bg-accent/10 border border-accent/25 flex items-center justify-center text-accent-fg shrink-0">
-                        <Sparkles size={14} />
+            {/* Minimized Alert Bar (default state) */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5 px-3.5 py-2.5">
+                <button
+                    type="button"
+                    onClick={() => setExpanded((v) => !v)}
+                    className="flex items-center gap-3 min-w-0 flex-1 text-left cursor-pointer"
+                >
+                    <div className="relative shrink-0">
+                        <Insight3DIcon category={topCategory} severity={topSeverity} size="sm" />
+                        <span
+                            className={`absolute -top-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-surface ${tone.dot}`}
+                        />
                     </div>
-                    <h2 className="text-xs font-bold uppercase tracking-wider text-fg">
-                        Torex AI Insights
-                    </h2>
 
-                    {insight?.triggerType && (
-                        <span className="text-[10px] font-semibold px-2 py-0.5 rounded-full bg-surface-2 border border-line text-fg-muted">
-                            {getTriggerLabel(insight.triggerType, locale)}
-                        </span>
-                    )}
-
-                    {coveragePct !== null && (
-                        <button
-                            type="button"
-                            onClick={() => navigate('/journal')}
-                            className={`text-[10px] font-semibold px-2 py-0.5 rounded-full border inline-flex items-center gap-1 cursor-pointer hover:opacity-85 transition-opacity ${journalPillClass}`}
-                            title={
-                                daysSinceJournal !== null
-                                    ? isEn
-                                        ? `Last journal entry: ${daysSinceJournal}d ago`
-                                        : `Último registo no diário: há ${daysSinceJournal}d`
-                                    : undefined
-                            }
-                        >
-                            <BookOpen size={10} />
-                            <span>
-                                {isEn ? `Journal ${coveragePct}%` : `Diário ${coveragePct}%`}
+                    <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                            <span
+                                className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold uppercase ${tone.pill}`}
+                            >
+                                {getCategoryLabel(topCategory, locale)}
                             </span>
-                        </button>
-                    )}
+                            {meta?.consistencyScore !== null && meta?.consistencyScore !== undefined && (
+                                <span className="rounded-md bg-surface-2 px-1.5 py-0.5 text-[10px] font-mono font-bold text-fg-muted">
+                                    {meta.consistencyScore}/100
+                                </span>
+                            )}
+                            <span className="text-xs font-bold text-fg truncate">{insight.headline}</span>
+                        </div>
+                    </div>
+                </button>
 
-                    {insight?.createdAt && (
-                        <span className="text-[10.5px] text-fg-subtle inline-flex items-center gap-1 tabular-nums">
-                            <Clock size={10} />
-                            {formatRelativeTime(insight.createdAt, locale)}
-                        </span>
-                    )}
-                </div>
-
-                <div className="flex items-center gap-1.5">
+                <div className="flex items-center gap-1.5 shrink-0">
                     <button
                         type="button"
-                        onClick={() => refreshMutation.mutate()}
-                        disabled={!canRefresh && !isGeneratingNow}
-                        title={
-                            !canRefresh && (data?.cooldownRemainingSec || 0) > 0
-                                ? isEn
-                                    ? `Available in ${Math.ceil((data?.cooldownRemainingSec || 0) / 60)}m`
-                                    : `Disponível em ${Math.ceil((data?.cooldownRemainingSec || 0) / 60)} min`
-                                : isEn
-                                  ? 'Refresh AI Analysis'
-                                  : 'Atualizar análise IA'
-                        }
-                        className="h-7 px-2.5 rounded-lg bg-surface-2 hover:bg-surface-3 disabled:opacity-50 border border-line text-[11px] font-semibold text-fg inline-flex items-center gap-1.5 transition-colors cursor-pointer disabled:cursor-not-allowed"
+                        onClick={() => setExpanded((v) => !v)}
+                        className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-semibold text-fg hover:bg-surface-2 cursor-pointer"
                     >
-                        <RefreshCw size={12} className={isGeneratingNow ? 'animate-spin text-accent-fg' : ''} />
-                        <span className="hidden sm:inline">
-                            {isGeneratingNow
-                                ? isEn
-                                    ? 'Analyzing...'
-                                    : 'Analisando...'
-                                : isEn
-                                  ? 'Refresh'
-                                  : 'Atualizar'}
-                        </span>
+                        <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
+                        <span>{expanded ? (isEn ? 'Minimize' : 'Minimizar') : isEn ? 'View Study' : 'Ver Estudo'}</span>
+                        {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                     </button>
-
                     <button
                         type="button"
-                        onClick={() => navigate('/torex-ai')}
-                        className="h-7 px-2.5 rounded-lg bg-accent/10 hover:bg-accent/20 border border-accent/25 text-[11px] font-semibold text-accent-fg inline-flex items-center gap-1 transition-colors cursor-pointer"
+                        onClick={() => setDismissedId(insight.id)}
+                        aria-label={isEn ? 'Dismiss alert' : 'Fechar alerta'}
+                        className="rounded-lg p-1 text-fg-subtle hover:bg-surface-2 hover:text-fg cursor-pointer"
                     >
-                        <span>{isEn ? 'Ask AI' : 'Torex AI'}</span>
-                        <ArrowUpRight size={12} />
-                    </button>
-
-                    <button
-                        type="button"
-                        onClick={() => setCollapsed((prev) => !prev)}
-                        aria-label={collapsed ? 'Expand insights' : 'Collapse insights'}
-                        className="h-7 w-7 rounded-lg bg-surface-2 hover:bg-surface-3 border border-line text-fg-muted flex items-center justify-center transition-colors cursor-pointer"
-                    >
-                        {collapsed ? <ChevronDown size={13} /> : <ChevronUp size={13} />}
+                        <X className="h-3.5 w-3.5" />
                     </button>
                 </div>
             </div>
 
-            {!collapsed && (
-                <div className="mt-3 space-y-3">
-                    {isGeneratingNow && !insight ? (
-                        <div className="flex items-center gap-2.5 px-3 py-2.5 rounded-lg bg-accent/[0.06] border border-accent/20 text-xs text-fg">
-                            <Sparkles size={14} className="text-accent-fg animate-pulse shrink-0" />
-                            <span>
-                                {isEn
-                                    ? 'Torex AI is auditing your executions and journal consistency...'
-                                    : 'A Torex AI está analisando suas operações e o preenchimento do Diário...'}
-                            </span>
+            {/* Interactive Expanded Study Drawer — 3D Communicative Icons, Zero Charts */}
+            {expanded && selectedItem && (
+                <div className="border-t border-line/60 px-4 pb-4 pt-3.5 space-y-3 bg-surface/85 rounded-b-2xl">
+                    {/* Diversified Insight Selector */}
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap gap-1.5">
+                            {items.map((item, idx) => {
+                                const st = getSeverityTone(item.severity);
+                                const active = idx === activeIdx;
+                                return (
+                                    <button
+                                        key={`${item.title}-${idx}`}
+                                        type="button"
+                                        onClick={() => setActiveIdx(idx)}
+                                        className={`inline-flex items-center gap-1.5 rounded-xl border px-2.5 py-1 text-[11px] font-semibold cursor-pointer transition-all ${
+                                            active
+                                                ? st.pill
+                                                : 'border-line bg-surface-2/40 text-fg-muted hover:text-fg'
+                                        }`}
+                                    >
+                                        <span className={`h-2 w-2 rounded-full ${st.dot}`} />
+                                        <span>{getCategoryLabel(item.category, locale)}</span>
+                                    </button>
+                                );
+                            })}
                         </div>
-                    ) : null}
 
-                    {insight && (
-                        <>
-                            {/* Executive Headline */}
-                            <div className="text-sm font-semibold text-fg leading-snug">
-                                {insight.headline}
-                            </div>
+                        {data?.canRefresh && (
+                            <button
+                                type="button"
+                                disabled={refreshMutation.isPending}
+                                onClick={() => refreshMutation.mutate()}
+                                className="inline-flex items-center gap-1 rounded-lg border border-line px-2 py-1 text-[11px] font-medium text-fg-muted hover:text-fg cursor-pointer"
+                            >
+                                <RefreshCw className={`h-3 w-3 ${refreshMutation.isPending ? 'animate-spin' : ''}`} />
+                                <span>{isEn ? 'Re-audit' : 'Reauditar'}</span>
+                            </button>
+                        )}
+                    </div>
 
-                            {/* Structured Insight Cards */}
-                            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
-                                {(insight.insights || []).slice(0, 3).map((item, idx) => {
-                                    const sev = getSeverityStyles(item.severity || 'yellow');
-                                    const { label: catLabel, Icon: CatIcon } = getCategoryMeta(
-                                        item.category,
-                                        locale,
-                                    );
+                    {/* Featured 3D Communicative Spotlight Card */}
+                    <div className="rounded-xl border border-line/70 bg-canvas-subtle p-4 flex flex-col sm:flex-row sm:items-center gap-4">
+                        <div
+                            className={`h-16 w-16 rounded-2xl border border-line/60 bg-surface flex items-center justify-center shrink-0 shadow-lg ${
+                                getSeverityTone(selectedItem.severity).glow
+                            }`}
+                        >
+                            <Insight3DIcon
+                                category={selectedItem.category}
+                                severity={selectedItem.severity}
+                                size="lg"
+                            />
+                        </div>
 
-                                    return (
-                                        <div
-                                            key={`${idx}-${item.title || item.text.slice(0, 16)}`}
-                                            className={`rounded-xl border p-3 flex flex-col justify-between gap-2 transition-colors ${sev.border}`}
-                                        >
-                                            <div className="space-y-1.5">
-                                                <div className="flex items-center justify-between gap-2">
-                                                    <span
-                                                        className={`inline-flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider px-1.5 py-0.5 rounded border ${sev.badge}`}
-                                                    >
-                                                        <CatIcon size={10} />
-                                                        {catLabel}
-                                                    </span>
-
-                                                    {item.evidence && (
-                                                        <span className="text-[10.5px] font-mono font-semibold text-fg-muted tabular-nums truncate">
-                                                            {item.evidence}
-                                                        </span>
-                                                    )}
-                                                </div>
-
-                                                {item.title && (
-                                                    <div className="text-xs font-bold text-fg leading-snug">
-                                                        {item.title}
-                                                    </div>
-                                                )}
-
-                                                <p className="text-[11.5px] text-fg-muted leading-relaxed">
-                                                    {item.text}
-                                                </p>
-                                            </div>
-
-                                            <div className="pt-1 flex items-center justify-between gap-2">
-                                                <button
-                                                    type="button"
-                                                    onClick={() => handleCardAction(item)}
-                                                    className={`text-[11px] font-semibold inline-flex items-center gap-1 hover:underline cursor-pointer ${sev.accentText}`}
-                                                >
-                                                    <span>
-                                                        {item.ctaLabel ||
-                                                            (isEn ? 'Inspect' : 'Analisar')}
-                                                    </span>
-                                                    <ArrowUpRight size={11} />
-                                                </button>
-                                            </div>
-                                        </div>
-                                    );
-                                })}
-                            </div>
-
-                            {/* Practical Action Strip */}
-                            {Array.isArray(insight.actions) && insight.actions.length > 0 && (
-                                <div className="pt-2 border-t border-line-subtle flex flex-wrap items-center gap-x-4 gap-y-1.5 text-[11px] text-fg-muted">
-                                    <span className="font-bold uppercase tracking-wider text-[10px] text-fg-subtle inline-flex items-center gap-1">
-                                        <AlertTriangle size={11} className="text-accent-fg" />
-                                        {isEn ? 'Next steps:' : 'Próximos passos:'}
+                        <div className="min-w-0 flex-1 space-y-1.5">
+                            <div className="flex flex-wrap items-center gap-2">
+                                <h4 className="text-sm font-bold text-fg">
+                                    {selectedItem.title || insight.headline}
+                                </h4>
+                                {selectedItem.evidence && (
+                                    <span className="rounded-md bg-surface-2 border border-line/70 px-2 py-0.5 text-[11px] font-mono font-bold text-emerald-400">
+                                        {selectedItem.evidence}
                                     </span>
-                                    {insight.actions.slice(0, 2).map((act, i) => (
-                                        <span key={i} className="inline-flex items-center gap-1.5">
-                                            <span className="w-1 h-1 rounded-full bg-accent-fg shrink-0" />
-                                            <span>{act}</span>
+                                )}
+                            </div>
+                            <p className="text-xs text-fg-muted leading-relaxed">{selectedItem.text}</p>
+
+                            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+                                <div className="flex flex-wrap items-center gap-2 text-[10px] text-fg-subtle font-mono">
+                                    <span>
+                                        {isEn ? `${effectiveTrades} trades audited` : `${effectiveTrades} trades apurados`}
+                                    </span>
+                                    {meta?.slViolationCostUsd < 0 && (
+                                        <span className="text-rose-400 font-bold">
+                                            · SL {`-$${Math.abs(Number(meta.slViolationCostUsd)).toFixed(2)}`}
                                         </span>
-                                    ))}
+                                    )}
+                                    {meta?.avgRMultiple !== null && meta?.avgRMultiple !== undefined && (
+                                        <span>
+                                            · R {Number(meta.avgRMultiple) >= 0 ? '+' : ''}
+                                            {meta.avgRMultiple}R
+                                        </span>
+                                    )}
                                 </div>
-                            )}
-                        </>
-                    )}
+
+                                <button
+                                    type="button"
+                                    onClick={() => handleAction(selectedItem)}
+                                    className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1.5 text-[11px] font-bold text-slate-950 hover:bg-emerald-400 cursor-pointer"
+                                >
+                                    <span>{selectedItem.ctaLabel || (isEn ? 'Open Audit' : 'Abrir Auditoria')}</span>
+                                    <ArrowUpRight className="h-3.5 w-3.5" />
+                                </button>
+                            </div>
+                        </div>
+                    </div>
                 </div>
             )}
         </section>
     );
 };
-
-export default AiDashboardInsightsCard;

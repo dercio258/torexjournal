@@ -410,7 +410,7 @@ export class DashboardController {
     }
 
     @Post('backtest/simulate')
-    @RequirePlan(PlanTier.PRO)
+    @RequirePlan(PlanTier.BASIC)
     async simulateBacktest(
         @Req() req,
         @Body() body: Record<string, any>,
@@ -423,7 +423,7 @@ export class DashboardController {
     }
 
     @Post('backtest/save')
-    @RequirePlan(PlanTier.PRO)
+    @RequirePlan(PlanTier.BASIC)
     async saveBacktest(
         @Req() req,
         @Body() body: Record<string, any>,
@@ -436,7 +436,7 @@ export class DashboardController {
     }
 
     @Post('backtest/screenshot')
-    @RequirePlan(PlanTier.PRO)
+    @RequirePlan(PlanTier.BASIC)
     @UseInterceptors(new FastifyFileInterceptor('file', { allowedImageOnly: true, maxFileSizeBytes: 5 * 1024 * 1024 }))
     async uploadBacktestScreenshot(
         @Req() req,
@@ -448,7 +448,7 @@ export class DashboardController {
     }
 
     @Post('backtest/screenshot/delete')
-    @RequirePlan(PlanTier.PRO)
+    @RequirePlan(PlanTier.BASIC)
     async deleteBacktestScreenshot(
         @Req() req,
         @Body() body: { url?: string }
@@ -458,7 +458,7 @@ export class DashboardController {
     }
 
     @Post('backtest/session-sync')
-    @RequirePlan(PlanTier.PRO)
+    @RequirePlan(PlanTier.BASIC)
     async syncReplaySession(
         @Req() req,
         @Body() body: Record<string, any>,
@@ -470,8 +470,38 @@ export class DashboardController {
         return this.dashboardService.syncReplaySessionState(userId, { ...safeBody, accountId });
     }
 
+    @Post('backtest/report-notify')
+    @RequirePlan(PlanTier.BASIC)
+    async notifyBacktestReport(
+        @Req() req,
+        @Body() body: Record<string, any>
+    ) {
+        const safeBody = this.assertObjectBody(body);
+        const userId = req.user.id || req.user.userId;
+        return this.dashboardService.notifyBacktestReport(userId, safeBody);
+    }
+
+    @Get('weekly-evolution')
+    @RequirePlan(PlanTier.BASIC)
+    async getWeeklyEvolution(@Req() req, @Query('locale') locale?: string) {
+        const userId = req.user.id || req.user.userId;
+        const lang = locale === 'en' ? 'en' : 'pt';
+        return this.dashboardService.getWeeklyEvolutionDigest(userId, lang);
+    }
+
+    @Post('weekly-evolution/notify')
+    @RequirePlan(PlanTier.BASIC)
+    async notifyWeeklyEvolution(@Req() req, @Body() body?: Record<string, any>) {
+        const userId = req.user.id || req.user.userId;
+        const sendEmail = Boolean(body?.sendEmail);
+        if (!this.weeklyReportService) {
+            return { success: false, skipped: true };
+        }
+        return this.weeklyReportService.dispatchWeeklyEvolutionForUser(userId, sendEmail);
+    }
+
     @Get('backtest/session/:sessionId')
-    @RequirePlan(PlanTier.PRO)
+    @RequirePlan(PlanTier.BASIC)
     async getReplaySession(
         @Req() req,
         @Param('sessionId') sessionId: string,
@@ -487,7 +517,7 @@ export class DashboardController {
     }
 
     @Delete('backtest/session/:sessionId')
-    @RequirePlan(PlanTier.PRO)
+    @RequirePlan(PlanTier.BASIC)
     async deleteReplaySession(
         @Req() req,
         @Param('sessionId') sessionId: string
@@ -497,14 +527,14 @@ export class DashboardController {
     }
 
     @Get('backtest/strategies')
-    @RequirePlan(PlanTier.PRO)
+    @RequirePlan(PlanTier.BASIC)
     async getBacktestStrategies(@Req() req) {
         const userId = req.user.id || req.user.userId;
         return this.dashboardService.getBacktestStrategies(userId);
     }
 
     @Post('backtest/strategy-sync')
-    @RequirePlan(PlanTier.PRO)
+    @RequirePlan(PlanTier.BASIC)
     async syncBacktestStrategy(
         @Req() req,
         @Body() body: Record<string, any>
@@ -515,7 +545,7 @@ export class DashboardController {
     }
 
     @Delete('backtest/strategy/:strategyId')
-    @RequirePlan(PlanTier.PRO)
+    @RequirePlan(PlanTier.BASIC)
     async deleteBacktestStrategy(
         @Req() req,
         @Param('strategyId') strategyId: string
@@ -525,7 +555,7 @@ export class DashboardController {
     }
 
     @Get('backtest/history')
-    @RequirePlan(PlanTier.PRO)
+    @RequirePlan(PlanTier.BASIC)
     async getBacktestHistory(
         @Req() req,
         @Query('accountId') queryAccountId?: string,
@@ -538,7 +568,7 @@ export class DashboardController {
     }
 
     @Get('backtest/hypotheses')
-    @RequirePlan(PlanTier.PRO)
+    @RequirePlan(PlanTier.BASIC)
     async getBacktestHypotheses(
         @Req() req,
         @Query('accountId') queryAccountId?: string
@@ -549,7 +579,7 @@ export class DashboardController {
     }
 
     @Post('backtest/hypotheses')
-    @RequirePlan(PlanTier.PRO)
+    @RequirePlan(PlanTier.BASIC)
     async saveBacktestHypothesis(@Req() req, @Body() body: Record<string, any>) {
         const safeBody = this.assertObjectBody(body);
         const userId = req.user.id || req.user.userId;
@@ -561,7 +591,7 @@ export class DashboardController {
     }
 
     @Delete('backtest/hypotheses/:id')
-    @RequirePlan(PlanTier.PRO)
+    @RequirePlan(PlanTier.BASIC)
     async deleteBacktestHypothesis(@Req() req, @Param('id') id: string) {
         const userId = req.user.id || req.user.userId;
         return this.dashboardService.deleteBacktestHypothesisById(userId, id);

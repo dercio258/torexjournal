@@ -181,6 +181,9 @@ export function resolveAuthoritativeGateway(
         if (metaGateway) {
             return metaGateway;
         }
+        if (meta.paysuiteCheckoutId || meta.channel === 'paysuite_playwright') {
+            return 'paysuite';
+        }
         if (meta.epayTransactionId || meta.epayChannel) {
             return 'epay';
         }

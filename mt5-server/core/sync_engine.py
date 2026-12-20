@@ -3,7 +3,7 @@ import datetime
 import threading
 from pathlib import Path
 import psutil
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Tuple
 from loguru import logger
 
 try:
@@ -49,6 +49,28 @@ DEAL_TYPE_MAP = {
     14: "DEAL_TYPE_SELL_CANCELED",
 }
 
+DEAL_REASON_MAP = {
+    0: "MANUAL",    # DEAL_REASON_CLIENT
+    1: "MOBILE",    # DEAL_REASON_MOBILE
+    2: "WEB",       # DEAL_REASON_WEB
+    3: "EXPERT",    # DEAL_REASON_EXPERT
+    4: "SL",        # DEAL_REASON_SL
+    5: "TP",        # DEAL_REASON_TP
+    6: "STOP_OUT",  # DEAL_REASON_SO
+    7: "ROLLOVER",  # DEAL_REASON_ROLLOVER
+    8: "VMARGIN",   # DEAL_REASON_VMARGIN
+    9: "SPLIT",     # DEAL_REASON_SPLIT
+}
+
+ORDER_TYPE_MAP = {
+    0: "MARKET",      # ORDER_TYPE_BUY
+    1: "MARKET",      # ORDER_TYPE_SELL
+    2: "BUY_LIMIT",   # ORDER_TYPE_BUY_LIMIT
+    3: "SELL_LIMIT",  # ORDER_TYPE_SELL_LIMIT
+    4: "BUY_STOP",    # ORDER_TYPE_BUY_STOP
+    5: "SELL_STOP",   # ORDER_TYPE_SELL_STOP
+}
+
 
 class SyncEngine:
     """Motor de extração incremental de dados financeiros e operacionais do MetaTrader 5 com IPC Lock exclusivo."""
@@ -61,6 +83,8 @@ class SyncEngine:
         self.last_error_code: Optional[int] = None
         self._broker_discovery_attempted_at: Dict[str, float] = {}
         self._broker_tz_cache: Dict[str, Dict[str, Any]] = {}
+        self._symbol_specs_cache: Dict[str, Dict[str, Any]] = {}
+        self._market_context_cache: Dict[str, Dict[str, Any]] = {}
         self._last_reclaimed_exe_paths: List[str] = []
         self._load_broker_tz_cache()
 
@@ -1442,6 +1466,7 @@ class SyncEngine:
                 active_srv = str(getattr(info_srv, "server", "") or "") if info_srv else ""
                 tz_prof = self._detect_broker_tz_profile(active_srv)
                 for pos in positions:
+                    specs = self._get_symbol_specs(pos.symbol)
                     positions_list.append(PositionData(
                         ticket=pos.ticket,
                         symbol=pos.symbol,
@@ -1456,6 +1481,11 @@ class SyncEngine:
                         magic=pos.magic,
                         comment=pos.comment,
                         time=self._mt5_ts_to_utc(int(pos.time), active_srv, tz_prof),
+                        contractSize=specs.get("contractSize"),
+                        tickValue=specs.get("tickValue"),
+                        tickSize=specs.get("tickSize"),
+                        point=specs.get("point"),
+                        digits=specs.get("digits"),
                     ))
 
                 return SyncPositionsPayload(accountId=account_id, login=login, positions=positions_list, skipped=False)
@@ -1683,6 +1713,217 @@ class SyncEngine:
         prof = self._detect_broker_tz_profile(server)
         return int(prof.get("offsetSec", 0) or 0)
 
+    def _get_symbol_specs(self, symbol: Optional[str]) -> Dict[str, Any]:
+        """Lê e faz cache das especificações de risco do símbolo no MT5 (contract_size, tick_value, tick_size, point)."""
+        sym = (symbol or "").strip()
+        if not sym or not MT5_AVAILABLE:
+            return {}
+        if sym in self._symbol_specs_cache:
+            return self._symbol_specs_cache[sym]
+        try:
+            sinfo = mt5.symbol_info(sym)
+            if sinfo is not None:
+                specs = {
+                    "contractSize": float(getattr(sinfo, "trade_contract_size", 0.0) or 0.0) or None,
+                    "tickValue": float(getattr(sinfo, "trade_tick_value", 0.0) or 0.0) or None,
+                    "tickSize": float(getattr(sinfo, "trade_tick_size", 0.0) or 0.0) or None,
+                    "point": float(getattr(sinfo, "point", 0.0) or 0.0) or None,
+                    "digits": int(getattr(sinfo, "digits", 5) or 5),
+                }
+                self._symbol_specs_cache[sym] = specs
+                return specs
+        except Exception:
+            pass
+        return {}
+
+    def _extract_position_order_meta(
+        self,
+        position_id: int,
+        open_price: float,
+        specs: Dict[str, Any],
+    ) -> Dict[str, Any]:
+        """Consulta history_orders_get(position=position_id) para recuperar SL/TP inicial, SL/TP final, orderType e slippage."""
+        meta: Dict[str, Any] = {
+            "initialSl": None,
+            "initialTp": None,
+            "sl": None,
+            "tp": None,
+            "orderType": None,
+            "slippagePips": None,
+        }
+        if not position_id or not MT5_AVAILABLE:
+            return meta
+        try:
+            pos_orders = mt5.history_orders_get(position=position_id)
+            if not pos_orders:
+                return meta
+            sorted_orders = sorted(pos_orders, key=lambda o: int(getattr(o, "time_setup", 0) or 0))
+            first_order = sorted_orders[0]
+            last_order = sorted_orders[-1]
+
+            first_sl = float(getattr(first_order, "sl", 0.0) or 0.0)
+            first_tp = float(getattr(first_order, "tp", 0.0) or 0.0)
+            last_sl = float(getattr(last_order, "sl", 0.0) or 0.0)
+            last_tp = float(getattr(last_order, "tp", 0.0) or 0.0)
+
+            meta["initialSl"] = first_sl if first_sl > 0 else (last_sl if last_sl > 0 else None)
+            meta["initialTp"] = first_tp if first_tp > 0 else (last_tp if last_tp > 0 else None)
+            meta["sl"] = last_sl if last_sl > 0 else meta["initialSl"]
+            meta["tp"] = last_tp if last_tp > 0 else meta["initialTp"]
+            meta["orderType"] = ORDER_TYPE_MAP.get(int(getattr(first_order, "type", 0) or 0), "MARKET")
+
+            req_price = float(getattr(first_order, "price_open", 0.0) or 0.0)
+            point = float(specs.get("point") or 0.0)
+            if req_price > 0 and open_price > 0 and point > 0:
+                pip_unit = point * 10.0 if int(specs.get("digits") or 5) in (3, 5) else point
+                meta["slippagePips"] = round(abs(open_price - req_price) / pip_unit, 2)
+        except Exception:
+            pass
+        return meta
+
+    @staticmethod
+    def _compute_ema_series(values: List[float], period: int) -> List[float]:
+        if not values:
+            return []
+        k = 2.0 / (period + 1.0)
+        ema = [values[0]]
+        for v in values[1:]:
+            ema.append(v * k + ema[-1] * (1.0 - k))
+        return ema
+
+    def _classify_tf_trend(self, symbol: str, timeframe: int, ref_dt: datetime.datetime) -> Tuple[Optional[str], Optional[float], Optional[float], Optional[float]]:
+        """Classifica tendência (BULLISH/BEARISH/RANGING), ATR14, ATR50 e EMA50 antes de ref_dt."""
+        try:
+            naive_dt = ref_dt.replace(tzinfo=None) if ref_dt.tzinfo else ref_dt
+            rates = mt5.copy_rates_from(symbol, timeframe, naive_dt, 70)
+            if rates is None or len(rates) < 25:
+                return (None, None, None, None)
+
+            closes = [float(r["close"]) for r in rates]
+            highs = [float(r["high"]) for r in rates]
+            lows = [float(r["low"]) for r in rates]
+
+            ema20 = self._compute_ema_series(closes, 20)
+            ema50 = self._compute_ema_series(closes, min(50, len(closes)))
+
+            trs = []
+            for i in range(1, len(closes)):
+                tr = max(
+                    highs[i] - lows[i],
+                    abs(highs[i] - closes[i - 1]),
+                    abs(lows[i] - closes[i - 1]),
+                )
+                trs.append(tr)
+            atr14 = sum(trs[-14:]) / max(1, len(trs[-14:])) if trs else 0.0
+            atr50 = sum(trs[-50:]) / max(1, len(trs[-50:])) if trs else atr14
+
+            last_close = closes[-1]
+            e20 = ema20[-1]
+            e50 = ema50[-1]
+            slope = e20 - ema20[max(0, len(ema20) - 6)]
+            band = atr14 * 0.25 if atr14 > 0 else abs(last_close) * 0.0005
+
+            if e20 > e50 + band and last_close >= e50 and slope >= 0:
+                trend = "BULLISH"
+            elif e20 < e50 - band and last_close <= e50 and slope <= 0:
+                trend = "BEARISH"
+            else:
+                trend = "RANGING"
+            return (trend, atr14, atr50, e50)
+        except Exception:
+            return (None, None, None, None)
+
+    def _compute_market_context(
+        self,
+        symbol: Optional[str],
+        trade_direction: str,
+        open_time: Optional[datetime.datetime],
+        open_price: float,
+        initial_sl: Optional[float],
+    ) -> Dict[str, Any]:
+        """Extrai tendência multi-timeframe (M15/H1/H4), alinhamento e regime de volatilidade no momento da entrada."""
+        empty: Dict[str, Any] = {}
+        sym = (symbol or "").strip()
+        if not sym or not open_time or not MT5_AVAILABLE:
+            return empty
+
+        # Cache por símbolo + bucket de 15 minutos para não sobrecarregar IPC em lotes grandes
+        bucket = int(open_time.timestamp() // 900)
+        cache_key = f"{sym}:{bucket}"
+        cached = self._market_context_cache.get(cache_key)
+        if cached is None:
+            t_m15, _, _, _ = self._classify_tf_trend(sym, mt5.TIMEFRAME_M15, open_time)
+            t_h1, atr14_h1, atr50_h1, ema50_h1 = self._classify_tf_trend(sym, mt5.TIMEFRAME_H1, open_time)
+            t_h4, _, _, _ = self._classify_tf_trend(sym, mt5.TIMEFRAME_H4, open_time)
+
+            vol_regime = None
+            if atr14_h1 and atr50_h1 and atr50_h1 > 0:
+                ratio = atr14_h1 / atr50_h1
+                if ratio < 0.72:
+                    vol_regime = "LOW"
+                elif ratio <= 1.28:
+                    vol_regime = "NORMAL"
+                elif ratio <= 1.75:
+                    vol_regime = "HIGH"
+                else:
+                    vol_regime = "EXTREME"
+
+            cached = {
+                "trendM15": t_m15,
+                "trendH1": t_h1,
+                "trendH4": t_h4,
+                "volatilityRegime": vol_regime,
+                "atrAtOpen": round(atr14_h1, 5) if atr14_h1 and atr14_h1 > 0 else None,
+                "ema50H1": ema50_h1,
+            }
+            if len(self._market_context_cache) > 4000:
+                self._market_context_cache.clear()
+            self._market_context_cache[cache_key] = cached
+
+        is_buy = "BUY" in str(trade_direction or "").upper()
+        desired = "BULLISH" if is_buy else "BEARISH"
+        opposite = "BEARISH" if is_buy else "BULLISH"
+        t_h1 = cached.get("trendH1")
+        t_h4 = cached.get("trendH4")
+        t_m15 = cached.get("trendM15")
+
+        alignment = None
+        if t_h1 or t_h4:
+            htfs = [t for t in (t_h1, t_h4) if t]
+            if all(t == "RANGING" for t in htfs):
+                alignment = "RANGE_MARKET"
+            elif all(t == desired for t in htfs):
+                alignment = "WITH_TREND"
+            elif all(t == opposite for t in htfs):
+                alignment = "COUNTER_TREND"
+            elif (t_h4 == desired and t_h1 == "RANGING") or (t_h1 == desired and t_h4 == "RANGING"):
+                alignment = "WITH_TREND"
+            elif (t_h4 == opposite and t_h1 == "RANGING") or (t_h1 == opposite and t_h4 == "RANGING"):
+                alignment = "COUNTER_TREND"
+            else:
+                alignment = "MIXED_HTF"
+
+        atr_open = cached.get("atrAtOpen")
+        sl_to_atr = None
+        if atr_open and atr_open > 0 and initial_sl and initial_sl > 0 and open_price > 0:
+            sl_to_atr = round(abs(open_price - initial_sl) / atr_open, 3)
+
+        ext_atr = None
+        ema50_h1 = cached.get("ema50H1")
+        if atr_open and atr_open > 0 and ema50_h1 and open_price > 0:
+            ext_atr = round((open_price - ema50_h1) / atr_open, 2)
+
+        return {
+            "trendM15": t_m15,
+            "trendH1": t_h1,
+            "trendH4": t_h4,
+            "trendAlignment": alignment,
+            "volatilityRegime": cached.get("volatilityRegime"),
+            "atrAtOpen": atr_open,
+            "slToAtrRatio": sl_to_atr,
+            "extensionAtr": ext_atr,
+        }
+
     def _find_entry_deal(self, position_id: int, cached_entries: Dict[int, Any]) -> Optional[Any]:
         """Localiza o deal de abertura (DEAL_ENTRY_IN) de uma posição para reconstruir preço/hora de entrada."""
         if not position_id:
@@ -1835,6 +2076,27 @@ class SyncEngine:
                             # No MT5, um DEAL_ENTRY_OUT de SELL fecha uma posição de BUY (e vice-versa)
                             trade_direction = "DEAL_TYPE_BUY" if d.type == 1 else "DEAL_TYPE_SELL"
 
+                    specs = self._get_symbol_specs(d.symbol)
+                    order_meta = self._extract_position_order_meta(d.position_id, open_price, specs)
+                    market_ctx = self._compute_market_context(
+                        d.symbol,
+                        trade_direction,
+                        open_time or close_time,
+                        open_price,
+                        order_meta.get("initialSl") or order_meta.get("sl"),
+                    )
+                    raw_reason = getattr(d, "reason", None)
+                    close_reason = DEAL_REASON_MAP.get(int(raw_reason), None) if raw_reason is not None else None
+                    # Also infer SL/TP from comment fallback when broker omits reason code
+                    if not close_reason and d.comment:
+                        cl = str(d.comment).lower()
+                        if "[sl" in cl or "sl " in cl:
+                            close_reason = "SL"
+                        elif "[tp" in cl or "tp " in cl:
+                            close_reason = "TP"
+                        elif "so:" in cl or "stop out" in cl:
+                            close_reason = "STOP_OUT"
+
                     deal_obj = DealData(
                         ticket=d.ticket,
                         orderTicket=d.order,
@@ -1852,6 +2114,21 @@ class SyncEngine:
                         comment=d.comment or "",
                         time=close_time,
                         openTime=open_time,
+                        sl=order_meta.get("sl"),
+                        tp=order_meta.get("tp"),
+                        initialSl=order_meta.get("initialSl"),
+                        initialTp=order_meta.get("initialTp"),
+                        closeReason=close_reason,
+                        orderType=order_meta.get("orderType"),
+                        slippagePips=order_meta.get("slippagePips"),
+                        trendM15=market_ctx.get("trendM15"),
+                        trendH1=market_ctx.get("trendH1"),
+                        trendH4=market_ctx.get("trendH4"),
+                        trendAlignment=market_ctx.get("trendAlignment"),
+                        volatilityRegime=market_ctx.get("volatilityRegime"),
+                        atrAtOpen=market_ctx.get("atrAtOpen"),
+                        slToAtrRatio=market_ctx.get("slToAtrRatio"),
+                        extensionAtr=market_ctx.get("extensionAtr"),
                     )
                     trades_list.append(deal_obj)
 

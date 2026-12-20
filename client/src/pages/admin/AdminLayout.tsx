@@ -30,6 +30,7 @@ import {
     Bell,
     Plus,
     Zap,
+    Tag,
 } from 'lucide-react';
 import { Modal } from '../../components/ui/Modal';
 import { StandalonePageSkeleton } from '../../components/ui/Skeleton';
@@ -87,6 +88,12 @@ const ADMIN_DOMAINS: NavDomain[] = [
                 label: 'Planos & Câmbio',
                 keywords: 'precos mzn brl eur zar cambio moedas trial',
                 icon: CreditCard,
+            },
+            {
+                path: '/admin/coupons',
+                label: 'Cupons',
+                keywords: 'cupons desconto promocoes voucher codigo checkout',
+                icon: Tag,
             },
             {
                 path: '/admin/company',

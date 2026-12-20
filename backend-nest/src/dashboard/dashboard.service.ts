@@ -20,7 +20,17 @@ import { DailyNoteEntity, TradeNoteEntity } from './journal-notes.entity';
 import { ClickHouseService } from '../clickhouse/clickhouse.service';
 import { getQuantInternalHeaders } from '../common/security/security.config';
 import { CloudflareR2StorageService } from '../common/security/cloudflare-r2-storage.service';
-import { PlanPermissionService, PlanTier } from '../payment/plan-permission.service';
+import {
+    BACKTEST_MAX_SESSIONS_BY_TIER,
+    PlanPermissionService,
+    PlanTier,
+} from '../payment/plan-permission.service';
+import { NotificationsService } from '../notifications/notifications.service';
+import { NotificationType } from '../notifications/notification.entity';
+import {
+    hasSlTelemetryForTrade,
+    inferTradeExecutionMetadata,
+} from '../mt5/manual-trade-enrichment.util';
 
 @Injectable()
 export class DashboardService {
@@ -59,6 +69,8 @@ export class DashboardService {
         private readonly planPermissionService?: PlanPermissionService,
         @Optional()
         private readonly r2Storage?: CloudflareR2StorageService,
+        @Optional()
+        private readonly notificationsService?: NotificationsService,
     ) { }
 
     private isValidUuid(id?: string): boolean {
@@ -2610,7 +2622,17 @@ export class DashboardService {
     async updateTradeMetadata(
         userId: string,
         id: string,
-        data: { session?: string, mood?: string, rating?: number, setup?: string, lesson?: string, tags?: string[] },
+        data: {
+            session?: string;
+            mood?: string;
+            rating?: number;
+            setup?: string;
+            lesson?: string;
+            tags?: string[];
+            sl?: number | null;
+            tp?: number | null;
+            closeReason?: string | null;
+        },
         clientUpdatedAt?: string,
     ) {
         const accounts = await this.accountRepo.find({ where: { userId } });
@@ -2655,6 +2677,40 @@ export class DashboardService {
         if (data.setup !== undefined) trade.setup = data.setup;
         if (data.lesson !== undefined) trade.lesson = data.lesson;
         if (data.tags !== undefined) trade.tags = data.tags;
+
+        if (data.sl !== undefined || data.tp !== undefined || data.closeReason !== undefined) {
+            const nextSl =
+                data.sl !== undefined
+                    ? data.sl !== null && Number(data.sl) > 0
+                        ? Number(data.sl)
+                        : null
+                    : trade.sl;
+            const nextTp =
+                data.tp !== undefined
+                    ? data.tp !== null && Number(data.tp) > 0
+                        ? Number(data.tp)
+                        : null
+                    : trade.tp;
+            const inferred = inferTradeExecutionMetadata({
+                source: 'MANUAL',
+                type: trade.type,
+                openPrice: Number(trade.openPrice) || null,
+                closePrice: Number(trade.closePrice) || null,
+                sl: nextSl,
+                tp: nextTp,
+                initialSl: trade.initialSl ?? nextSl,
+                initialTp: trade.initialTp ?? nextTp,
+                closeReason: data.closeReason !== undefined ? data.closeReason : trade.closeReason,
+                qualityFlags: trade.qualityFlags,
+            });
+            trade.sl = inferred.sl;
+            trade.tp = inferred.tp;
+            trade.initialSl = inferred.initialSl;
+            trade.initialTp = inferred.initialTp;
+            trade.closeReason = inferred.closeReason;
+            trade.rMultiple = inferred.rMultiple;
+            trade.qualityFlags = inferred.qualityFlags;
+        }
 
         const updated = await this.tradeRepo.save(trade);
 
@@ -3156,9 +3212,98 @@ export class DashboardService {
             winRate: d.trades > 0 ? Number(((d.wins / d.trades) * 100).toFixed(1)) : 0
         })).sort((a, b) => a.date.localeCompare(b.date));
 
+        const trendMap = new Map<string, { alignment: string; trades: number; wins: number; pnl: number; grossWin: number; grossLoss: number; rSum: number; rCount: number }>();
+        const volMap = new Map<string, { regime: string; trades: number; wins: number; pnl: number; slAtrSum: number; slAtrCount: number }>();
+        const closeReasonMap = new Map<string, { reason: string; trades: number; wins: number; pnl: number }>();
+        const weeklyMap = new Map<string, { week: string; trades: number; wins: number; pnl: number; rSum: number; rCount: number; slRespected: number }>();
+
+        let slDefinedCount = 0;
+        let slRespectedCount = 0;
+        let slWidenedCount = 0;
+        let slRemovedCount = 0;
+        let slViolationCostUsd = 0;
+        let rTotal = 0;
+        let rCountAll = 0;
+        let effTotal = 0;
+        let effCountAll = 0;
+        let riskPctTotal = 0;
+        let riskPctCount = 0;
+
+        let slTelemetryCount = 0;
         const baseLedger = rawTrades.map(t => {
             const acc = accMap.get(t.accountId);
             const net = (Number(t.profit) || 0) + (Number(t.commission) || 0) + (Number(t.swap) || 0);
+            const isWin = net > 0;
+            const lc = (t.qualityFlags && typeof t.qualityFlags === 'object' ? (t.qualityFlags as any).lifecycle : null) || null;
+            const hasSl = Boolean((t.initialSl && Number(t.initialSl) > 0) || (t.sl && Number(t.sl) > 0) || lc?.disciplineChecks?.usedSl);
+            const widened = Number(lc?.slWidenedCount || 0) > 0;
+            const removed = Boolean(lc?.slRemoved);
+            if (hasSlTelemetryForTrade(t)) {
+                slTelemetryCount++;
+                if (hasSl) slDefinedCount++;
+            }
+            if (widened) slWidenedCount++;
+            if (removed) slRemovedCount++;
+            if (!widened && !removed) {
+                slRespectedCount++;
+            } else if (net < 0) {
+                slViolationCostUsd += net;
+            }
+            const rVal = t.rMultiple !== null && t.rMultiple !== undefined && Number.isFinite(Number(t.rMultiple)) ? Number(t.rMultiple) : null;
+            if (rVal !== null) {
+                rTotal += rVal;
+                rCountAll++;
+            }
+            if (typeof lc?.exitEfficiencyPct === 'number' && Number.isFinite(lc.exitEfficiencyPct)) {
+                effTotal += lc.exitEfficiencyPct;
+                effCountAll++;
+            }
+            if (t.plannedRiskPct !== null && t.plannedRiskPct !== undefined && Number.isFinite(Number(t.plannedRiskPct))) {
+                riskPctTotal += Number(t.plannedRiskPct);
+                riskPctCount++;
+            }
+
+            const alignKey = (t.trendAlignment || 'UNCLASSIFIED').toUpperCase();
+            const alignRow = trendMap.get(alignKey) || { alignment: alignKey, trades: 0, wins: 0, pnl: 0, grossWin: 0, grossLoss: 0, rSum: 0, rCount: 0 };
+            alignRow.trades++;
+            if (isWin) { alignRow.wins++; alignRow.grossWin += net; } else { alignRow.grossLoss += Math.abs(net); }
+            alignRow.pnl += net;
+            if (rVal !== null) { alignRow.rSum += rVal; alignRow.rCount++; }
+            trendMap.set(alignKey, alignRow);
+
+            const volKey = (t.volatilityRegime || 'UNCLASSIFIED').toUpperCase();
+            const volRow = volMap.get(volKey) || { regime: volKey, trades: 0, wins: 0, pnl: 0, slAtrSum: 0, slAtrCount: 0 };
+            volRow.trades++;
+            if (isWin) volRow.wins++;
+            volRow.pnl += net;
+            if (t.slToAtrRatio !== null && t.slToAtrRatio !== undefined && Number.isFinite(Number(t.slToAtrRatio))) {
+                volRow.slAtrSum += Number(t.slToAtrRatio);
+                volRow.slAtrCount++;
+            }
+            volMap.set(volKey, volRow);
+
+            const reasonKey = (t.closeReason || 'OTHER').toUpperCase();
+            const reasonRow = closeReasonMap.get(reasonKey) || { reason: reasonKey, trades: 0, wins: 0, pnl: 0 };
+            reasonRow.trades++;
+            if (isWin) reasonRow.wins++;
+            reasonRow.pnl += net;
+            closeReasonMap.set(reasonKey, reasonRow);
+
+            const dtRef = t.closeTime ? new Date(t.closeTime) : (t.openTime ? new Date(t.openTime) : null);
+            if (dtRef && !isNaN(dtRef.getTime())) {
+                const weekStart = new Date(dtRef);
+                const dayOffset = (weekStart.getUTCDay() + 6) % 7;
+                weekStart.setUTCDate(weekStart.getUTCDate() - dayOffset);
+                const weekKey = weekStart.toISOString().slice(0, 10);
+                const wk = weeklyMap.get(weekKey) || { week: weekKey, trades: 0, wins: 0, pnl: 0, rSum: 0, rCount: 0, slRespected: 0 };
+                wk.trades++;
+                if (isWin) wk.wins++;
+                wk.pnl += net;
+                if (rVal !== null) { wk.rSum += rVal; wk.rCount++; }
+                if (!widened && !removed) wk.slRespected++;
+                weeklyMap.set(weekKey, wk);
+            }
+
             return {
                 id: t.id,
                 accountId: t.accountId,
@@ -3170,6 +3315,17 @@ export class DashboardService {
                 closePrice: Number(t.closePrice) || 0,
                 sl: t.sl !== null ? Number(t.sl) : null,
                 tp: t.tp !== null ? Number(t.tp) : null,
+                initialSl: t.initialSl !== null && t.initialSl !== undefined ? Number(t.initialSl) : null,
+                initialTp: t.initialTp !== null && t.initialTp !== undefined ? Number(t.initialTp) : null,
+                closeReason: t.closeReason || null,
+                orderType: t.orderType || null,
+                plannedRiskUsd: t.plannedRiskUsd !== null && t.plannedRiskUsd !== undefined ? Number(t.plannedRiskUsd) : null,
+                plannedRiskPct: t.plannedRiskPct !== null && t.plannedRiskPct !== undefined ? Number(t.plannedRiskPct) : null,
+                rMultiple: rVal,
+                trendAlignment: t.trendAlignment || null,
+                volatilityRegime: t.volatilityRegime || null,
+                slToAtrRatio: t.slToAtrRatio !== null && t.slToAtrRatio !== undefined ? Number(t.slToAtrRatio) : null,
+                qualityFlags: t.qualityFlags || null,
                 profit: Number(t.profit) || 0,
                 commission: Number(t.commission) || 0,
                 swap: Number(t.swap) || 0,
@@ -3198,6 +3354,63 @@ export class DashboardService {
         const enrichedLedger =
             baseLedger.length > 500 ? [...headLedger, ...baseLedger.slice(500)] : headLedger;
 
+        const byTrendAlignment = Array.from(trendMap.values()).map((r) => ({
+            alignment: r.alignment,
+            trades: r.trades,
+            wins: r.wins,
+            winRate: r.trades > 0 ? Number(((r.wins / r.trades) * 100).toFixed(1)) : 0,
+            pnl: Number(r.pnl.toFixed(2)),
+            profitFactor: r.grossLoss > 0 ? Number((r.grossWin / r.grossLoss).toFixed(2)) : r.grossWin > 0 ? 99 : 0,
+            avgR: r.rCount > 0 ? Number((r.rSum / r.rCount).toFixed(2)) : null,
+        }));
+
+        const byVolatilityRegime = Array.from(volMap.values()).map((v) => ({
+            regime: v.regime,
+            trades: v.trades,
+            wins: v.wins,
+            winRate: v.trades > 0 ? Number(((v.wins / v.trades) * 100).toFixed(1)) : 0,
+            pnl: Number(v.pnl.toFixed(2)),
+            avgSlToAtr: v.slAtrCount > 0 ? Number((v.slAtrSum / v.slAtrCount).toFixed(2)) : null,
+        }));
+
+        const byCloseReason = Array.from(closeReasonMap.values())
+            .map((c) => ({
+                reason: c.reason,
+                trades: c.trades,
+                wins: c.wins,
+                winRate: c.trades > 0 ? Number(((c.wins / c.trades) * 100).toFixed(1)) : 0,
+                pnl: Number(c.pnl.toFixed(2)),
+            }))
+            .sort((a, b) => b.trades - a.trades);
+
+        const weeklyTrend = Array.from(weeklyMap.values())
+            .map((w) => ({
+                week: w.week,
+                trades: w.trades,
+                winRate: w.trades > 0 ? Number(((w.wins / w.trades) * 100).toFixed(1)) : 0,
+                pnl: Number(w.pnl.toFixed(2)),
+                avgR: w.rCount > 0 ? Number((w.rSum / w.rCount).toFixed(2)) : null,
+                slRespectedPct: w.trades > 0 ? Number(((w.slRespected / w.trades) * 100).toFixed(1)) : 100,
+            }))
+            .sort((a, b) => a.week.localeCompare(b.week))
+            .slice(-12);
+
+        const totalLedgerCount = rawTrades.length;
+        const executionAnalytics = {
+            tradesEvaluated: totalLedgerCount,
+            slTelemetryCount,
+            slDefinedCount,
+            slDefinedPct: slTelemetryCount > 0 ? Number(((slDefinedCount / slTelemetryCount) * 100).toFixed(1)) : 100,
+            slRespectedCount,
+            slRespectedPct: totalLedgerCount > 0 ? Number(((slRespectedCount / totalLedgerCount) * 100).toFixed(1)) : 100,
+            slWidenedCount,
+            slRemovedCount,
+            slViolationCostUsd: Number(slViolationCostUsd.toFixed(2)),
+            avgRMultiple: rCountAll > 0 ? Number((rTotal / rCountAll).toFixed(2)) : null,
+            avgExitEfficiencyPct: effCountAll > 0 ? Number((effTotal / effCountAll).toFixed(1)) : null,
+            avgPlannedRiskPct: riskPctCount > 0 ? Number((riskPctTotal / riskPctCount).toFixed(2)) : null,
+        };
+
         const reportPayload = {
             accountInfo: {
                 id: isConsolidated ? 'all' : targetAccount?.id,
@@ -3213,6 +3426,11 @@ export class DashboardService {
             bySymbol,
             bySession,
             byDayOfWeek,
+            byTrendAlignment,
+            byVolatilityRegime,
+            byCloseReason,
+            executionAnalytics,
+            weeklyTrend,
             availableSymbols,
             trades: enrichedLedger
         };
@@ -3221,18 +3439,47 @@ export class DashboardService {
         return reportPayload;
     }
 
-    private async assertMonthlyBacktestRunQuota(userId: string): Promise<void> {
+    private async assertMonthlyBacktestRunQuota(
+        userId: string,
+        options?: { isSimulation?: boolean },
+    ): Promise<void> {
         if (!this.planPermissionService) return;
         const plan = await this.planPermissionService.getUserPlan(userId);
-        if (plan === PlanTier.FREE || plan === PlanTier.BASIC) {
+        if (plan === PlanTier.FREE) {
             throw new ForbiddenException({
                 statusCode: 403,
                 code: 'UPGRADE_REQUIRED',
                 requiredPlan: PlanTier.PRO,
                 currentPlan: plan,
                 feature: 'backtesting',
-                message: 'Backtesting e Trade Replay requerem o plano Pro ou Premium.',
+                message: 'Backtesting e Trade Replay requerem o plano Básico (1 sessão de teste), Pro ou Premium.',
             });
+        }
+
+        if (plan === PlanTier.BASIC) {
+            if (options?.isSimulation) {
+                return;
+            }
+            const maxSessions = BACKTEST_MAX_SESSIONS_BY_TIER[PlanTier.BASIC] ?? 1;
+            const totalSessions = await this.backtestRepo.count({
+                where: {
+                    userId,
+                    mode: Not('STRATEGY_DEFINITION'),
+                },
+            });
+            if (totalSessions >= maxSessions) {
+                throw new ForbiddenException({
+                    statusCode: 403,
+                    code: 'BACKTEST_BASIC_LIMIT_EXCEEDED',
+                    requiredPlan: PlanTier.PRO,
+                    currentPlan: plan,
+                    maxSessions,
+                    usedSessions: totalSessions,
+                    feature: 'backtesting',
+                    message: `O plano Básico inclui ${maxSessions} sessão de Backtest/Replay para testes reais. Faça upgrade para o plano Pro ou Premium para criar sessões ilimitadas.`,
+                });
+            }
+            return;
         }
 
         const monthlyLimit = plan === PlanTier.PRO ? 10 : plan === PlanTier.PREMIUM ? 100 : null;
@@ -3266,7 +3513,7 @@ export class DashboardService {
     }
 
     async simulateBacktest(userId: string, accountId: string, config: any) {
-        await this.assertMonthlyBacktestRunQuota(userId);
+        await this.assertMonthlyBacktestRunQuota(userId, { isSimulation: true });
         const { accounts, targetAccount, isConsolidated } = await this.validateUserAccount(userId, accountId);
         const mode = config?.mode || 'ACCOUNT_HISTORY';
 
@@ -5441,5 +5688,262 @@ export class DashboardService {
         } catch (_) {}
 
         return payloadToCache;
+    }
+
+    async notifyBacktestReport(
+        userId: string,
+        body: {
+            eventKind?: 'TRADE_CLOSED' | 'SESSION_REPORT';
+            tone?: 'positive' | 'negative' | 'neutral';
+            title?: string;
+            message?: string;
+            sessionId?: string;
+            sessionName?: string;
+            strategyName?: string;
+            symbol?: string;
+            timeframe?: string;
+            sendEmail?: boolean;
+            metadata?: Record<string, any>;
+        }
+    ) {
+        const title = String(body?.title || '').trim().slice(0, 180);
+        const message = String(body?.message || '').trim().slice(0, 1600);
+        if (!title || !message) {
+            throw new BadRequestException('Title and message are required for backtest report notifications.');
+        }
+
+        const eventKind = body?.eventKind === 'TRADE_CLOSED' ? 'TRADE_CLOSED' : 'SESSION_REPORT';
+        const tone = body?.tone || 'neutral';
+        const notifType =
+            tone === 'positive'
+                ? NotificationType.TRADE_SUCCESS
+                : tone === 'negative'
+                  ? NotificationType.RISK_ALERT
+                  : NotificationType.MENTAL_INSIGHT;
+
+        const sessionId = typeof body?.sessionId === 'string' && body.sessionId.trim() ? body.sessionId.trim() : null;
+        const actionUrl = sessionId ? `/backtesting/sessions/${encodeURIComponent(sessionId)}` : '/backtesting/sessions';
+        const actionLabel = eventKind === 'TRADE_CLOSED' ? 'Ver Sessão de Replay' : 'Abrir Relatório de Backtest';
+
+        if (!this.notificationsService) {
+            return { success: false, skipped: true };
+        }
+
+        const created = await this.notificationsService.create(
+            userId,
+            {
+                title,
+                message,
+                type: notifType,
+                actionUrl,
+                actionLabel,
+                metadata: {
+                    source: 'BACKTEST_REPLAY',
+                    eventKind,
+                    sessionId,
+                    sessionName: body?.sessionName || null,
+                    strategyName: body?.strategyName || null,
+                    symbol: body?.symbol || null,
+                    timeframe: body?.timeframe || null,
+                    actionUrl,
+                    ...(body?.metadata && typeof body.metadata === 'object' ? body.metadata : {}),
+                },
+            },
+            { skipEmail: !Boolean(body?.sendEmail) }
+        );
+
+        return {
+            success: true,
+            notificationId: created?.id ?? null,
+        };
+    }
+
+    async getWeeklyEvolutionDigest(userId: string, locale: 'pt' | 'en' = 'pt') {
+        const now = new Date();
+        const since = new Date(now.getTime() - 7 * 86_400_000);
+        const isEn = locale === 'en';
+
+        const accounts = await this.accountRepo.find({
+            where: { userId, isArchived: false },
+            select: ['id', 'currency'],
+        });
+        const accountIds = accounts.map((a) => a.id);
+        const currency = accounts[0]?.currency || 'USD';
+
+        const realTrades =
+            accountIds.length > 0
+                ? await this.tradeRepo.find({
+                      where: {
+                          accountId: In(accountIds),
+                          closeTime: MoreThanOrEqual(since),
+                      },
+                  })
+                : [];
+
+        const realTradesCount = realTrades.length;
+        const realWins = realTrades.filter(
+            (t) => Number(t.profit || 0) + Number(t.commission || 0) + Number(t.swap || 0) > 0
+        ).length;
+        const realNetPnl = Number(
+            realTrades
+                .reduce(
+                    (sum, t) =>
+                        sum + Number(t.profit || 0) + Number(t.commission || 0) + Number(t.swap || 0),
+                    0
+                )
+                .toFixed(2)
+        );
+        const realWinRate =
+            realTradesCount > 0 ? Number(((realWins / realTradesCount) * 100).toFixed(1)) : 0;
+        const realSlTracked = realTrades.filter((t) => hasSlTelemetryForTrade(t));
+        const realWithSl = realSlTracked.filter(
+            (t) => Number(t.initialSl || t.sl || 0) > 0
+        ).length;
+        const realSlAdherencePct =
+            realSlTracked.length > 0 ? Math.round((realWithSl / realSlTracked.length) * 100) : null;
+
+        const replaySessions = await this.backtestRepo.find({
+            where: {
+                userId,
+                mode: Not('STRATEGY_DEFINITION'),
+                updatedAt: MoreThanOrEqual(since),
+            },
+            order: { updatedAt: 'DESC' },
+            take: 50,
+        });
+
+        let replayTradesCount = 0;
+        let replayWins = 0;
+        let replayNetPnl = 0;
+        let planInCount = 0;
+        let planTrackedCount = 0;
+        const strategyHits = new Map<string, number>();
+        const activeDays = new Set<string>();
+
+        realTrades.forEach((t) => {
+            if (t.closeTime) {
+                activeDays.add(new Date(t.closeTime).toISOString().slice(0, 10));
+            }
+        });
+
+        for (const sess of replaySessions) {
+            if (sess.updatedAt) {
+                activeDays.add(new Date(sess.updatedAt).toISOString().slice(0, 10));
+            }
+            const stratLabel = String(sess.strategy || sess.name || '').trim();
+            if (stratLabel) {
+                strategyHits.set(stratLabel, (strategyHits.get(stratLabel) || 0) + 1);
+            }
+
+            const resObj = (sess.results || {}) as Record<string, any>;
+            const cfgObj = (sess.config || {}) as Record<string, any>;
+            const cfgOrders = Array.isArray(cfgObj.orders) ? cfgObj.orders : [];
+
+            if (cfgOrders.length > 0) {
+                for (const ord of cfgOrders) {
+                    if (ord?.status === 'WIN' || ord?.status === 'LOSS') {
+                        replayTradesCount += 1;
+                        if (ord.status === 'WIN') replayWins += 1;
+                        replayNetPnl += Number(ord.pnl || 0);
+                    }
+                    const followed =
+                        typeof ord?.planFollowed === 'boolean'
+                            ? ord.planFollowed
+                            : ord?.psychCheck?.followingPlan === 'Sim'
+                              ? true
+                              : ord?.psychCheck?.followingPlan === 'Não'
+                                ? false
+                                : null;
+                    if (followed !== null) {
+                        planTrackedCount += 1;
+                        if (followed) planInCount += 1;
+                    }
+                }
+            } else {
+                const simTrades = Number(resObj.closedTradesCount ?? resObj.simulatedTrades ?? 0) || 0;
+                const simWins = Number(resObj.winsCount ?? resObj.simulatedWins ?? 0) || 0;
+                const simPnl = Number(resObj.netPnl ?? resObj.simulatedNetProfit ?? 0) || 0;
+                replayTradesCount += simTrades;
+                replayWins += simWins;
+                replayNetPnl += simPnl;
+            }
+        }
+
+        replayNetPnl = Number(replayNetPnl.toFixed(2));
+        const replayWinRate =
+            replayTradesCount > 0 ? Number(((replayWins / replayTradesCount) * 100).toFixed(1)) : 0;
+        const planCompliancePct =
+            planTrackedCount > 0 ? Math.round((planInCount / planTrackedCount) * 100) : null;
+
+        let topStrategyName: string | null = null;
+        let maxHits = 0;
+        for (const [name, hits] of strategyHits.entries()) {
+            if (hits > maxHits) {
+                maxHits = hits;
+                topStrategyName = name;
+            }
+        }
+
+        const activeDaysCount = activeDays.size;
+        const hasActivity = realTradesCount > 0 || replaySessions.length > 0 || replayTradesCount > 0;
+        const fmtUsd = (v: number) => `${v >= 0 ? '+' : '-'}$${Math.abs(v).toFixed(2)}`;
+
+        const parts: string[] = [];
+        if (replayTradesCount > 0 || replaySessions.length > 0) {
+            parts.push(
+                isEn
+                    ? `Replay: ${replaySessions.length} session(s), ${replayTradesCount} trades (${replayWinRate}% WR, ${fmtUsd(replayNetPnl)}${topStrategyName ? ` · ${topStrategyName}` : ''})`
+                    : `Replay: ${replaySessions.length} sessão(ões), ${replayTradesCount} trades (${replayWinRate}% acerto, ${fmtUsd(replayNetPnl)}${topStrategyName ? ` · ${topStrategyName}` : ''})`
+            );
+        }
+        if (realTradesCount > 0) {
+            parts.push(
+                isEn
+                    ? `MT5 Live: ${realTradesCount} trades (${realWinRate}% WR, ${fmtUsd(realNetPnl)}${realSlAdherencePct !== null ? ` · SL ${realSlAdherencePct}%` : ''})`
+                    : `MT5 Real: ${realTradesCount} trades (${realWinRate}% acerto, ${fmtUsd(realNetPnl)}${realSlAdherencePct !== null ? ` · SL ${realSlAdherencePct}%` : ''})`
+            );
+        }
+        if (planCompliancePct !== null) {
+            parts.push(
+                isEn
+                    ? `Plan discipline: ${planCompliancePct}% (${planInCount}/${planTrackedCount})`
+                    : `Disciplina no plano: ${planCompliancePct}% (${planInCount}/${planTrackedCount})`
+            );
+        }
+
+        const title = isEn
+            ? `Weekly Strategy Evolution · ${activeDaysCount} active day${activeDaysCount === 1 ? '' : 's'}`
+            : `Evolução Semanal da Estratégia · ${activeDaysCount} dia${activeDaysCount === 1 ? '' : 's'} ativo${activeDaysCount === 1 ? '' : 's'}`;
+        const message =
+            parts.length > 0
+                ? parts.join(' | ')
+                : isEn
+                  ? 'No closed MT5 trades or Replay sessions recorded in the last 7 days. Run a quick Replay session to keep your edge sharp.'
+                  : 'Sem trades MT5 ou sessões de Replay nos últimos 7 dias. Faça uma sessão rápida de Replay para manter o seu ritmo.';
+
+        return {
+            periodDays: 7,
+            hasActivity,
+            activeDaysCount,
+            currency,
+            real: {
+                tradesCount: realTradesCount,
+                wins: realWins,
+                winRate: realWinRate,
+                netPnl: realNetPnl,
+                slAdherencePct: realSlAdherencePct,
+            },
+            replay: {
+                sessionsCount: replaySessions.length,
+                tradesCount: replayTradesCount,
+                wins: replayWins,
+                winRate: replayWinRate,
+                netPnl: replayNetPnl,
+                topStrategyName,
+                planCompliancePct,
+            },
+            title,
+            message,
+        };
     }
 }
