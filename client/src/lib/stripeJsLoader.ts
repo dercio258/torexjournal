@@ -45,6 +45,7 @@ export interface StripeInstance {
         clientSecret: string;
         confirmParams?: {
             return_url?: string;
+            payment_method_data?: Record<string, unknown>;
         };
         redirect?: 'if_required' | 'always';
     }) => Promise<{

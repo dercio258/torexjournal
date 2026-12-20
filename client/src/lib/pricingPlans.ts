@@ -131,6 +131,7 @@ export function getDefaultFeaturesForTier(
             return [
                 '3 Active Trading Accounts',
                 `${formattedCredits} AI Credits / month`,
+                'Backtest (1 replay)',
                 'Torex AI',
                 'Automated Journal',
                 'Community',
@@ -166,6 +167,7 @@ export function getDefaultFeaturesForTier(
         return [
             '3 Contas de Trading ativas',
             `${formattedCredits} Créditos IA / mês`,
+            'Backtest (1 replay)',
             'Torex AI',
             'Diário Automatizado',
             'Comunidade',
@@ -210,7 +212,7 @@ export const FALLBACK_WORKSPACE_PLANS: WorkspacePlanConfig[] = [
         annualDiscountPercent: 25,
         biennialDiscountPercent: 30,
         maxTradingAccounts: 3,
-        monthlyBacktestsLimit: 0,
+        monthlyBacktestsLimit: 1,
         trialEnabled: true,
         trialDays: 30,
         aiDailyCredits: 100,

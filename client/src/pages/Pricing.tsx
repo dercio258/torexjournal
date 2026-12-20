@@ -232,7 +232,7 @@ export const Pricing = ({ locale: propLocale }: { locale?: 'pt' | 'en' }) => {
                           },
                           {
                               label: 'BACKTESTING',
-                              lines: ['Strategy notebook templates', 'Not included in Basic'],
+                              lines: ['Backtest (1 replay)'],
                           },
                           {
                               label: 'JOURNAL & REPORTS',
@@ -253,7 +253,7 @@ export const Pricing = ({ locale: propLocale }: { locale?: 'pt' | 'en' }) => {
                           },
                           {
                               label: 'BACKTESTING',
-                              lines: ['Caderno de estratégias', 'Simulador Replay não incluído'],
+                              lines: ['Backtest (1 replay)'],
                           },
                           {
                               label: 'DIÁRIO & RELATÓRIOS',
@@ -404,7 +404,7 @@ export const Pricing = ({ locale: propLocale }: { locale?: 'pt' | 'en' }) => {
                       {
                           title: 'BACKTESTING & MARKET REPLAY',
                           rows: [
-                              { feature: 'Monthly Backtesting & Replay sessions', basic: '—', pro: '10 / mo', premium: '100 / mo' },
+                              { feature: 'Monthly Backtesting & Replay sessions', basic: '1 replay', pro: '10 / mo', premium: '100 / mo' },
                               { feature: 'Forex, XAUUSD Gold, Indices & Crypto', basic: false, pro: true, premium: true },
                               { feature: 'Candle-by-candle speed control & S/R drawing', basic: false, pro: true, premium: true },
                               { feature: 'Integrated strategy hypothesis logging', basic: true, pro: true, premium: true },
@@ -445,7 +445,7 @@ export const Pricing = ({ locale: propLocale }: { locale?: 'pt' | 'en' }) => {
                       {
                           title: 'BACKTESTING & MARKET REPLAY',
                           rows: [
-                              { feature: 'Sessões mensais de Backteste / Replay', basic: '—', pro: '10 / mês', premium: '100 / mês' },
+                              { feature: 'Sessões mensais de Backteste / Replay', basic: '1 replay', pro: '10 / mês', premium: '100 / mês' },
                               { feature: 'Forex, Ouro XAUUSD, Índices & Cripto', basic: false, pro: true, premium: true },
                               { feature: 'Controlo vela a vela & ferramentas de gráfico', basic: false, pro: true, premium: true },
                               { feature: 'Caderno integrado de hipóteses & Playbook', basic: true, pro: true, premium: true },

@@ -1640,11 +1640,7 @@ export const CardPaymentView = ({
     customerEmail,
     customerName,
     processing,
-    onPhoneChange,
-    nationalPhone,
-    onNationalPhoneChange,
     selectedIso2,
-    onCountryChange,
     payableTotalUSD,
     errorMessage,
     onError,
@@ -1733,11 +1729,23 @@ export const CardPaymentView = ({
                         applePay: 'auto',
                         googlePay: 'auto',
                     },
-                    defaultValues: {
+                    fields: {
                         billingDetails: {
-                            ...(customerName ? { name: customerName } : {}),
-                            ...(customerEmail ? { email: customerEmail } : {}),
+                            name: 'never',
+                            email: 'never',
+                            phone: 'never',
+                            address: {
+                                country: 'never',
+                                line1: 'never',
+                                line2: 'never',
+                                city: 'never',
+                                state: 'never',
+                                postalCode: 'never',
+                            },
                         },
+                    },
+                    terms: {
+                        card: 'never',
                     },
                 });
 
@@ -1846,11 +1854,30 @@ export const CardPaymentView = ({
                 );
             }
 
+            const resolvedCountry =
+                selectedIso2 && /^[A-Z]{2}$/i.test(selectedIso2.trim())
+                    ? selectedIso2.trim().toUpperCase()
+                    : 'MZ';
             const { error: confirmError, paymentIntent } = await stripe.confirmPayment({
                 elements,
                 clientSecret: intent.clientSecret,
                 confirmParams: {
                     return_url: intent.returnUrl || window.location.href,
+                    payment_method_data: {
+                        billing_details: {
+                            name: customerName || 'Torex Customer',
+                            email: customerEmail || '',
+                            phone: '',
+                            address: {
+                                country: resolvedCountry,
+                                line1: '',
+                                line2: '',
+                                city: '',
+                                state: '',
+                                postal_code: '',
+                            },
+                        },
+                    },
                 },
                 redirect: 'if_required',
             });
@@ -1902,7 +1929,7 @@ export const CardPaymentView = ({
         <motion.div
             initial={{ opacity: 0, y: 10 }}
             animate={{ opacity: 1, y: 0 }}
-            className="space-y-4 pt-1"
+            className="space-y-3 pt-0.5"
         >
             {displayError && (
                 <div className="rounded-2xl border border-rose-200 bg-rose-50 p-3 flex items-start gap-2.5 text-xs text-rose-700">
@@ -1911,26 +1938,7 @@ export const CardPaymentView = ({
                 </div>
             )}
 
-            {onPhoneChange && (
-                <div className="space-y-2">
-                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-widest block">
-                        {isEn ? 'Contact Number' : 'Contacto Telefónico'}
-                    </label>
-                    <CountryPhoneInput
-                        hideLabel
-                        value={nationalPhone}
-                        onNationalChange={onNationalPhoneChange}
-                        onChange={onPhoneChange}
-                        selectedIso2={selectedIso2}
-                        onCountryChange={(c) => onCountryChange?.(c.iso2)}
-                        disabled={busy}
-                        placeholder={isEn ? 'Phone number' : 'Número de contacto'}
-                        focusClassName="focus-within:border-indigo-500 focus-within:ring-4 focus-within:ring-indigo-500/10"
-                    />
-                </div>
-            )}
-
-            {/* Embedded On-Site Stripe Card Fields */}
+            {/* Embedded On-Site Stripe Card Fields (card number, expiry & CVC only) */}
             <div className="rounded-2xl border border-slate-200 bg-white p-3.5 sm:p-4 shadow-xs space-y-2">
                 {!effectiveKey ? (
                     <div className="py-3 text-xs text-rose-600 font-medium flex items-center gap-2">
@@ -1961,15 +1969,6 @@ export const CardPaymentView = ({
                 )}
             </div>
 
-            <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-2xl bg-slate-50 border border-slate-200 text-[11.5px] text-slate-600">
-                <Lock size={14} className="text-emerald-600 shrink-0" />
-                <span>
-                    {isEn
-                        ? 'Processed directly on this page with Stripe PCI-DSS encryption.'
-                        : 'Pagamento processado diretamente nesta página com encriptação Stripe PCI-DSS.'}
-                </span>
-            </div>
-
             <motion.button
                 type="button"
                 whileHover={{ scale: 1.01 }}
@@ -1994,6 +1993,15 @@ export const CardPaymentView = ({
                     )}
                 </span>
             </motion.button>
+
+            <p className="text-[11px] text-slate-500 flex items-center justify-center gap-1.5">
+                <Lock size={12} className="text-emerald-600 shrink-0" />
+                <span>
+                    {isEn
+                        ? '100% secure payment. 7-day guarantee'
+                        : 'Pagamento 100% seguro. Garantia 7 dias'}
+                </span>
+            </p>
         </motion.div>
     );
 };
