@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
+    AlertTriangle,
     ArrowDown,
     ArrowUpRight,
     Check,
@@ -14,6 +15,7 @@ import {
     PanelLeftClose,
     PanelLeftOpen,
     Plus,
+    RotateCcw,
     Search,
     SendHorizontal,
     Sparkles,
@@ -57,16 +59,16 @@ const DEFAULT_QUICK_PROMPTS_EN = [
 
 const PROCESSING_STAGES_PT = [
     'Transcrevendo e interpretando a questão...',
-    'Auditando métricas reais da conta...',
+    'Analisando métricas reais da conta...',
     'Cruzando padrões de risco e diário...',
-    'Estruturando diagnóstico executivo...',
+    'Preparando resposta da Torex AI...',
 ];
 
 const PROCESSING_STAGES_EN = [
     'Transcribing and parsing your question...',
-    'Auditing verified account metrics...',
+    'Analyzing verified account metrics...',
     'Cross-checking risk & journal patterns...',
-    'Structuring executive diagnosis...',
+    'Preparing your Torex AI reply...',
 ];
 
 function extractTranscriberSignals(
@@ -175,6 +177,58 @@ interface PendingSessionJob {
     minSpinnerMs: number;
     fastGreeting: boolean;
     questionText?: string;
+    previousAssistantMessageId?: string | null;
+}
+
+interface SessionChatError {
+    message: string;
+    retryPrompt?: string;
+    reason?: string;
+    occurredAt: number;
+}
+
+function resolveFriendlyChatError(
+    reason?: string | null,
+    rawMsg?: string | null,
+    isEn = false
+): string {
+    const normReason = String(reason || '').trim().toUpperCase();
+    if (normReason === 'TIMEOUT') {
+        return isEn
+            ? 'Torex AI took longer than expected to finish this reply. Please try sending it again.'
+            : 'A Torex AI demorou mais do que o esperado para concluir esta resposta. Tente enviar novamente.';
+    }
+    const cleanRaw = String(rawMsg || '').trim();
+    if (cleanRaw && cleanRaw.length <= 180 && !/stack|sql|undefined|null|exception|error:/i.test(cleanRaw)) {
+        return cleanRaw;
+    }
+    if (normReason === 'RATE_LIMIT' || normReason === 'TOO_MANY_REQUESTS') {
+        return isEn
+            ? 'Too many requests in a short window. Wait a few seconds and try again.'
+            : 'Muitos pedidos seguidos. Aguarde alguns segundos e tente novamente.';
+    }
+    return isEn
+        ? 'Could not complete your Torex AI reply right now. Your question is saved — tap Retry.'
+        : 'Não foi possível concluir a resposta da Torex AI agora. A sua pergunta foi mantida — clique em Tentar novamente.';
+}
+
+function isNewAssistantReplyForJob(
+    msg: ClientAiMessage | null | undefined,
+    job: PendingSessionJob
+): msg is ClientAiMessage {
+    if (!msg || msg.role !== 'assistant' || isSupportFallbackMessage(msg)) {
+        return false;
+    }
+    if (job.previousAssistantMessageId && msg.id === job.previousAssistantMessageId) {
+        return false;
+    }
+    if (msg.createdAt) {
+        const msgMs = new Date(msg.createdAt).getTime();
+        if (!Number.isNaN(msgMs) && msgMs < job.startedAt - 5_000) {
+            return false;
+        }
+    }
+    return true;
 }
 
 interface TypingSessionState {
@@ -319,7 +373,7 @@ function resolveAssistantBadge(
         intent.includes('IMPROVEMENT') ||
         intent.includes('METRIC')
     ) {
-        return isEn ? 'Account Audit' : 'Auditoria da Conta';
+        return isEn ? 'Account Analysis' : 'Análise da Conta';
     }
     return null;
 }
@@ -643,6 +697,9 @@ export const TorexAi: React.FC = () => {
     const [unreadReadySessions, setUnreadReadySessions] = useState<
         Record<string, boolean>
     >({});
+    const [errorBySession, setErrorBySession] = useState<
+        Record<string, SessionChatError>
+    >({});
 
     const [inputText, setInputText] = useState<string>('');
     const [isNoCreditsModalOpen, setIsNoCreditsModalOpen] = useState<boolean>(false);
@@ -700,6 +757,12 @@ export const TorexAi: React.FC = () => {
     const localUnsyncedIdsRef = useRef<Set<string>>(new Set());
     const messagesBySessionRef = useRef<Record<string, ClientAiMessage[]>>({});
     const pendingJobsRef = useRef<Record<string, PendingSessionJob>>({});
+    const draftStageInfoRef = useRef<{
+        stages: string[];
+        stageIndex: number;
+        startedAt: number;
+        questionText?: string;
+    } | null>(null);
     const tokenRef = useRef<string | null>(token);
     const typingIntervalsRef = useRef<Record<string, number>>({});
     const isMountedRef = useRef<boolean>(true);
@@ -716,6 +779,31 @@ export const TorexAi: React.FC = () => {
     useEffect(() => {
         pendingJobsRef.current = pendingJobsBySession;
     }, [pendingJobsBySession]);
+
+    useEffect(() => {
+        draftStageInfoRef.current = draftStageInfo;
+    }, [draftStageInfo]);
+
+    const clearSessionError = useCallback((sessionId?: string | null) => {
+        const key = sessionId || '__draft__';
+        setErrorBySession((prev) => {
+            if (!(key in prev)) return prev;
+            const clone = { ...prev };
+            delete clone[key];
+            return clone;
+        });
+    }, []);
+
+    const setSessionError = useCallback(
+        (sessionId: string | null | undefined, err: SessionChatError) => {
+            const key = sessionId || '__draft__';
+            setErrorBySession((prev) => ({
+                ...prev,
+                [key]: err,
+            }));
+        },
+        []
+    );
 
     useEffect(() => {
         tokenRef.current = token;
@@ -824,6 +912,9 @@ export const TorexAi: React.FC = () => {
     const activeTypingState = activeSessionId
         ? typingBySession[activeSessionId] || null
         : null;
+    const activeSessionError = activeSessionId
+        ? errorBySession[activeSessionId] || null
+        : errorBySession.__draft__ || null;
 
     // Bloqueia o botão de enviar enquanto a conversa atual está a processar em etapas ou a escrever
     const isCurrentSessionBusy = Boolean(
@@ -954,6 +1045,9 @@ export const TorexAi: React.FC = () => {
             sessionId: string;
             fastGreeting?: boolean;
             questionText?: string;
+            startedAt?: number;
+            initialStageIndex?: number;
+            previousAssistantMessageId?: string | null;
         }) => {
             setPendingJobsBySession((prev) => {
                 if (prev[job.sessionId]?.jobId === job.jobId) {
@@ -966,11 +1060,15 @@ export const TorexAi: React.FC = () => {
                         jobId: job.jobId,
                         sessionId: job.sessionId,
                         stages: processingStages,
-                        stageIndex: 0,
-                        startedAt: Date.now(),
+                        stageIndex: Math.min(
+                            Math.max(0, job.initialStageIndex ?? 0),
+                            processingStages.length - 1
+                        ),
+                        startedAt: job.startedAt ?? Date.now(),
                         minSpinnerMs: fast ? 520 : 850,
                         fastGreeting: fast,
                         questionText: job.questionText,
+                        previousAssistantMessageId: job.previousAssistantMessageId ?? null,
                     },
                 };
             });
@@ -1111,7 +1209,13 @@ export const TorexAi: React.FC = () => {
                 }
             } catch (err: any) {
                 if (cancelled || !isMountedRef.current) return;
-                if (err?.response?.status === 404) {
+                const hasLocalActivity =
+                    Boolean(pendingJobsRef.current[normalizedRouteSessionId]) ||
+                    inFlightCreationIdsRef.current.has(normalizedRouteSessionId) ||
+                    localUnsyncedIdsRef.current.has(normalizedRouteSessionId) ||
+                    Boolean(draftStageInfoRef.current) ||
+                    Boolean(messagesBySessionRef.current[normalizedRouteSessionId]?.length);
+                if (err?.response?.status === 404 && !hasLocalActivity) {
                     persistLastActiveSessionId(null);
                     setActiveSessionId(null);
                     activeSessionIdRef.current = null;
@@ -1197,7 +1301,7 @@ export const TorexAi: React.FC = () => {
         }, 1100);
 
         const pollOnce = async () => {
-            const entries = Object.values(pendingJobsBySession);
+            const entries = Object.values(pendingJobsRef.current);
             for (const job of entries) {
                 if (pollingInFlightRef.current.has(job.jobId)) continue;
                 pollingInFlightRef.current.add(job.jobId);
@@ -1238,10 +1342,11 @@ export const TorexAi: React.FC = () => {
                                 res.data?.sessionId || job.sessionId;
                             const realFailedAssistant =
                                 res.data?.assistantMessage &&
-                                !isSupportFallbackMessage(res.data.assistantMessage)
+                                isNewAssistantReplyForJob(res.data.assistantMessage, job)
                                     ? (res.data.assistantMessage as ClientAiMessage)
                                     : null;
                             if (realFailedAssistant) {
+                                clearSessionError(targetFailedSessionId);
                                 setMessagesBySession((prev) => ({
                                     ...prev,
                                     [targetFailedSessionId]: mergeUniqueMessages(
@@ -1249,6 +1354,17 @@ export const TorexAi: React.FC = () => {
                                         [realFailedAssistant]
                                     ),
                                 }));
+                            } else {
+                                setSessionError(targetFailedSessionId, {
+                                    message: resolveFriendlyChatError(
+                                        res.data?.errorReason,
+                                        res.data?.errorMessage,
+                                        isEn
+                                    ),
+                                    retryPrompt: job.questionText,
+                                    reason: res.data?.errorReason || 'SERVER_ERROR',
+                                    occurredAt: Date.now(),
+                                });
                             }
                             setPendingJobsBySession((prev) => {
                                 const clone = { ...prev };
@@ -1283,7 +1399,7 @@ export const TorexAi: React.FC = () => {
                                     : [];
                                 const lastAssistant = [...sessMsgs]
                                     .reverse()
-                                    .find((m) => m.role === 'assistant' && !isSupportFallbackMessage(m));
+                                    .find((m) => isNewAssistantReplyForJob(m, job));
                                 if (lastAssistant) resolvedAssistant = lastAssistant;
                             } catch {
                                 // ignore recovery lookup errors
@@ -1322,6 +1438,7 @@ export const TorexAi: React.FC = () => {
                         });
 
                         if (resolvedAssistant) {
+                            clearSessionError(targetSessionId);
                             // Persiste a resposta real exatamente no chat de origem (targetSessionId)
                             setMessagesBySession((prev) => ({
                                 ...prev,
@@ -1343,6 +1460,13 @@ export const TorexAi: React.FC = () => {
                                     [targetSessionId]: true,
                                 }));
                             }
+                        } else {
+                            setSessionError(targetSessionId, {
+                                message: resolveFriendlyChatError('TIMEOUT', null, isEn),
+                                retryPrompt: job.questionText,
+                                reason: 'TIMEOUT',
+                                occurredAt: Date.now(),
+                            });
                         }
                     } catch (err: any) {
                         if (!isMountedRef.current) return;
@@ -1374,10 +1498,11 @@ export const TorexAi: React.FC = () => {
                                     : [];
                                 const recovered = [...fetchedMsgs]
                                     .reverse()
-                                    .find((m) => m.role === 'assistant' && !isSupportFallbackMessage(m));
+                                    .find((m) => isNewAssistantReplyForJob(m, job));
                                 if (recovered) {
                                     delete poll404CountRef.current[job.jobId];
                                     delete pollErrorCountRef.current[job.jobId];
+                                    clearSessionError(job.sessionId);
                                     setMessagesBySession((prev) => ({
                                         ...prev,
                                         [job.sessionId]: mergeUniqueMessages(
@@ -1393,11 +1518,18 @@ export const TorexAi: React.FC = () => {
                                     return;
                                 }
                             } catch {
-                                // prossegue para limpeza do spinner sem injetar fallback
+                                // prossegue para limpeza do spinner exibindo erro claro ao utilizador
                             }
 
                             delete poll404CountRef.current[job.jobId];
                             delete pollErrorCountRef.current[job.jobId];
+                            const reason = timedOut ? 'TIMEOUT' : 'SERVER_ERROR';
+                            setSessionError(job.sessionId, {
+                                message: resolveFriendlyChatError(reason, null, isEn),
+                                retryPrompt: job.questionText,
+                                reason,
+                                occurredAt: Date.now(),
+                            });
                             setPendingJobsBySession((prev) => {
                                 const clone = { ...prev };
                                 delete clone[job.sessionId];
@@ -1420,7 +1552,7 @@ export const TorexAi: React.FC = () => {
             window.clearInterval(stageTimer);
             window.clearInterval(pollTimer);
         };
-    }, [hasPendingJobs, pendingJobsBySession, startTypewriterForSession]);
+    }, [hasPendingJobs, startTypewriterForSession, clearSessionError, setSessionError, isEn]);
 
     useEffect(() => {
         messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -1698,6 +1830,7 @@ export const TorexAi: React.FC = () => {
             delete clone[sessionId];
             return clone;
         });
+        clearSessionError(sessionId);
         if (typingIntervalsRef.current[sessionId]) {
             window.clearInterval(typingIntervalsRef.current[sessionId]);
             delete typingIntervalsRef.current[sessionId];
@@ -1755,9 +1888,16 @@ export const TorexAi: React.FC = () => {
         const wasImplicitNew = !originSessionId;
         const targetInitialId =
             originSessionId || generateClientSessionUuid();
+        const previousAssistantMessageId =
+            [...(messagesBySessionRef.current[targetInitialId] || [])]
+                .reverse()
+                .find((m) => m.role === 'assistant' && !isSupportFallbackMessage(m))
+                ?.id || null;
         const fastGreeting = isGreetingPrompt(text);
         const sendStartedAt = Date.now();
 
+        clearSessionError(targetInitialId);
+        clearSessionError('__draft__');
         setInputText('');
         setIsSubmittingSend(true);
 
@@ -1829,7 +1969,6 @@ export const TorexAi: React.FC = () => {
 
             inFlightCreationIdsRef.current.delete(targetInitialId);
             localUnsyncedIdsRef.current.delete(targetInitialId);
-            setDraftStageInfo(null);
 
             const returnedSession: ClientAiSession | undefined =
                 res.data?.session;
@@ -1898,14 +2037,20 @@ export const TorexAi: React.FC = () => {
             }
 
             // Caso assíncrono normal: acompanha o job até gravar a resposta no targetSessionId
+            // Regista o pendingJob ANTES de limpar draftStageInfo para evitar flicker na 1ª resposta.
             if (res.data?.async && res.data?.jobId) {
                 registerPendingJob({
                     jobId: res.data.jobId,
                     sessionId: targetSessionId,
                     fastGreeting,
                     questionText: text,
+                    startedAt: sendStartedAt,
+                    initialStageIndex: draftStageInfoRef.current?.stageIndex || 0,
+                    previousAssistantMessageId,
                 });
+                setDraftStageInfo(null);
             } else if (res.data?.assistantMessage) {
+                setDraftStageInfo(null);
                 const immediateAssistant: ClientAiMessage =
                     res.data.assistantMessage;
                 setMessagesBySession((prev) => ({
@@ -1922,6 +2067,8 @@ export const TorexAi: React.FC = () => {
                         immediateAssistant.content
                     );
                 }
+            } else {
+                setDraftStageInfo(null);
             }
         } catch (err: any) {
             const errStatus = err?.response?.status;
@@ -1982,7 +2129,6 @@ export const TorexAi: React.FC = () => {
 
                         if (activeJobId) {
                             inFlightCreationIdsRef.current.delete(targetInitialId);
-                            setDraftStageInfo(null);
                             if (fetchedMsgs.length > 0) {
                                 setMessagesBySession((prev) => ({
                                     ...prev,
@@ -1997,7 +2143,11 @@ export const TorexAi: React.FC = () => {
                                 sessionId: targetInitialId,
                                 fastGreeting,
                                 questionText: text,
+                                startedAt: sendStartedAt,
+                                initialStageIndex: draftStageInfoRef.current?.stageIndex || 0,
+                                previousAssistantMessageId,
                             });
+                            setDraftStageInfo(null);
                             return;
                         }
 
@@ -2006,7 +2156,9 @@ export const TorexAi: React.FC = () => {
                             .find(
                                 (m) =>
                                     m.role === 'assistant' &&
-                                    !isSupportFallbackMessage(m)
+                                    !isSupportFallbackMessage(m) &&
+                                    (!previousAssistantMessageId || m.id !== previousAssistantMessageId) &&
+                                    (!m.createdAt || new Date(m.createdAt).getTime() >= sendStartedAt - 5_000)
                             );
                         if (realAssistant) {
                             inFlightCreationIdsRef.current.delete(targetInitialId);
@@ -2053,6 +2205,25 @@ export const TorexAi: React.FC = () => {
                 ),
             }));
             setInputText(text);
+            const rawErrMsg = Array.isArray(err?.response?.data?.message)
+                ? err.response.data.message.join(' ')
+                : err?.response?.data?.message || null;
+            const errReason =
+                errStatus === 429
+                    ? 'RATE_LIMIT'
+                    : errStatus === 408 || Date.now() - sendStartedAt >= POLL_GIVE_UP_MS
+                      ? 'TIMEOUT'
+                      : 'SERVER_ERROR';
+            const errorObj: SessionChatError = {
+                message: resolveFriendlyChatError(errReason, rawErrMsg, isEn),
+                retryPrompt: text,
+                reason: errReason,
+                occurredAt: Date.now(),
+            };
+            setSessionError(targetInitialId, errorObj);
+            if (!activeSessionIdRef.current) {
+                setSessionError('__draft__', errorObj);
+            }
         } finally {
             setIsSubmittingSend(false);
         }
@@ -2185,7 +2356,10 @@ export const TorexAi: React.FC = () => {
     }, [Boolean(visibleSpinnerInfo), activeTranscribingQuestion, transcriberWords.length]);
 
     const isEmptyChat =
-        activeMessages.length === 0 && !isLoadingSession && !visibleSpinnerInfo;
+        activeMessages.length === 0 &&
+        !isLoadingSession &&
+        !visibleSpinnerInfo &&
+        !activeSessionError;
 
     useEffect(() => {
         const el = inputRef.current;
@@ -3595,6 +3769,51 @@ export const TorexAi: React.FC = () => {
                                                         }`}
                                                     />
                                                 ))}
+                                            </div>
+                                        </div>
+                                    </div>
+                                )}
+
+                                {/* Erro persistente com ação direta de Tentar novamente (sem sumir silenciosamente) */}
+                                {!visibleSpinnerInfo && activeSessionError && (
+                                    <div className="flex items-start gap-3 animate-fade-in-up">
+                                        <div className="w-8 h-8 rounded-xl border border-rose-500/35 bg-rose-500/10 text-rose-400 flex items-center justify-center shrink-0 mt-0.5">
+                                            <AlertTriangle className="w-4 h-4" />
+                                        </div>
+                                        <div className="flex-1 min-w-0 rounded-2xl rounded-tl-sm border border-rose-500/30 bg-rose-500/[0.06] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+                                            <p className="text-xs text-fg leading-relaxed flex-1 min-w-[200px]">
+                                                {activeSessionError.message}
+                                            </p>
+                                            <div className="flex items-center gap-1.5 shrink-0">
+                                                {activeSessionError.retryPrompt && (
+                                                    <button
+                                                        type="button"
+                                                        disabled={isCurrentSessionBusy || !isOnline}
+                                                        onClick={() => {
+                                                            const prompt = activeSessionError.retryPrompt!;
+                                                            clearSessionError(activeSessionId);
+                                                            clearSessionError('__draft__');
+                                                            void handleSendPrompt(prompt);
+                                                        }}
+                                                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent hover:bg-accent-hover text-accent-on text-[11px] font-semibold transition-colors disabled:opacity-50 cursor-pointer"
+                                                    >
+                                                        <RotateCcw className="w-3 h-3" />
+                                                        <span>
+                                                            {isEn ? 'Retry' : 'Tentar novamente'}
+                                                        </span>
+                                                    </button>
+                                                )}
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        clearSessionError(activeSessionId);
+                                                        clearSessionError('__draft__');
+                                                    }}
+                                                    aria-label={isEn ? 'Dismiss error' : 'Fechar aviso'}
+                                                    className="p-1.5 rounded-lg text-fg-subtle hover:text-fg hover:bg-surface-2 transition-colors cursor-pointer"
+                                                >
+                                                    <X className="w-3.5 h-3.5" />
+                                                </button>
                                             </div>
                                         </div>
                                     </div>

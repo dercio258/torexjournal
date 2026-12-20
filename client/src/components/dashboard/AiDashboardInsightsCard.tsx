@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import React, { useEffect, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import {
     ArrowUpRight,
     ChevronDown,
@@ -22,6 +22,10 @@ interface AiDashboardInsightsCardProps {
     totalTrades?: number;
 }
 
+const VISIT_DAYS_STORAGE_KEY = 'torex_dash_visit_days_v1';
+const DISMISSED_INSIGHT_STORAGE_KEY = 'torex_ai_insight_dismissed_v1';
+const DISMISS_COOLDOWN_MS = 24 * 3600_000;
+
 function getCategoryLabel(category: DashboardAiCategory | undefined, locale: 'pt' | 'en'): string {
     const isEn = locale === 'en';
     switch (category) {
@@ -30,13 +34,71 @@ function getCategoryLabel(category: DashboardAiCategory | undefined, locale: 'pt
         case 'EDGE':
             return isEn ? 'Trend & Edge' : 'Tendência & Edge';
         case 'JOURNAL':
-            return isEn ? 'Journal Sync' : 'Sintonia Diário';
+            return isEn ? 'Journal' : 'Diário';
         case 'PSYCHOLOGY':
             return isEn ? 'Behavior' : 'Comportamento';
         case 'DISCIPLINE':
         default:
             return isEn ? 'Discipline' : 'Disciplina';
     }
+}
+
+function recordAndCountDashboardVisitDays(): number {
+    try {
+        if (typeof window === 'undefined' || !window.localStorage) return 0;
+        const today = new Date().toISOString().slice(0, 10);
+        const cutoff = new Date(Date.now() - 14 * 86_400_000).toISOString().slice(0, 10);
+        const raw = window.localStorage.getItem(VISIT_DAYS_STORAGE_KEY);
+        const parsed: string[] = raw ? JSON.parse(raw) : [];
+        const unique = Array.from(
+            new Set(
+                (Array.isArray(parsed) ? parsed : [])
+                    .filter((d) => typeof d === 'string' && d >= cutoff)
+                    .concat(today),
+            ),
+        ).sort();
+        window.localStorage.setItem(VISIT_DAYS_STORAGE_KEY, JSON.stringify(unique));
+        return unique.length;
+    } catch {
+        return 0;
+    }
+}
+
+function readDismissedState(): { id: string; at: number } | null {
+    try {
+        if (typeof window === 'undefined' || !window.localStorage) return null;
+        const raw = window.localStorage.getItem(DISMISSED_INSIGHT_STORAGE_KEY);
+        if (!raw) return null;
+        const parsed = JSON.parse(raw);
+        if (parsed && typeof parsed.id === 'string' && typeof parsed.at === 'number') {
+            return parsed;
+        }
+        return null;
+    } catch {
+        return null;
+    }
+}
+
+function saveDismissedState(id: string): { id: string; at: number } {
+    const next = { id, at: Date.now() };
+    try {
+        if (typeof window !== 'undefined' && window.localStorage) {
+            window.localStorage.setItem(DISMISSED_INSIGHT_STORAGE_KEY, JSON.stringify(next));
+        }
+    } catch {
+        // ignore storage errors
+    }
+    return next;
+}
+
+function formatHumanCtaLabel(rawLabel: string | undefined, isEn: boolean): string {
+    const fallback = isEn ? 'Talk to Torex AI' : 'Falar com a Torex AI';
+    const clean = String(rawLabel || '').trim();
+    if (!clean) return fallback;
+    if (/audit|auditar|estudo|study|consulta|consult/i.test(clean)) {
+        return fallback;
+    }
+    return clean;
 }
 
 function getSeverityTone(severity: DashboardAiSeverity) {
@@ -203,9 +265,9 @@ const Insight3DIcon: React.FC<{
 };
 
 /**
- * Alert-driven, minimized-by-default Torex AI Diagnostic Strip.
- * Hidden completely until the backend completes a verified deep study with an alert
- * occasion or audited findings. Uses expressive 3D communicative icons (no charts).
+ * Selective, humanized Torex AI Insights bar (minimized by default).
+ * Appears only when curated trade data (10+ trades) and consistent user access
+ * are met, respecting persistent dismiss cooldowns unless opened from a notification.
  */
 export const AiDashboardInsightsCard: React.FC<AiDashboardInsightsCardProps> = ({
     accountId,
@@ -213,10 +275,18 @@ export const AiDashboardInsightsCard: React.FC<AiDashboardInsightsCardProps> = (
     totalTrades,
 }) => {
     const navigate = useNavigate();
+    const location = useLocation();
     const isEn = locale === 'en';
     const [expanded, setExpanded] = useState(false);
-    const [dismissedId, setDismissedId] = useState<string | null>(null);
+    const [dismissedState, setDismissedState] = useState<{ id: string; at: number } | null>(() =>
+        readDismissedState(),
+    );
+    const [visitDaysCount, setVisitDaysCount] = useState(0);
     const [activeIdx, setActiveIdx] = useState(0);
+
+    useEffect(() => {
+        setVisitDaysCount(recordAndCountDashboardVisitDays());
+    }, []);
 
     const { data, isLoading, isError } = useDashboardAiInsights(accountId, locale);
     const refreshMutation = useRefreshDashboardAiInsights(accountId, locale);
@@ -225,26 +295,39 @@ export const AiDashboardInsightsCard: React.FC<AiDashboardInsightsCardProps> = (
     const items: DashboardAiInsightItem[] = Array.isArray(insight?.insights) ? insight!.insights : [];
     const meta: any = insight?.metadata || {};
 
+    const openedFromNotification =
+        location.search.includes('from=ai_insight') || location.hash === '#ai-insights';
     const effectiveTrades = Number(meta?.totalTrades ?? data?.totalTrades ?? totalTrades ?? 0);
     const hasAlertItem = items.some((i) => i.severity === 'red' || i.severity === 'yellow');
-    const deepStudyVerified =
-        meta?.deepStudyVerified !== undefined
-            ? Boolean(meta.deepStudyVerified)
-            : effectiveTrades >= 3 && items.length > 0;
-    const hasAlertOccasion =
+    const hasEnoughData = effectiveTrades >= 10 && items.length > 0;
+    const backendEligible =
+        meta?.eligibleForDashboard !== false && meta?.consistentUserAccess !== false;
+    const legacyEligible =
+        meta?.eligibleForDashboard !== undefined || openedFromNotification || visitDaysCount >= 2;
+    const hasOccasion =
         meta?.hasAlertOccasion !== undefined
             ? Boolean(meta.hasAlertOccasion)
             : Boolean(hasAlertItem || meta?.notifyRequested || (meta?.slWidenedTrades ?? 0) > 0);
 
-    // Strict visibility gate: hide completely unless deep backend study & alert/verified finding exist
+    const isDismissed =
+        !openedFromNotification &&
+        Boolean(
+            dismissedState &&
+                insight &&
+                (dismissedState.id === insight.id ||
+                    Date.now() - dismissedState.at < DISMISS_COOLDOWN_MS),
+        );
+
+    // Strict selective gate: only show to consistent users with curated data
     if (
         isLoading ||
         isError ||
         !insight ||
-        !deepStudyVerified ||
-        !hasAlertOccasion ||
-        items.length === 0 ||
-        dismissedId === insight.id
+        !hasEnoughData ||
+        !backendEligible ||
+        !legacyEligible ||
+        !hasOccasion ||
+        isDismissed
     ) {
         return null;
     }
@@ -257,6 +340,10 @@ export const AiDashboardInsightsCard: React.FC<AiDashboardInsightsCardProps> = (
           : 'green';
     const tone = getSeverityTone(topSeverity);
     const topCategory = items[0]?.category || 'DISCIPLINE';
+
+    const handleDismiss = () => {
+        setDismissedState(saveDismissedState(insight.id));
+    };
 
     const handleAction = (item: DashboardAiInsightItem) => {
         const target = item.ctaPath || '/torex-ai';
@@ -272,7 +359,7 @@ export const AiDashboardInsightsCard: React.FC<AiDashboardInsightsCardProps> = (
     return (
         <section
             id="ai-insights"
-            aria-label="Torex AI Alert Insights"
+            aria-label="Torex AI Insights"
             className={`rounded-2xl border transition-all ${tone.strip}`}
         >
             {/* Minimized Alert Bar (default state) */}
@@ -291,6 +378,10 @@ export const AiDashboardInsightsCard: React.FC<AiDashboardInsightsCardProps> = (
 
                     <div className="min-w-0 flex-1">
                         <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center gap-1 rounded-md bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 text-[10px] font-bold text-emerald-400">
+                                <Sparkles className="h-2.5 w-2.5" />
+                                Torex AI
+                            </span>
                             <span
                                 className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10px] font-bold uppercase ${tone.pill}`}
                             >
@@ -313,13 +404,13 @@ export const AiDashboardInsightsCard: React.FC<AiDashboardInsightsCardProps> = (
                         className="inline-flex items-center gap-1 rounded-lg border border-line bg-surface px-2.5 py-1 text-[11px] font-semibold text-fg hover:bg-surface-2 cursor-pointer"
                     >
                         <Sparkles className="h-3.5 w-3.5 text-emerald-400" />
-                        <span>{expanded ? (isEn ? 'Minimize' : 'Minimizar') : isEn ? 'View Study' : 'Ver Estudo'}</span>
+                        <span>{expanded ? (isEn ? 'Minimize' : 'Minimizar') : isEn ? 'Torex AI Insights' : 'Insights da Torex AI'}</span>
                         {expanded ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
                     </button>
                     <button
                         type="button"
-                        onClick={() => setDismissedId(insight.id)}
-                        aria-label={isEn ? 'Dismiss alert' : 'Fechar alerta'}
+                        onClick={handleDismiss}
+                        aria-label={isEn ? 'Dismiss insight' : 'Fechar insight'}
                         className="rounded-lg p-1 text-fg-subtle hover:bg-surface-2 hover:text-fg cursor-pointer"
                     >
                         <X className="h-3.5 w-3.5" />
@@ -327,7 +418,7 @@ export const AiDashboardInsightsCard: React.FC<AiDashboardInsightsCardProps> = (
                 </div>
             </div>
 
-            {/* Interactive Expanded Study Drawer — 3D Communicative Icons, Zero Charts */}
+            {/* Interactive Expanded Insights Drawer — 3D Communicative Icons, Zero Charts */}
             {expanded && selectedItem && (
                 <div className="border-t border-line/60 px-4 pb-4 pt-3.5 space-y-3 bg-surface/85 rounded-b-2xl">
                     {/* Diversified Insight Selector */}
@@ -362,7 +453,7 @@ export const AiDashboardInsightsCard: React.FC<AiDashboardInsightsCardProps> = (
                                 className="inline-flex items-center gap-1 rounded-lg border border-line px-2 py-1 text-[11px] font-medium text-fg-muted hover:text-fg cursor-pointer"
                             >
                                 <RefreshCw className={`h-3 w-3 ${refreshMutation.isPending ? 'animate-spin' : ''}`} />
-                                <span>{isEn ? 'Re-audit' : 'Reauditar'}</span>
+                                <span>{isEn ? 'Refresh' : 'Atualizar'}</span>
                             </button>
                         )}
                     </div>
@@ -397,7 +488,9 @@ export const AiDashboardInsightsCard: React.FC<AiDashboardInsightsCardProps> = (
                             <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
                                 <div className="flex flex-wrap items-center gap-2 text-[10px] text-fg-subtle font-mono">
                                     <span>
-                                        {isEn ? `${effectiveTrades} trades audited` : `${effectiveTrades} trades apurados`}
+                                        {isEn
+                                            ? `${effectiveTrades} trades analyzed`
+                                            : `${effectiveTrades} trades analisados`}
                                     </span>
                                     {meta?.slViolationCostUsd < 0 && (
                                         <span className="text-rose-400 font-bold">
@@ -417,7 +510,7 @@ export const AiDashboardInsightsCard: React.FC<AiDashboardInsightsCardProps> = (
                                     onClick={() => handleAction(selectedItem)}
                                     className="inline-flex items-center gap-1 rounded-lg bg-emerald-500 px-3 py-1.5 text-[11px] font-bold text-slate-950 hover:bg-emerald-400 cursor-pointer"
                                 >
-                                    <span>{selectedItem.ctaLabel || (isEn ? 'Open Audit' : 'Abrir Auditoria')}</span>
+                                    <span>{formatHumanCtaLabel(selectedItem.ctaLabel, isEn)}</span>
                                     <ArrowUpRight className="h-3.5 w-3.5" />
                                 </button>
                             </div>

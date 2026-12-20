@@ -756,6 +756,25 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
                 );
             }
 
+            const activeDaysCount = Number(
+                journalBehavior.activeDaysCount || snapshot?.activeDaysCount || 0,
+            );
+            const eligibility = await this.evaluateDashboardEligibility({
+                userId,
+                totalTrades,
+                activeDaysCount,
+                recent14dTrades: Number(snapshot?.recent14d?.trades || 0),
+                dailyNotesCount: Number(journalBehavior.dailyNotesCount || 0),
+            });
+            const hasAlertOccasion = Boolean(
+                result.notify ||
+                    result.insights.some((i) => i.severity === 'red' || i.severity === 'yellow') ||
+                    (consistency?.metrics?.slWidenedTrades ?? 0) > 0 ||
+                    (consistency?.metrics?.slRemovedTrades ?? 0) > 0 ||
+                    (consistency && consistency.score < 78) ||
+                    (trendSummary && trendSummary.counterTrendPnl < -50),
+            );
+
             const metadata = {
                 generatedBy,
                 journalCoveragePct: journalBehavior.journalCoveragePct,
@@ -765,6 +784,7 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
                 journaledDaysWinRate: journalBehavior.journaledDaysWinRate,
                 unjournaledDaysWinRate: journalBehavior.unjournaledDaysWinRate,
                 totalTrades,
+                activeDaysCount,
                 winRate: Number(effectiveMetrics?.winRate || 0),
                 profitFactor: Number(effectiveMetrics?.profitFactor || 0),
                 netPnl: Number(effectiveMetrics?.netPnl || 0),
@@ -778,15 +798,11 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
                 avgRMultiple: consistency?.metrics?.avgRMultiple ?? null,
                 avgExitEfficiencyPct: consistency?.metrics?.avgExitEfficiencyPct ?? null,
                 trendSummary,
-                deepStudyVerified: totalTrades >= 3 && result.insights.length > 0,
-                hasAlertOccasion: Boolean(
-                    result.notify ||
-                        result.insights.some((i) => i.severity === 'red' || i.severity === 'yellow') ||
-                        (consistency?.metrics?.slWidenedTrades ?? 0) > 0 ||
-                        (consistency?.metrics?.slRemovedTrades ?? 0) > 0 ||
-                        (consistency && consistency.score < 78) ||
-                        (trendSummary && trendSummary.counterTrendPnl < -50),
-                ),
+                deepStudyVerified: eligibility.curatedDataReady && result.insights.length > 0,
+                consistentUserAccess: eligibility.consistentUserAccess,
+                eligibleForDashboard:
+                    eligibility.eligible && hasAlertOccasion && result.insights.length > 0,
+                hasAlertOccasion,
                 currency: effectiveMetrics?.currency || 'USD',
                 accountLabel: effectiveMetrics?.accountLabel || null,
                 importCount: options.importCount ?? null,
@@ -884,27 +900,27 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
                 journalBehavior.journalStatus === 'EMPTY';
             inAppTitle = neglectedJournal
                 ? isEn
-                    ? '📓 Torex AI: Journal & performance check ready'
-                    : '📓 Torex AI: Diagnóstico de Diário e performance'
+                    ? '📓 Torex AI: note on your Journal & consistency'
+                    : '📓 Torex AI: novo insight sobre o seu Diário e consistência'
                 : isEn
-                  ? '🧠 New Torex AI behavioral insight'
-                  : '🧠 Novo insight comportamental Torex AI';
+                  ? '🧠 New Torex AI insights'
+                  : '🧠 Novos insights da Torex AI';
             inAppMessage = headline;
             pushTag = 'ai-periodic-insight';
             pushTitle = neglectedJournal
                 ? isEn
-                    ? 'AI behavioral & journal check'
-                    : 'Revisão de diário e comportamento IA'
+                    ? 'Torex AI · Journal check-in'
+                    : 'Torex AI · Dica sobre o seu Diário'
                 : isEn
-                  ? 'New Torex AI edge insight'
-                  : 'Novo insight de performance disponível';
+                  ? 'Torex AI · New insight ready'
+                  : 'Torex AI · Novo insight pronto';
             pushBody = neglectedJournal
                 ? isEn
-                    ? 'Your recent trades need journal context. Check your updated AI insights on the Dashboard.'
-                    : 'Suas operações recentes precisam de contexto no Diário. Confira seu novo diagnóstico no Dashboard.'
+                    ? 'Your recent trades need a quick Journal note. Open your Dashboard to see what Torex AI noticed.'
+                    : 'Suas operações recentes pedem uma nota rápida no Diário. Abra o Dashboard para ver o que a Torex AI notou.'
                 : isEn
-                  ? 'Torex AI refreshed your behavioral & execution diagnostics. Tap to review.'
-                  : 'A Torex AI atualizou seu diagnóstico comportamental e de execução no Dashboard.';
+                  ? 'Torex AI prepared new insights based on your recent trades. Tap to view.'
+                  : 'A Torex AI preparou novos insights com base nas suas operações recentes. Toque para ver.';
         }
 
         try {
@@ -915,7 +931,7 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
                     message: inAppMessage,
                     type: notifType as any,
                     actionUrl: '/dashboard#ai-insights',
-                    actionLabel: isEn ? 'View AI Insights' : 'Ver Insights IA',
+                    actionLabel: isEn ? 'View Torex AI Insights' : 'Ver Insights da Torex AI',
                     metadata: {
                         category: 'ai_dashboard_insight',
                         insightId,
@@ -941,7 +957,7 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
                             body: pushBody,
                             url: '/dashboard?from=ai_insight#ai-insights',
                             tag: pushTag,
-                            actionLabel: isEn ? 'Inspect Dashboard' : 'Ver no Dashboard',
+                            actionLabel: isEn ? 'Open Dashboard' : 'Ver no Dashboard',
                             priority: hasRedSeverity ? 'high' : 'normal',
                         },
                         {
@@ -1240,6 +1256,60 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
         return generatedCount;
     }
 
+    private async evaluateDashboardEligibility(params: {
+        userId: string;
+        totalTrades: number;
+        activeDaysCount: number;
+        recent14dTrades?: number;
+        dailyNotesCount?: number;
+    }): Promise<{
+        curatedDataReady: boolean;
+        consistentUserAccess: boolean;
+        eligible: boolean;
+    }> {
+        const { userId, totalTrades, activeDaysCount, recent14dTrades = 0, dailyNotesCount = 0 } =
+            params;
+        const curatedDataReady = totalTrades >= 10 && activeDaysCount >= 3;
+
+        let consistentUserAccess =
+            activeDaysCount >= 3 || recent14dTrades >= 5 || dailyNotesCount >= 2;
+
+        if (this.userRepo && typeof this.userRepo.findOne === 'function') {
+            try {
+                const user = await this.userRepo.findOne({
+                    where: { id: userId },
+                    select: ['id', 'createdAt', 'lastLoginAt', 'lastActiveAt'],
+                });
+                if (user) {
+                    const now = Date.now();
+                    if (user.createdAt) {
+                        const accountAgeDays =
+                            (now - new Date(user.createdAt).getTime()) / 86_400_000;
+                        if (accountAgeDays < 3) {
+                            consistentUserAccess = false;
+                        }
+                    }
+                    const latestTouch = user.lastActiveAt || user.lastLoginAt;
+                    if (latestTouch) {
+                        const daysSinceTouch =
+                            (now - new Date(latestTouch).getTime()) / 86_400_000;
+                        if (daysSinceTouch > 7) {
+                            consistentUserAccess = false;
+                        }
+                    }
+                }
+            } catch {
+                // ignore user lookup errors and keep behavioral recurrence check
+            }
+        }
+
+        return {
+            curatedDataReady,
+            consistentUserAccess,
+            eligible: curatedDataReady && consistentUserAccess,
+        };
+    }
+
     async getDashboardInsight(
         userId: string,
         accountId?: string,
@@ -1287,6 +1357,17 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
               })
             : 0;
 
+        if (totalTrades < 10) {
+            return {
+                insight: null,
+                isGenerating: false,
+                canRefresh: false,
+                cooldownRemainingSec: 0,
+                totalTrades,
+                accountCount: accounts.length,
+            };
+        }
+
         const latestInsight = await this.aiInsightRepo.findOne({
             where: { accountId: In(targetIds) },
             order: { createdAt: 'DESC' },
@@ -1296,9 +1377,9 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
         const lockKey = `${userId}:${primaryAccountId}`;
         let isGenerating = this.inFlightKeys.has(lockKey);
 
-        // Bootstrap automatically if user has trades and no insight exists yet (or insight > 48h & stale)
+        // Bootstrap automatically only when curated history exists (totalTrades >= 10)
         const shouldAutoBootstrap =
-            totalTrades > 0 &&
+            totalTrades >= 10 &&
             (!latestInsight ||
                 Date.now() - new Date(latestInsight.createdAt).getTime() > 48 * 3600_000);
 
@@ -1319,6 +1400,27 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
             });
         }
 
+        // Strict display gate: hide stale (>72h), ineligible, or sporadic-access users
+        let visibleInsight: AiInsightEntity | null = latestInsight || null;
+        if (visibleInsight) {
+            const ageMs = Date.now() - new Date(visibleInsight.createdAt).getTime();
+            const meta: any = visibleInsight.metadata || {};
+            const activeDaysMeta = Number(meta?.activeDaysCount ?? 3);
+            const eligibility = await this.evaluateDashboardEligibility({
+                userId,
+                totalTrades: Number(meta?.totalTrades ?? totalTrades),
+                activeDaysCount: activeDaysMeta,
+            });
+
+            if (
+                ageMs > 72 * 3600_000 ||
+                meta?.eligibleForDashboard === false ||
+                !eligibility.consistentUserAccess
+            ) {
+                visibleInsight = null;
+            }
+        }
+
         const lastManual = this.lastManualRefreshAt.get(lockKey) || 0;
         const elapsedMs = Date.now() - lastManual;
         const cooldownRemainingSec =
@@ -1327,9 +1429,9 @@ export class AiService implements OnModuleInit, OnModuleDestroy {
                 : 0;
 
         const response: DashboardAiInsightResponse = {
-            insight: latestInsight || null,
+            insight: visibleInsight,
             isGenerating,
-            canRefresh: totalTrades > 0 && cooldownRemainingSec === 0 && !isGenerating,
+            canRefresh: Boolean(visibleInsight) && totalTrades >= 10 && cooldownRemainingSec === 0 && !isGenerating,
             cooldownRemainingSec,
             totalTrades,
             accountCount: accounts.length,
