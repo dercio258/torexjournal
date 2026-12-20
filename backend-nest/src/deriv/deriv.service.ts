@@ -304,7 +304,27 @@ export class DerivService implements OnModuleInit, OnModuleDestroy {
                 aad: `deriv:${auth.userId}:${auth.accountId}`,
             });
         } catch {
-            token = CryptoUtil.decrypt(auth.encryptedToken, combinedKeyring);
+            try {
+                token = CryptoUtil.decrypt(auth.encryptedToken, combinedKeyring);
+            } catch (decryptErr: any) {
+                this.logger.warn(
+                    `Desativando conta Deriv ${connKey} (user ${auth.userId}): token legado não pôde ser desencriptado com as chaves atuais (${decryptErr?.message || 'auth tag mismatch'}). Defina DERIV_ENCRYPTION_KEY_PREVIOUS se existir chave antiga ou reconecte a conta.`,
+                );
+                await this.derivAuthRepo
+                    .update({ id: auth.id }, { isActive: false })
+                    .catch(() => undefined);
+                return;
+            }
+        }
+
+        if (CryptoUtil.needsReencryption(auth.encryptedToken, derivKeyring.activeKid)) {
+            const reencrypted = CryptoUtil.encrypt(token, derivKeyring, {
+                aad: `deriv:${auth.userId}:${auth.accountId}`,
+            });
+            auth.encryptedToken = reencrypted;
+            this.derivAuthRepo
+                .update({ id: auth.id }, { encryptedToken: reencrypted })
+                .catch(() => undefined);
         }
 
         const client = new DerivClient();

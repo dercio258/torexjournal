@@ -121,6 +121,10 @@ export default defineConfig({
       output: {
         manualChunks(id) {
           const norm = id.replace(/\\/g, '/');
+          // Keep Rollup/Vite CJS helper inside vendor-react to prevent circular vendor chunk init
+          if (norm.includes('commonjsHelpers')) {
+            return 'vendor-react';
+          }
           if (!norm.includes('/node_modules/')) return undefined;
           if (norm.includes('klinecharts') || norm.includes('@klinecharts')) {
             return 'vendor-kline';
@@ -137,9 +141,6 @@ export default defineConfig({
           if (norm.includes('@tanstack/react-table') || norm.includes('@tanstack/react-virtual')) {
             return 'vendor-table';
           }
-          if (norm.includes('@sentry') || norm.includes('posthog-js')) {
-            return 'vendor-observability';
-          }
           if (norm.includes('socket.io-client') || norm.includes('engine.io-client') || norm.includes('protobufjs')) {
             return 'vendor-realtime';
           }
@@ -154,7 +155,9 @@ export default defineConfig({
             norm.includes('/react-dom/') ||
             norm.includes('/react-router') ||
             norm.includes('/@remix-run/router/') ||
-            norm.includes('/scheduler/')
+            norm.includes('/scheduler/') ||
+            norm.includes('/react-is/') ||
+            norm.includes('/hoist-non-react-statics/')
           ) {
             return 'vendor-react';
           }

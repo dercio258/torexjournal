@@ -183,7 +183,14 @@ export function getMt5CredentialKeyring(configService?: ConfigService) {
 export function getDerivEncryptionKeyring(configService?: ConfigService) {
     const primary = getDerivEncryptionSecret(configService);
     const prev = readEnv(configService, 'DERIV_ENCRYPTION_KEY_PREVIOUS');
-    return buildRotatingKeyring(primary, [prev], 'deriv_v1');
+    const jwtSecret = getJwtSecret(configService);
+    const legacyPrefixedJwt = `deriv-sec-${jwtSecret}`;
+    const derivedFallback = deriveDomainSecret('deriv-encryption', jwtSecret);
+    return buildRotatingKeyring(
+        primary,
+        [prev, legacyPrefixedJwt, derivedFallback, jwtSecret],
+        'deriv_v1',
+    );
 }
 
 /**
