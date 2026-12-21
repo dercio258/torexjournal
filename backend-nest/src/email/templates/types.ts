@@ -9,6 +9,7 @@ export type EmailLocale = 'pt' | 'en';
 export interface EmailRenderOptions {
     locale?: EmailLocale;
     unsubscribeUrl?: string;
+    supportEmail?: string;
 }
 
 export interface EmailTemplateData {

@@ -344,6 +344,64 @@ function extractDomain(rawFromOrDomain?: string): string {
     return trimmed.replace(/[^a-z0-9.-]/gi, '').toLowerCase();
 }
 
+function parseBooleanFlag(value?: string): boolean {
+    if (value === undefined || value === null) return false;
+    const normalized = String(value).trim().toLowerCase();
+    return normalized === 'true' || normalized === '1' || normalized === 'yes';
+}
+
+export function resolveFallbackSender(
+    configGet?: (key: string) => string | undefined,
+): { address: string; displayName: string } {
+    const get = configGet ?? ((k: string) => process.env[k]);
+    const mailUser = (get('MAIL_USER') || '').trim();
+    const fallbackRaw =
+        (get('MAIL_FALLBACK_FROM') || '').trim() ||
+        (get('MAIL_FROM') || '').trim() ||
+        (get('SMTP_FROM') || '').trim() ||
+        (mailUser && mailUser.includes('@') ? mailUser : '') ||
+        '"Torex Journal" <info@torexjournal.com>';
+
+    const extractedAddress = extractAddressFromHeader(fallbackRaw);
+    const address =
+        extractedAddress && extractedAddress.includes('@')
+            ? extractedAddress
+            : 'info@torexjournal.com';
+    const displayName = extractDisplayNameFromHeader(fallbackRaw, 'Torex Journal');
+    return { address, displayName };
+}
+
+export function resolveSupportContactEmail(
+    configGet?: (key: string) => string | undefined,
+): string {
+    const get = configGet ?? ((k: string) => process.env[k]);
+
+    const replyToSupport = (get('MAIL_REPLY_TO_SUPPORT') || '').trim();
+    if (replyToSupport) {
+        const extracted = extractAddressFromHeader(replyToSupport);
+        if (extracted && extracted.includes('@')) return extracted;
+    }
+
+    const fromSupport = (get('MAIL_FROM_SUPPORT') || '').trim();
+    if (fromSupport) {
+        const extracted = extractAddressFromHeader(fromSupport);
+        if (extracted && extracted.includes('@')) return extracted;
+    }
+
+    if (parseBooleanFlag(get('MAIL_MULTI_SENDER_ENABLED'))) {
+        const domain =
+            extractDomain(get('MAIL_SENDER_DOMAIN')) ||
+            extractDomain(get('MAIL_FROM')) ||
+            extractDomain(get('SMTP_FROM')) ||
+            'torexjournal.com';
+        if (domain) {
+            return `support@${domain}`;
+        }
+    }
+
+    return resolveFallbackSender(get).address;
+}
+
 export function resolveSenderIdentity(params: {
     role?: EmailSenderRole;
     templateName?: string;
@@ -353,7 +411,7 @@ export function resolveSenderIdentity(params: {
     locale?: 'pt' | 'en';
     configGet?: (key: string) => string | undefined;
 }): ResolvedEmailSender {
-    const get = params.configGet ?? (() => undefined);
+    const get = params.configGet ?? ((k: string) => process.env[k]);
     const isEn = params.locale === 'en';
     const role = resolveSenderRoleForEmail({
         explicitRole: params.role,
@@ -370,34 +428,30 @@ export function resolveSenderIdentity(params: {
         extractDomain(get('SMTP_FROM')) ||
         'torexjournal.com';
 
-    const envRoleFrom = get(`MAIL_FROM_${role.toUpperCase()}`);
+    const multiSenderEnabled = parseBooleanFlag(get('MAIL_MULTI_SENDER_ENABLED'));
+    const fallback = resolveFallbackSender(get);
+    const envRoleFrom = (get(`MAIL_FROM_${role.toUpperCase()}`) || '').trim();
     const defaultDisplay = isEn ? meta.displayEn : meta.displayPt;
 
     let address: string;
     let displayName: string;
     let from: string;
 
-    if (envRoleFrom && envRoleFrom.trim()) {
+    if (envRoleFrom) {
         address = extractAddressFromHeader(envRoleFrom);
         displayName = extractDisplayNameFromHeader(envRoleFrom, defaultDisplay);
-        from = envRoleFrom.includes('<') ? envRoleFrom.trim() : `"${displayName}" <${address}>`;
-    } else if (domain) {
+        from = envRoleFrom.includes('<') ? envRoleFrom : `"${displayName}" <${address}>`;
+    } else if (multiSenderEnabled && domain) {
         address = `${meta.localPart}@${domain}`;
         displayName = defaultDisplay;
         from = `"${displayName}" <${address}>`;
     } else {
-        const fallbackRaw =
-            get('MAIL_FALLBACK_FROM') ||
-            get('MAIL_FROM') ||
-            get('SMTP_FROM') ||
-            '"Torex Journal" <info@torexjournal.com>';
-        address = extractAddressFromHeader(fallbackRaw) || 'info@torexjournal.com';
-        displayName = extractDisplayNameFromHeader(fallbackRaw, 'Torex Journal');
+        address = fallback.address;
+        displayName = defaultDisplay;
         from = `"${displayName}" <${address}>`;
     }
 
-    const supportReplyTo =
-        (get('MAIL_REPLY_TO_SUPPORT') || '').trim() || `support@${domain || 'torexjournal.com'}`;
+    const supportReplyTo = resolveSupportContactEmail(get);
     const replyTo =
         meta.replyToMode === 'self'
             ? address

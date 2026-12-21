@@ -1044,11 +1044,13 @@ describe('LifecycleAutomationService', () => {
         expect(template).toBe('PERSONAL_OUTREACH_EMAIL');
         expect(['Dércio Matsope', 'Helidio Cossa']).toContain(payload.senderName);
         expect(['dercio', 'helidio']).toContain(opts.senderRole);
+        expect(payload.senderEmail).toBe('info@torexjournal.com');
         expect(payload.message).toContain('Forex e Ouro');
         expect(payload.message.toLowerCase()).not.toContain('vi que não');
 
         const salesPreview = await h.service.previewTemplate('SALES_PROPOSAL_OFFER', undefined, 'pt');
         expect(salesPreview.senderRole).toBe('sales');
-        expect(salesPreview.fromAddress).toContain('sales@torexjournal.com');
+        expect(salesPreview.fromAddress).toContain('info@torexjournal.com');
+        expect(salesPreview.replyTo).toBe('info@torexjournal.com');
     });
 });

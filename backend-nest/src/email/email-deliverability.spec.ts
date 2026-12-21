@@ -180,7 +180,10 @@ describe('Email Deliverability (RFC 8058, Suppression, Hard Bounce & Auto-Locale
             }),
         };
 
-        const cfg = createConfigService();
+        const cfg = createConfigService({
+            MAIL_FALLBACK_FROM: '"Torex Journal" <info@torexjournal.com>',
+            MAIL_MULTI_SENDER_ENABLED: 'true',
+        });
         const unsubService = new EmailUnsubscribeService(cfg, userRepo, redisSecurity);
         const emailService = new EmailService(
             cfg,
@@ -241,11 +244,111 @@ describe('Email Deliverability (RFC 8058, Suppression, Hard Bounce & Auto-Locale
         expect(sentOtp.replyTo).toBeUndefined();
         expect(sentOtp.subject).toContain('Your verification code: 991122');
         expect(sentOtp.headers).toBeUndefined();
+
+        // 4. Fallback mode (MAIL_MULTI_SENDER_ENABLED not enabled) routes from/replyTo/footer to info@torexjournal.com
+        const fallbackCfg = createConfigService({
+            MAIL_USER: 'info@torexjournal.com',
+            MAIL_FROM: '"Torex Journal" <info@torexjournal.com>',
+            MAIL_FALLBACK_FROM: '"Torex Journal" <info@torexjournal.com>',
+            MAIL_MULTI_SENDER_ENABLED: 'false',
+        });
+        const fallbackEmailService = new EmailService(
+            fallbackCfg,
+            undefined,
+            undefined,
+            userRepo,
+            new EmailUnsubscribeService(fallbackCfg, userRepo, redisSecurity),
+        );
+        const fallbackSendMailMock = jest.fn(async (_mail: any) => ({ messageId: 'msg-fb' }));
+        (fallbackEmailService as any).transporter = {
+            sendMail: fallbackSendMailMock,
+            close: jest.fn(),
+        };
+        await fallbackEmailService.sendTemplatedEmail('john@example.com', 'WEEKLY_SUMMARY', {
+            totalPnL: 520,
+            currency: 'USD',
+            winRate: 65,
+            totalTrades: 12,
+            period: { start: '2026-11-02', end: '2026-11-08' },
+        });
+        expect(fallbackSendMailMock).toHaveBeenCalledTimes(1);
+        const sentFallbackDigest = fallbackSendMailMock.mock.calls[0][0];
+        expect(sentFallbackDigest.from).toContain('Torex Journal Reports');
+        expect(sentFallbackDigest.from).toContain('<info@torexjournal.com>');
+        expect(sentFallbackDigest.replyTo).toBe('info@torexjournal.com');
+        expect(sentFallbackDigest.html).toContain('mailto:info@torexjournal.com');
+        expect(sentFallbackDigest.html).not.toContain('mailto:support@torexjournal.com');
     });
 
-    it('routes all 13 multi-sender roles accurately with proper reply-to and info@ fallback', () => {
-        const cfg = (k: string) =>
-            k === 'MAIL_SENDER_DOMAIN' ? 'torexjournal.com' : undefined;
+    it('falls back all 13 roles to info@torexjournal.com when multi-sender is disabled while allowing per-role overrides', () => {
+        const cfg = (k: string) => {
+            const env: Record<string, string> = {
+                MAIL_SENDER_DOMAIN: 'torexjournal.com',
+                MAIL_FALLBACK_FROM: '"Torex Journal" <info@torexjournal.com>',
+            };
+            return env[k];
+        };
+
+        const allRoles: Array<[Parameters<typeof resolveSenderIdentity>[0], string | undefined]> = [
+            [{ templateName: 'OTP_CODE', configGet: cfg }, undefined],
+            [{ templateName: 'MT5_STATUS', configGet: cfg }, undefined],
+            [{ templateName: 'SYSTEM_ALERT', utmMedium: 'network', configGet: cfg }, undefined],
+            [{ templateName: 'PAYMENT_SUCCESS', configGet: cfg }, 'info@torexjournal.com'],
+            [{ templateName: 'REMARKETING_FOLLOWUP', utmCampaign: 'SALES_PROPOSAL_OFFER', configGet: cfg }, 'info@torexjournal.com'],
+            [{ templateName: 'WEEKLY_SUMMARY', configGet: cfg }, 'info@torexjournal.com'],
+            [{ templateName: 'BEHAVIORAL_TRIGGER_EMAIL', configGet: cfg }, 'info@torexjournal.com'],
+            [{ templateName: 'TRADE_IMPORTED', configGet: cfg }, 'info@torexjournal.com'],
+            [{ templateName: 'GENERAL_NOTIFICATION', configGet: cfg }, 'info@torexjournal.com'],
+            [{ role: 'support', configGet: cfg }, 'info@torexjournal.com'],
+            [{ templateName: 'WELCOME_EMAIL', configGet: cfg }, 'info@torexjournal.com'],
+            [{ role: 'dercio', configGet: cfg }, 'info@torexjournal.com'],
+            [{ role: 'helidio', configGet: cfg }, 'info@torexjournal.com'],
+        ];
+
+        for (const [input, expectedReplyTo] of allRoles) {
+            const resolved = resolveSenderIdentity(input);
+            expect(resolved.address).toBe('info@torexjournal.com');
+            expect(resolved.from).toBe(`"${resolved.displayName}" <info@torexjournal.com>`);
+            expect(resolved.replyTo).toBe(expectedReplyTo);
+        }
+
+        // Role display names remain preserved
+        expect(resolveSenderIdentity({ templateName: 'OTP_CODE', configGet: cfg }).displayName).toBe(
+            'Segurança Torex Journal',
+        );
+        expect(
+            resolveSenderIdentity({ templateName: 'PAYMENT_SUCCESS', locale: 'en', configGet: cfg })
+                .displayName,
+        ).toBe('Torex Journal Billing');
+
+        // Per-role override works without enabling multi-sender globally
+        const partialCfg = (k: string) => {
+            const env: Record<string, string> = {
+                MAIL_SENDER_DOMAIN: 'torexjournal.com',
+                MAIL_FALLBACK_FROM: '"Torex Journal" <info@torexjournal.com>',
+                MAIL_FROM_BILLING: '"Torex Billing" <billing@torexjournal.com>',
+                MAIL_REPLY_TO_SUPPORT: 'support@torexjournal.com',
+            };
+            return env[k];
+        };
+        const billing = resolveSenderIdentity({ templateName: 'PAYMENT_SUCCESS', configGet: partialCfg });
+        expect(billing.address).toBe('billing@torexjournal.com');
+        expect(billing.displayName).toBe('Torex Billing');
+        expect(billing.replyTo).toBe('support@torexjournal.com');
+
+        const security = resolveSenderIdentity({ templateName: 'OTP_CODE', configGet: partialCfg });
+        expect(security.address).toBe('info@torexjournal.com');
+        expect(security.replyTo).toBeUndefined();
+    });
+
+    it('routes all 13 multi-sender roles accurately when MAIL_MULTI_SENDER_ENABLED=true', () => {
+        const cfg = (k: string) => {
+            const env: Record<string, string> = {
+                MAIL_SENDER_DOMAIN: 'torexjournal.com',
+                MAIL_MULTI_SENDER_ENABLED: 'true',
+            };
+            return env[k];
+        };
 
         const cases: Array<[Parameters<typeof resolveSenderIdentity>[0], string, string | undefined]> = [
             [{ templateName: 'OTP_CODE', configGet: cfg }, 'security@torexjournal.com', undefined],

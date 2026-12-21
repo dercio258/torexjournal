@@ -432,4 +432,31 @@ describe('Institutional Email Templates Registry (18 Situations)', () => {
         expect(enInvite.html).toContain('Choose my free plan');
         expect(enInvite.html).toContain('/en/dashboard?plans=1');
     });
+
+    it('uses info@torexjournal.com in institutional footer by default and allows custom supportEmail override', () => {
+        const prevMulti = process.env.MAIL_MULTI_SENDER_ENABLED;
+        const prevReply = process.env.MAIL_REPLY_TO_SUPPORT;
+        const prevSupport = process.env.MAIL_FROM_SUPPORT;
+        delete process.env.MAIL_MULTI_SENDER_ENABLED;
+        delete process.env.MAIL_REPLY_TO_SUPPORT;
+        delete process.env.MAIL_FROM_SUPPORT;
+        try {
+            const defaultFooter = renderEmailTemplate('WELCOME_EMAIL', {
+                userName: 'Carlos Silva',
+            });
+            expect(defaultFooter.html).toContain('mailto:info@torexjournal.com');
+            expect(defaultFooter.html).not.toContain('mailto:support@torexjournal.com');
+
+            const customFooter = renderEmailTemplate(
+                'WELCOME_EMAIL',
+                { userName: 'Carlos Silva' },
+                { supportEmail: 'support@torexjournal.com' },
+            );
+            expect(customFooter.html).toContain('mailto:support@torexjournal.com');
+        } finally {
+            if (prevMulti !== undefined) process.env.MAIL_MULTI_SENDER_ENABLED = prevMulti;
+            if (prevReply !== undefined) process.env.MAIL_REPLY_TO_SUPPORT = prevReply;
+            if (prevSupport !== undefined) process.env.MAIL_FROM_SUPPORT = prevSupport;
+        }
+    });
 });

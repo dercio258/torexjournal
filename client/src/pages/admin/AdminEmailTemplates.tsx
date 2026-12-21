@@ -656,7 +656,7 @@ export const AdminEmailTemplates = () => {
                                 De:{' '}
                                 <span className="font-medium text-fg">
                                     {preview?.fromAddress ||
-                                        'Equipa Torex Journal <team@torexjournal.com>'}
+                                        'Torex Journal <info@torexjournal.com>'}
                                 </span>
                                 {preview?.replyTo ? (
                                     <span className="ml-2 text-fg-subtle">

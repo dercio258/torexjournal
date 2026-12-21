@@ -45,10 +45,11 @@ function createScriptTransporter() {
         process.env.Email_notification_pass;
     const fromEmail =
         process.env.MAIL_MARKETING_FROM ||
+        process.env.MAIL_FALLBACK_FROM ||
         process.env.MAIL_FROM ||
         process.env.EMAIL_FROM ||
         user ||
-        'noreply@torexjournal.com';
+        'info@torexjournal.com';
 
     const transporter = nodemailer.createTransport({
         pool: true,

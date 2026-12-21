@@ -6,6 +6,7 @@ import {
     OnModuleInit,
     Optional,
 } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Between, In, MoreThanOrEqual, Repository } from 'typeorm';
 import { OnEvent } from '@nestjs/event-emitter';
@@ -59,6 +60,7 @@ import {
 import {
     pickPersonalAdvisorForUser,
     resolveSenderIdentity,
+    resolveSupportContactEmail,
 } from '../email/email-sender-identity.util';
 import { buildSubtleOnboardingProfile } from './onboarding-personalization.util';
 
@@ -1602,7 +1604,12 @@ export class LifecycleAutomationService implements OnModuleInit {
         @InjectRepository(TechnicalJournal)
         private readonly journalRepo?: Repository<TechnicalJournal>,
         @Optional() private readonly scoringService?: ScoringService,
+        @Optional() private readonly configService?: ConfigService,
     ) {}
+
+    private getConfig(key: string): string | undefined {
+        return this.configService?.get<string>(key) ?? process.env[key];
+    }
 
     async onModuleInit(): Promise<void> {
         try {
@@ -1721,7 +1728,10 @@ export class LifecycleAutomationService implements OnModuleInit {
             senderName: 'Helidio Cossa',
             senderFirstName: 'Helidio',
             senderRole: 'Equipa Torex Journal',
-            senderEmail: 'helidio@torexjournal.com',
+            senderEmail: resolveSenderIdentity({
+                role: 'helidio',
+                configGet: (k) => this.getConfig(k),
+            }).address,
             onboardingMarketLabel: 'Forex e Ouro',
             onboardingPainHook:
                 'em muitos dias difíceis, o que mais pesa não é a leitura do gráfico — mas aquela sequência rápida fora do plano que apaga o esforço da semana',
@@ -1934,7 +1944,9 @@ export class LifecycleAutomationService implements OnModuleInit {
             utmCampaign: tpl.key,
             userId: vars.userId ? String(vars.userId) : undefined,
             locale: resolvedLocale,
+            configGet: (k) => this.getConfig(k),
         });
+        const supportEmail = resolveSupportContactEmail((k) => this.getConfig(k));
 
         if (isPersonalTemplate) {
             const senderName = String(vars.senderName || resolvedSender.displayName);
@@ -1992,7 +2004,7 @@ export class LifecycleAutomationService implements OnModuleInit {
                     subject,
                     locale: resolvedLocale,
                 },
-                { locale: resolvedLocale },
+                { locale: resolvedLocale, supportEmail },
             );
             return {
                 templateName: 'FREE_TRIAL_INVITATION' as const,
@@ -2036,7 +2048,7 @@ export class LifecycleAutomationService implements OnModuleInit {
                 ctaUrl,
                 locale: resolvedLocale,
             },
-            { locale: resolvedLocale },
+            { locale: resolvedLocale, supportEmail },
         );
 
         return {
@@ -2194,6 +2206,10 @@ export class LifecycleAutomationService implements OnModuleInit {
         const displayName = String(user.name || user.username || 'Trader').trim();
         const region = resolveUserPaymentRegion(user);
         const advisor = pickPersonalAdvisorForUser(user.id);
+        const advisorSender = resolveSenderIdentity({
+            role: advisor.role,
+            configGet: (k) => this.getConfig(k),
+        });
         const onboardingProfile = buildSubtleOnboardingProfile(user, locale);
         const mergedVars: Record<string, string | number | null | undefined> = {
             userId: user.id,
@@ -2208,7 +2224,7 @@ export class LifecycleAutomationService implements OnModuleInit {
             senderName: advisor.name,
             senderFirstName: advisor.name.split(/\s+/)[0] || advisor.name,
             senderRole: locale === 'en' ? advisor.roleTitleEn : advisor.roleTitlePt,
-            senderEmail: `${advisor.localPart}@torexjournal.com`,
+            senderEmail: advisorSender.address,
             onboardingMarketLabel: onboardingProfile.onboardingMarketLabel,
             onboardingPainHook: onboardingProfile.onboardingPainHook,
             onboardingSolutionHint: onboardingProfile.onboardingSolutionHint,
@@ -2303,8 +2319,7 @@ export class LifecycleAutomationService implements OnModuleInit {
                                     (built as any).senderTitle ||
                                     (locale === 'en' ? advisor.roleTitleEn : advisor.roleTitlePt),
                                 senderEmail:
-                                    (built as any).senderEmail ||
-                                    `${advisor.localPart}@torexjournal.com`,
+                                    (built as any).senderEmail || advisorSender.address,
                                 headline: built.headline,
                                 message: built.message,
                                 ctaLabel: built.ctaLabel,

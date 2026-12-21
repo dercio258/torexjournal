@@ -18,7 +18,11 @@ import {
     signUnsubscribeToken,
 } from './email-deliverability.util';
 import { EmailUnsubscribeService } from './email-unsubscribe.service';
-import { EmailSenderRole, resolveSenderIdentity } from './email-sender-identity.util';
+import {
+    EmailSenderRole,
+    resolveSenderIdentity,
+    resolveSupportContactEmail,
+} from './email-sender-identity.util';
 import {
     BASE_LAYOUT,
     EmailLocale,
@@ -452,9 +456,11 @@ export class EmailService implements OnModuleDestroy {
             }
         }
 
+        const supportEmail = resolveSupportContactEmail((k) => this.configService.get<string>(k));
         const rendered = renderEmailTemplate(template, data, {
             locale,
             unsubscribeUrl,
+            supportEmail,
         });
         const finalSubject = (data as any)?.subject || rendered.subject;
 

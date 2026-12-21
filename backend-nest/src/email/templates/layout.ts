@@ -5,6 +5,10 @@
 
 import { EmailAccentTone, EmailLocale } from './types';
 import { buildAppUrl, escapeHtml, normalizeEmailLocale } from './utils';
+import {
+    resolveFallbackSender,
+    resolveSupportContactEmail,
+} from '../email-sender-identity.util';
 
 export const TOREX_LOGO_URL =
     'https://pub-354475384fd04c1e8c075e14e17ed14d.r2.dev/produtos/originals/1790957899791_0521d2dc46a60392_touro_design_1.jpeg';
@@ -53,6 +57,7 @@ export interface InstitutionalLayoutOptions {
     footerNote?: string;
     locale?: EmailLocale;
     unsubscribeUrl?: string;
+    supportEmail?: string;
 }
 
 /**
@@ -307,6 +312,7 @@ export function renderInstitutionalLayout(options: InstitutionalLayoutOptions): 
     const termsUrl = escapeHtml(buildAppUrl('/terms', undefined, locale));
     const privacyUrl = escapeHtml(buildAppUrl('/privacy', undefined, locale));
     const safeUnsubUrl = options.unsubscribeUrl ? escapeHtml(options.unsubscribeUrl) : '';
+    const safeSupportEmail = escapeHtml(options.supportEmail || resolveSupportContactEmail());
     const currentYear = new Date().getFullYear();
 
     // Hidden preheader whitespace padding prevents email clients from pulling body HTML into inbox snippet
@@ -475,8 +481,8 @@ export function renderInstitutionalLayout(options: InstitutionalLayoutOptions): 
                             <div style="margin-bottom: 12px; color: #6B7280; line-height: 1.55;">
                                 ${
                                     isEn
-                                        ? 'Need help? Simply reply to this email or write to <a href="mailto:support@torexjournal.com" style="color: #111827; text-decoration: underline;">support@torexjournal.com</a>.'
-                                        : 'Precisa de ajuda? Basta responder a este e-mail ou escrever para <a href="mailto:support@torexjournal.com" style="color: #111827; text-decoration: underline;">support@torexjournal.com</a>.'
+                                        ? `Need help? Simply reply to this email or write to <a href="mailto:${safeSupportEmail}" style="color: #111827; text-decoration: underline;">${safeSupportEmail}</a>.`
+                                        : `Precisa de ajuda? Basta responder a este e-mail ou escrever para <a href="mailto:${safeSupportEmail}" style="color: #111827; text-decoration: underline;">${safeSupportEmail}</a>.`
                                 }
                             </div>
                             <div class="footer-nav" style="margin-bottom: 10px;">
@@ -546,7 +552,9 @@ export function renderPersonalLetterLayout(options: PersonalLetterLayoutOptions)
     const safeSenderRole = escapeHtml(
         options.senderRole || (isEn ? 'Torex Journal Team' : 'Equipa Torex Journal'),
     );
-    const safeSenderEmail = escapeHtml(options.senderEmail || 'team@torexjournal.com');
+    const safeSenderEmail = escapeHtml(
+        options.senderEmail || resolveFallbackSender().address,
+    );
     const safeUnsubUrl = options.unsubscribeUrl ? escapeHtml(options.unsubscribeUrl) : '';
 
     return `<!DOCTYPE html>

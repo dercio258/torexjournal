@@ -27,6 +27,7 @@ import {
     RenderedEmail,
 } from './types';
 import { htmlToPlainText, normalizeEmailLocale } from './utils';
+import { resolveFallbackSender } from '../email-sender-identity.util';
 
 export {
     BASE_LAYOUT,
@@ -88,7 +89,9 @@ export function renderEmailTemplate<K extends EmailTemplateName>(
                   senderRole: (safeData as any)?.senderRole
                       ? String((safeData as any).senderRole)
                       : undefined,
-                  senderEmail: String((safeData as any)?.senderEmail || 'dercio@torexjournal.com'),
+                  senderEmail: String(
+                      (safeData as any)?.senderEmail || resolveFallbackSender().address,
+                  ),
                   locale,
                   unsubscribeUrl,
               })
@@ -100,6 +103,7 @@ export function renderEmailTemplate<K extends EmailTemplateName>(
                   footerNote,
                   locale,
                   unsubscribeUrl,
+                  supportEmail: options.supportEmail,
               });
 
     const text = htmlToPlainText(html);
