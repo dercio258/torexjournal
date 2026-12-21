@@ -1529,7 +1529,7 @@ export const MobileMoneyForm = ({
     const isInvalid =
         phoneNumber.length === 9 &&
         ((method === 'mpesa' && !['84', '85'].includes(phoneNumber.substring(0, 2))) ||
-            (method === 'emola' && !['86', '87'].includes(phoneNumber.substring(0, 2))));
+            (method === 'emola' && !['86', '87', '88'].includes(phoneNumber.substring(0, 2))));
 
     return (
         <motion.div
@@ -1558,7 +1558,7 @@ export const MobileMoneyForm = ({
                     onCountryChange={(c) => onCountryChange?.(c.iso2)}
                     maxLength={9}
                     disabled={processing}
-                    placeholder={method === 'mpesa' ? '84 / 85 XXX XXXX' : '86 / 87 XXX XXXX'}
+                    placeholder={method === 'mpesa' ? '84 / 85 XXX XXXX' : '86 / 87 / 88 XXX XXXX'}
                     error={
                         isInvalid
                             ? isEn

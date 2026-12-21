@@ -64,6 +64,7 @@ const GATEWAY_BADGE: Record<
     { label: string; tone: 'success' | 'warning' | 'danger' | 'info' | 'neutral' }
 > = {
     stripe: { label: 'Stripe', tone: 'info' },
+    txipay: { label: 'TxiPay', tone: 'success' },
     epay: { label: 'ePay', tone: 'success' },
     nowpayments: { label: 'NOWPayments', tone: 'warning' },
     debitopay: { label: 'DebitoPay', tone: 'neutral' },
@@ -369,6 +370,7 @@ export const ImmutableLedgerView = () => {
                         className="rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-fg"
                     >
                         <option value="all">Todos Gateways</option>
+                        <option value="txipay">TxiPay</option>
                         <option value="epay">ePay</option>
                         <option value="debitopay">DebitoPay</option>
                         <option value="stripe">Stripe</option>

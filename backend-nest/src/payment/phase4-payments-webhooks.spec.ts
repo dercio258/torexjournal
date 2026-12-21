@@ -22,6 +22,7 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
             processNowPaymentsWebhook: jest.fn(),
             processStripeWebhook: jest.fn(),
             processEpayWebhook: jest.fn(),
+            processTxiPayWebhook: jest.fn(),
         };
         const nowPaymentsService: any = {
             verifyIpnSignature: jest.fn(() => ({ valid: true })),
@@ -35,6 +36,9 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
         const ePayService: any = {
             verifySignature: jest.fn(() => ({ valid: true })),
         };
+        const txiPayService: any = {
+            verifyWebhookSignature: jest.fn(() => ({ valid: true })),
+        };
 
         const controller = new WebhookController(
             subscriptionService,
@@ -44,6 +48,7 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
             stripeService,
             debitoPayService,
             ePayService,
+            txiPayService,
         );
 
         return {
@@ -127,6 +132,32 @@ describe('Phase 4 Payments, Webhook Dedup Resilience & Refund Integrity', () => 
         await expect(
             controller.handleEpayWebhook({ rawBody: JSON.stringify(epayBody) } as any, epayBody, {}),
         ).resolves.toEqual({ success: true, duplicate: true });
+
+        subscriptionService.processTxiPayWebhook
+            .mockRejectedValueOnce(new Error('TxiPay temporary 502'))
+            .mockResolvedValueOnce(undefined);
+
+        const txiBody = {
+            event: 'payment.paid',
+            data: { id: 'txp_pay_99', external_reference: 'TOREX-TXI-99', status: 'paid' },
+        };
+        const txiReq = {
+            rawBody: JSON.stringify(txiBody),
+            headers: {
+                'x-txipay-event': 'payment.paid',
+                'x-txipay-delivery-id': 'deliv-99',
+                'x-txipay-signature': 't=1,v1=abcd',
+            },
+        } as any;
+        await expect(controller.handleTxiPayWebhook(txiReq, txiBody)).rejects.toThrow('502');
+        await expect(controller.handleTxiPayWebhook(txiReq, txiBody)).resolves.toEqual({
+            success: true,
+        });
+        await expect(controller.handleTxiPayWebhook(txiReq, txiBody)).resolves.toEqual({
+            success: true,
+            duplicate: true,
+        });
+        expect(subscriptionService.processTxiPayWebhook).toHaveBeenCalledTimes(2);
     });
 
     function createSubscriptionHarness(opts: {

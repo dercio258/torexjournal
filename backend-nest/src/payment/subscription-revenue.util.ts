@@ -181,8 +181,8 @@ export function resolveAuthoritativeGateway(
         if (metaGateway) {
             return metaGateway;
         }
-        if (meta.paysuiteCheckoutId || meta.channel === 'paysuite_playwright') {
-            return 'paysuite';
+        if (meta.txipayPaymentId || meta.channel === 'txipay_api') {
+            return 'txipay';
         }
         if (meta.epayTransactionId || meta.epayChannel) {
             return 'epay';

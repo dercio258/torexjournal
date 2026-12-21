@@ -70,6 +70,7 @@ const GATEWAY_BADGE: Record<
     { label: string; tone: 'success' | 'warning' | 'danger' | 'info' | 'neutral' }
 > = {
     stripe: { label: 'Stripe', tone: 'info' },
+    txipay: { label: 'TxiPay', tone: 'success' },
     epay: { label: 'ePay', tone: 'success' },
     nowpayments: { label: 'NOWPayments', tone: 'warning' },
     debitopay: { label: 'DebitoPay', tone: 'neutral' },
@@ -698,6 +699,7 @@ export const TransactionsLedger = () => {
                     >
                         <option value="all">Todos os Gateways</option>
                         <option value="stripe">Stripe</option>
+                        <option value="txipay">TxiPay (M-Pesa/e-Mola)</option>
                         <option value="epay">ePay (M-Pesa/e-Mola)</option>
                         <option value="nowpayments">NOWPayments (Crypto)</option>
                         <option value="debitopay">DebitoPay</option>

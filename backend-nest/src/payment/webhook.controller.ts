@@ -13,7 +13,7 @@ import { Throttle } from '@nestjs/throttler';
 import { SubscriptionService } from './subscription.service';
 import { NowPaymentsService } from './paymentgateways/nowpayment';
 import { EPayService } from './paymentgateways/epay.service';
-import { PaySuiteService } from './paymentgateways/paysuite.service';
+import { TxiPayService } from './paymentgateways/txipay.service';
 import { StripeService } from './paymentgateways/stripe.service';
 import { DebitoPayService } from './paymentgateways/debitopay.service';
 import { ConfigService } from '@nestjs/config';
@@ -36,7 +36,7 @@ export class WebhookController {
         @Optional() private readonly stripeService?: StripeService,
         @Optional() private readonly debitoPayService?: DebitoPayService,
         @Optional() private readonly ePayService?: EPayService,
-        @Optional() private readonly paySuiteService?: PaySuiteService,
+        @Optional() private readonly txiPayService?: TxiPayService,
     ) {}
 
     private verifySignature(req: any, signature: string) {
@@ -438,56 +438,87 @@ export class WebhookController {
         );
     }
 
-    @Post('paysuite')
+    @Post('txipay')
     @Throttle({ default: { limit: 120, ttl: 60000 } })
-    async handlePaySuiteInternalWebhook(
+    async handleTxiPayWebhook(
         @Req() req: any,
         @Body() body: Record<string, any>,
     ) {
-        this.logger.log('Received PaySuite internal Playwright callback.');
+        this.logger.log('Received TxiPay webhook.');
 
         if (!body || typeof body !== 'object' || Array.isArray(body)) {
-            throw new BadRequestException('Invalid PaySuite callback payload');
+            throw new BadRequestException('Invalid TxiPay webhook payload');
+        }
+
+        if (!this.txiPayService) {
+            throw new UnauthorizedException('TxiPay gateway service unavailable');
         }
 
         const isProd = this.configService.get<string>('NODE_ENV') === 'production';
-        const rawBody = req?.rawBody || JSON.stringify(body);
-        if (this.paySuiteService) {
-            const verification = this.paySuiteService.verifyInternalSignature(
-                req?.headers || {},
-                rawBody,
-            );
-            if (!verification.valid) {
-                if (verification.reason === 'missing_secret' && !isProd) {
-                    this.logger.warn(
-                        'PAYSUITE_API_SECRET_KEY not configured in non-production. Proceeding with internal callback.',
-                    );
-                } else {
-                    this.logger.error(
-                        `Rejected PaySuite internal callback (${verification.reason || 'invalid_signature'}).`,
-                    );
-                    throw new UnauthorizedException('Invalid PaySuite internal callback signature');
-                }
+        const rawBody = req?.rawBody !== undefined ? req.rawBody : JSON.stringify(body);
+        const verification = this.txiPayService.verifyWebhookSignature(
+            req?.headers || {},
+            rawBody,
+        );
+        if (!verification.valid) {
+            if (verification.reason === 'missing_secret' && !isProd) {
+                this.logger.warn(
+                    'TXIPAY_WEBHOOK_SECRET not configured in non-production. Proceeding with TxiPay webhook.',
+                );
+            } else if (verification.reason === 'missing_secret' && isProd) {
+                this.logger.error(
+                    'CRITICAL: TXIPAY_WEBHOOK_SECRET is not configured in production. Rejecting webhook.',
+                );
+                throw new UnauthorizedException(
+                    'TxiPay webhook signature verification not configured',
+                );
+            } else {
+                this.logger.error(
+                    `Rejected TxiPay webhook (${verification.reason || 'invalid_signature'}).`,
+                );
+                throw new UnauthorizedException('Invalid TxiPay webhook signature');
             }
+        } else {
+            this.logger.log('TxiPay HMAC-SHA256 webhook signature verified.');
         }
 
-        const checkoutId = String(body?.checkout_id || body?.transaction_id || '').trim();
-        const statusStr = String(body?.status || body?.event || '').trim().toLowerCase();
+        const headers = req?.headers || {};
+        const findHeader = (name: string): string => {
+            const lower = name.toLowerCase();
+            for (const [k, v] of Object.entries(headers)) {
+                if (k.toLowerCase() === lower && typeof v === 'string') {
+                    return v.trim();
+                }
+            }
+            return '';
+        };
+        const eventHeader = findHeader('x-txipay-event');
+        const deliveryId = findHeader('x-txipay-delivery-id');
+
+        const dataObj = body?.data && typeof body.data === 'object' ? body.data : body;
+        const paymentId = String(dataObj?.id || body?.payment_id || body?.id || '').trim();
+        const eventName = String(
+            eventHeader || body?.event || dataObj?.status || body?.status || '',
+        )
+            .trim()
+            .toLowerCase();
+
+        const dedupSeed = paymentId
+            ? `txipay:${paymentId}:${eventName}`
+            : deliveryId
+              ? `txipay_delivery:${deliveryId}`
+              : this.computeEventDedupKey(req, body);
         const dedupKey = this.redisSecurity
-            ? `paysuite_webhook_dedup:${crypto
+            ? `txipay_webhook_dedup:${crypto
                   .createHash('sha256')
-                  .update(
-                      checkoutId && statusStr
-                          ? `paysuite:${checkoutId}:${statusStr}`
-                          : this.computeEventDedupKey(req, body),
-                  )
+                  .update(dedupSeed)
                   .digest('hex')}`
             : null;
 
         return this.executeWithDedup(
             dedupKey,
-            () => this.subscriptionService.processPaySuiteInternalCallback(body),
-            `Duplicate PaySuite internal callback ignored safely (${checkoutId}:${statusStr})`,
+            () => this.subscriptionService.processTxiPayWebhook(body, eventHeader || undefined),
+            `Duplicate TxiPay webhook ignored safely (${paymentId || deliveryId}:${eventName})`,
         );
     }
 }

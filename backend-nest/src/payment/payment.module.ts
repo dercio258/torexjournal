@@ -21,7 +21,7 @@ import { CouponService } from './coupon.service';
 import { ExchangeRateService } from './exchange-rate.service';
 import { NowPaymentsService } from './paymentgateways/nowpayment';
 import { EPayService } from './paymentgateways/epay.service';
-import { PaySuiteService } from './paymentgateways/paysuite.service';
+import { TxiPayService } from './paymentgateways/txipay.service';
 import { StripeService } from './paymentgateways/stripe.service';
 import { DebitoPayService } from './paymentgateways/debitopay.service';
 import { CheckoutGeoIpService } from './checkout-geoip.service';
@@ -76,7 +76,7 @@ import { PlanGuard } from './plan.guard';
         PaymentService,
         NowPaymentsService,
         EPayService,
-        PaySuiteService,
+        TxiPayService,
         StripeService,
         DebitoPayService,
         CheckoutGeoIpService,
@@ -95,7 +95,7 @@ import { PlanGuard } from './plan.guard';
         PlanGuard,
         NowPaymentsService,
         EPayService,
-        PaySuiteService,
+        TxiPayService,
         StripeService,
         DebitoPayService,
         CheckoutGeoIpService,

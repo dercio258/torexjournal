@@ -23,7 +23,7 @@ import {
 } from './subscription-renewal-invoice.entity';
 import { NowPaymentsService } from './paymentgateways/nowpayment';
 import { EPayService, resolveEPayFailureInfo } from './paymentgateways/epay.service';
-import { PaySuiteService } from './paymentgateways/paysuite.service';
+import { TxiPayService } from './paymentgateways/txipay.service';
 import { StripeService, validateCpfOrCnpj } from './paymentgateways/stripe.service';
 import {
     DebitoPayCustomerContext,
@@ -266,7 +266,7 @@ export class SubscriptionService implements OnModuleInit {
         @Optional() private ePayService?: EPayService,
         @Optional() private financialLedgerService?: FinancialLedgerService,
         @Optional() private productAnalytics?: ProductAnalyticsService,
-        @Optional() private paySuiteService?: PaySuiteService,
+        @Optional() private txiPayService?: TxiPayService,
         @Optional() private couponService?: CouponService,
     ) { }
 
@@ -1276,31 +1276,36 @@ export class SubscriptionService implements OnModuleInit {
                     ? `${backendBase}/api/webhook/epay`
                     : buildAppUrl('/api/webhook/epay'));
 
-            const usePaySuite = Boolean(this.paySuiteService?.isPrimaryForMobile());
-            let activeGateway: 'paysuite' | 'epay' = usePaySuite ? 'paysuite' : 'epay';
+            const useTxiPay = Boolean(this.txiPayService?.isPrimaryForMobile());
+            let activeGateway: 'txipay' | 'epay' = useTxiPay ? 'txipay' : 'epay';
             let externalTransactionId: string | null = null;
             let mobileChannel: string | null = null;
             let mobilePaymentType: string = paymentMethod === 'emola' ? 'E' : 'M';
             let mobileInitMessage =
                 'Pagamento iniciado com sucesso. Por favor, confirme a notificação no seu telemóvel.';
 
-            if (usePaySuite && this.paySuiteService) {
-                const psRes = await this.paySuiteService.createPayment({
+            if (useTxiPay && this.txiPayService) {
+                const txiRes = await this.txiPayService.createPayment({
                     amountMzn: amount,
-                    currency: 'MZN',
                     reference,
                     phoneNumber,
                     method: paymentMethod,
                     customerName:
                         userForMobile?.name || userForMobile?.username || 'Cliente Torex',
-                    customerEmail: userForMobile?.email || 'billing@torexjournal.com',
-                    description: `Torex Journal ${config.tier} (${this.formatCycleLabelPt(cycle)})`,
+                    metadata: {
+                        order_id: reference,
+                        user_id: userId,
+                        plan: config.tier,
+                        cycle,
+                        is_renewal: Boolean(options?.isRenewal),
+                        country_code: options?.countryCode || 'MZ',
+                    },
                 });
-                externalTransactionId = psRes.paymentId || psRes.transactionId;
-                mobileChannel = psRes.channel;
-                mobilePaymentType = psRes.paymentType;
-                if (psRes.message) {
-                    mobileInitMessage = psRes.message;
+                externalTransactionId = txiRes.paymentId || txiRes.transactionId;
+                mobileChannel = txiRes.channel;
+                mobilePaymentType = txiRes.paymentType;
+                if (txiRes.message) {
+                    mobileInitMessage = txiRes.message;
                 }
             } else if (this.ePayService?.isConfigured()) {
                 activeGateway = 'epay';
@@ -1346,8 +1351,8 @@ export class SubscriptionService implements OnModuleInit {
                     gateway: activeGateway,
                     channel: mobileChannel,
                     paymentType: mobilePaymentType,
-                    ...(activeGateway === 'paysuite'
-                        ? { paysuiteCheckoutId: externalTransactionId }
+                    ...(activeGateway === 'txipay'
+                        ? { txipayPaymentId: externalTransactionId }
                         : { epayTransactionId: externalTransactionId }),
                     phoneMasked: maskedPhone,
                     amountMzn: amount,
@@ -3906,48 +3911,52 @@ export class SubscriptionService implements OnModuleInit {
         }
     }
 
-    async processPaySuiteInternalCallback(payload: Record<string, any>) {
-        const eventName = String(payload?.event || '').trim().toLowerCase();
-        const checkoutId = String(
-            payload?.checkout_id || payload?.transaction_id || payload?.payment_id || '',
-        ).trim();
+    async processTxiPayWebhook(payload: Record<string, any>, headerEvent?: string) {
+        const dataObj =
+            payload?.data && typeof payload.data === 'object' ? payload.data : payload;
+        const eventName = String(headerEvent || payload?.event || '').trim().toLowerCase();
+        const paymentId = String(dataObj?.id || payload?.payment_id || '').trim();
         const externalRef = String(
-            payload?.external_reference || payload?.reference || '',
+            dataObj?.external_reference ||
+                dataObj?.metadata?.order_id ||
+                payload?.external_reference ||
+                payload?.reference ||
+                '',
         ).trim();
 
-        if (!checkoutId && !externalRef) {
-            this.logger.warn('[PaySuite Callback] Payload sem checkout_id e sem external_reference.');
+        if (!paymentId && !externalRef) {
+            this.logger.warn('[TxiPay Webhook] Payload sem id e sem external_reference.');
             return;
         }
 
         const subscription = await this.subscriptionRepo.findOne({
             where: [
                 ...(externalRef ? [{ paymentReference: externalRef }] : []),
-                ...(checkoutId ? [{ externalTransactionId: checkoutId }] : []),
+                ...(paymentId ? [{ externalTransactionId: paymentId }] : []),
             ],
             relations: ['planConfig'],
         });
 
         if (!subscription) {
             this.logger.warn(
-                `[PaySuite Callback] Assinatura não encontrada (ref=${externalRef}, checkoutId=${checkoutId}).`,
+                `[TxiPay Webhook] Assinatura não encontrada (ref=${externalRef}, paymentId=${paymentId}).`,
             );
             return;
         }
 
         const resolvedRef = externalRef || subscription.paymentReference;
-        const rawStatus = String(payload?.status || '').trim().toLowerCase();
+        const rawStatus = String(dataObj?.status || payload?.status || '')
+            .trim()
+            .toLowerCase();
 
         await this.invalidateResolvedStatusCache(
             resolvedRef,
-            checkoutId,
+            paymentId,
             subscription.paymentReference,
             subscription.externalTransactionId,
         );
 
-        const isPaid =
-            eventName === 'payment.paid' ||
-            ['paid', 'completed', 'approved', 'success'].includes(rawStatus);
+        const isPaid = eventName === 'payment.paid' || rawStatus === 'paid';
         const isFailed =
             eventName === 'payment.failed' ||
             ['failed', 'timeout', 'cancelled', 'canceled', 'expired', 'rejected'].includes(
@@ -3955,24 +3964,47 @@ export class SubscriptionService implements OnModuleInit {
             );
 
         if (isPaid) {
+            if (subscription.status === SubscriptionStatus.ACTIVE) {
+                this.logger.log(
+                    `[TxiPay Webhook] Assinatura ${subscription.id} já se encontra ativa (idempotente).`,
+                );
+                return;
+            }
             await this.activateSubscription(subscription, resolvedRef);
             return;
         }
 
         if (isFailed) {
+            if (subscription.status === SubscriptionStatus.ACTIVE) {
+                this.logger.warn(
+                    `[TxiPay Webhook] Ignorando evento de falha para assinatura já ativa ${subscription.id}.`,
+                );
+                return;
+            }
             const isTimeout =
                 rawStatus === 'timeout' ||
                 rawStatus === 'expired' ||
+                dataObj?.failure_code === 'customer_timeout' ||
                 payload?.failure_code === 'customer_timeout';
+            const failureCode =
+                dataObj?.failure_code ||
+                payload?.failure_code ||
+                (isTimeout ? 'customer_timeout' : null);
             const reasonMsg =
-                String(payload?.failure_message || '').trim() ||
+                String(
+                    dataObj?.failure_message ||
+                        dataObj?.error ||
+                        payload?.failure_message ||
+                        payload?.error ||
+                        '',
+                ).trim() ||
                 (isTimeout
                     ? 'O tempo para confirmar o PIN no telemóvel expirou.'
-                    : 'Pagamento não aprovado ou cancelado na PaySuite.');
+                    : 'Pagamento não aprovado ou cancelado na TxiPay.');
 
             subscription.gatewayMetadata = {
                 ...(subscription.gatewayMetadata || {}),
-                failureCode: payload?.failure_code || null,
+                failureCode,
                 failureMessage: reasonMsg,
                 failedAt: new Date().toISOString(),
             };
@@ -5698,24 +5730,24 @@ export class SubscriptionService implements OnModuleInit {
             }
         }
 
-        // PaySuite Playwright status check ONLY for transactions owned by PaySuite
+        // TxiPay API status check ONLY for transactions owned by TxiPay
         if (
             (methodLower === 'mpesa' || methodLower === 'emola') &&
-            resolvedGateway === 'paysuite' &&
+            resolvedGateway === 'txipay' &&
             subscription.status === SubscriptionStatus.APPROVAL_PENDING &&
             (subscription.externalTransactionId || subscription.paymentReference) &&
-            this.paySuiteService
+            this.txiPayService
         ) {
             const targetId = subscription.externalTransactionId || subscription.paymentReference;
             const shouldQueryRemote = await this.shouldSyncRemoteWithThrottle(
-                `paysuite_status_sync:${targetId}`,
+                `txipay_status_sync:${targetId}`,
                 3500,
                 forceRequested,
-                `paysuite_force_cd:${targetId}`,
+                `txipay_force_cd:${targetId}`,
             );
 
             if (shouldQueryRemote) {
-                const remote = await this.paySuiteService.checkStatus(targetId);
+                const remote = await this.txiPayService.checkStatus(targetId);
                 if (remote.success) {
                     if (remote.isPaid) {
                         await this.activateSubscription(subscription, subscription.paymentReference);
@@ -5741,7 +5773,7 @@ export class SubscriptionService implements OnModuleInit {
                             String(remote.failureMessage || remote.message || '').trim() ||
                             (isExpired
                                 ? 'O tempo limite de confirmação da transação expirou.'
-                                : 'A transação foi cancelada ou não autorizada na PaySuite.');
+                                : 'A transação foi cancelada ou não autorizada na TxiPay.');
 
                         subscription.gatewayMetadata = {
                             ...(subscription.gatewayMetadata || {}),
