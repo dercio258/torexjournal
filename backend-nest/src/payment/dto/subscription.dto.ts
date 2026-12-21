@@ -27,7 +27,7 @@ export class ValidateCouponDto {
     tier: string;
 
     @IsString()
-    @IsIn(['MONTHLY', 'QUARTERLY', 'YEARLY', 'BIENNIAL'])
+    @IsIn(['WEEKLY', 'BIWEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'])
     cycle: string;
 
     @IsOptional()
@@ -61,7 +61,7 @@ export class SubscribeMobileDto {
     tier: string;
 
     @IsString()
-    @IsIn(['MONTHLY', 'QUARTERLY', 'YEARLY', 'BIENNIAL'])
+    @IsIn(['WEEKLY', 'BIWEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'])
     cycle: string;
 
     @IsString()
@@ -99,7 +99,7 @@ export class SubscribeCardDto {
     tier: string;
 
     @IsString()
-    @IsIn(['MONTHLY', 'QUARTERLY', 'YEARLY', 'BIENNIAL'])
+    @IsIn(['WEEKLY', 'BIWEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'])
     cycle: string;
 
     @IsOptional()
@@ -147,7 +147,7 @@ export class RedeemReferralCreditsDto {
     tier: string;
 
     @IsString()
-    @IsIn(['MONTHLY', 'QUARTERLY', 'YEARLY', 'BIENNIAL'])
+    @IsIn(['WEEKLY', 'BIWEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'])
     cycle: string;
 }
 
@@ -157,7 +157,7 @@ export class SubscribeCryptoDto {
     tier: string;
 
     @IsString()
-    @IsIn(['MONTHLY', 'QUARTERLY', 'YEARLY', 'BIENNIAL'])
+    @IsIn(['WEEKLY', 'BIWEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'])
     cycle: string;
 
     @IsString()
@@ -191,7 +191,7 @@ export class SubscribePixDto {
     tier: string;
 
     @IsString()
-    @IsIn(['MONTHLY', 'QUARTERLY', 'YEARLY', 'BIENNIAL'])
+    @IsIn(['WEEKLY', 'BIWEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'])
     cycle: string;
 
     @IsString()
@@ -230,7 +230,7 @@ export class SubscribePayFastDto {
     tier: string;
 
     @IsString()
-    @IsIn(['MONTHLY', 'QUARTERLY', 'YEARLY', 'BIENNIAL'])
+    @IsIn(['WEEKLY', 'BIWEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'])
     cycle: string;
 
     @IsOptional()
@@ -267,7 +267,7 @@ export class SubscribeStripeMethodDto {
     tier: string;
 
     @IsString()
-    @IsIn(['MONTHLY', 'QUARTERLY', 'YEARLY', 'BIENNIAL'])
+    @IsIn(['WEEKLY', 'BIWEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'])
     cycle: string;
 
     @IsString()
@@ -326,7 +326,7 @@ export class PayRenewalInvoiceDto {
 
     @IsOptional()
     @IsString()
-    @IsIn(['MONTHLY', 'QUARTERLY', 'YEARLY', 'BIENNIAL'])
+    @IsIn(['WEEKLY', 'BIWEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'])
     cycle?: string;
 
     @IsString()

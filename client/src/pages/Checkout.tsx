@@ -220,7 +220,7 @@ export const Checkout = () => {
     const [billingCycle, setBillingCycle] = useState<string>(() => {
         if (stateCycle) return stateCycle;
         if (explicitUrlCycle) return explicitUrlCycle;
-        return readStoredSelection(user?.id, isEn)?.billingCycle || (explicitUrlTier ? 'YEARLY' : '');
+        return readStoredSelection(user?.id, isEn)?.billingCycle || (explicitUrlTier ? 'MONTHLY' : '');
     });
     const [hydratingCheckout, setHydratingCheckout] = useState<boolean>(
         () =>

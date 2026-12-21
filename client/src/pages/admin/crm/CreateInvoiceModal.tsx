@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Search, FilePlus2, Check } from 'lucide-react';
+import { calculatePlanCyclePricing } from '../../../lib/pricingPlans';
 import api from '../../../api';
 import { Button } from '../../../components/ui/Button';
 import { Modal } from '../../../components/ui/Modal';
@@ -34,7 +35,7 @@ export const CreateInvoiceModal = ({
     const [selectedUser, setSelectedUser] = useState<UserOption | null>(preselectedUser);
     const [plans, setPlans] = useState<any[]>([]);
     const [tier, setTier] = useState(preselectedTier || 'PRO');
-    const [cycle, setCycle] = useState<'MONTHLY' | 'QUARTERLY' | 'YEARLY' | 'BIENNIAL'>(
+    const [cycle, setCycle] = useState<'WEEKLY' | 'BIWEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'YEARLY'>(
         (preselectedCycle as any) || 'MONTHLY',
     );
     const [amountUsd, setAmountUsd] = useState('');
@@ -75,21 +76,7 @@ export const CreateInvoiceModal = ({
             (p) => String(p.tier || '').toUpperCase() === String(tier || '').toUpperCase(),
         );
         if (!matched) return;
-        const base = Number(matched.monthlyPrice || 0);
-        let months = 1;
-        let disc = Number(matched.monthlyDiscountPercent || 0);
-        if (cycle === 'QUARTERLY') {
-            months = 3;
-            disc = Number(matched.quarterlyDiscountPercent || 0);
-        } else if (cycle === 'YEARLY') {
-            months = 12;
-            disc = Number(matched.annualDiscountPercent || 0);
-        } else if (cycle === 'BIENNIAL') {
-            months = 24;
-            disc = Number(matched.biennialDiscountPercent || 0);
-        }
-        const perMo = Number((base * (1 - disc / 100)).toFixed(2));
-        setAmountUsd((perMo * months).toFixed(2));
+        setAmountUsd(calculatePlanCyclePricing(matched, cycle).totalUsd.toFixed(2));
     }, [plans, tier, cycle]);
 
     const handleSubmit = async (e: React.FormEvent) => {
@@ -231,10 +218,11 @@ export const CreateInvoiceModal = ({
                             onChange={(e) => setCycle(e.target.value as any)}
                             className="w-full rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-fg"
                         >
-                            <option value="MONTHLY">Mensal (1m)</option>
+                            <option value="WEEKLY">Semanal (7d)</option>
+                            <option value="BIWEEKLY">Bissemanal (14d)</option>
+                            <option value="MONTHLY">Mensal (30d)</option>
                             <option value="QUARTERLY">Trimestral (3m)</option>
                             <option value="YEARLY">Anual (12m)</option>
-                            <option value="BIENNIAL">Bianual (24m)</option>
                         </select>
                     </div>
                     <div>

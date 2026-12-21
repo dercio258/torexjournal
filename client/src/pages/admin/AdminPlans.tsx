@@ -21,14 +21,18 @@ const EMPTY_PLAN_FORM = {
     tier: '',
     description: '',
     features: '',
+    weeklyPrice: '',
+    biweeklyPrice: '',
     monthlyPrice: '',
+    quarterlyPrice: '',
+    annualPrice: '',
     annualMonthlyPrice: '',
     compareAtPrice: '',
-    promoDiscountPercent: '25',
-    monthlyDiscountPercent: '0',
-    quarterlyDiscountPercent: '10',
-    annualDiscountPercent: '25',
-    biennialDiscountPercent: '30',
+    promoDiscountPercent: '31',
+    biweeklyDiscountPercent: '2',
+    monthlyDiscountPercent: '19',
+    quarterlyDiscountPercent: '17',
+    annualDiscountPercent: '31',
     usdToMznRate: '74',
     monthlyPriceMzn: '',
     maxTradingAccounts: '3',
@@ -181,14 +185,18 @@ export const AdminPlans = () => {
                 tier: newPlan.tier.toUpperCase(),
                 description: newPlan.description,
                 features: newPlan.features.split(',').map((f: string) => f.trim()).filter((f: string) => f),
+                weeklyPrice: newPlan.weeklyPrice ? parseFloat(newPlan.weeklyPrice) : null,
+                biweeklyPrice: newPlan.biweeklyPrice ? parseFloat(newPlan.biweeklyPrice) : null,
                 monthlyPrice: parseFloat(newPlan.monthlyPrice),
+                quarterlyPrice: newPlan.quarterlyPrice ? parseFloat(newPlan.quarterlyPrice) : null,
+                annualPrice: newPlan.annualPrice ? parseFloat(newPlan.annualPrice) : null,
                 annualMonthlyPrice: newPlan.annualMonthlyPrice ? parseFloat(newPlan.annualMonthlyPrice) : null,
                 compareAtPrice: newPlan.compareAtPrice ? parseFloat(newPlan.compareAtPrice) : null,
                 promoDiscountPercent: Math.max(0, Math.min(90, parseSafeInt(newPlan.promoDiscountPercent, 0))),
-                monthlyDiscountPercent: Math.max(0, Math.min(90, parseSafeInt(newPlan.monthlyDiscountPercent, 0))),
-                quarterlyDiscountPercent: Math.max(0, Math.min(90, parseSafeInt(newPlan.quarterlyDiscountPercent, 0))),
-                annualDiscountPercent: Math.max(0, Math.min(90, parseSafeInt(newPlan.annualDiscountPercent, 0))),
-                biennialDiscountPercent: Math.max(0, Math.min(90, parseSafeInt(newPlan.biennialDiscountPercent, 0))),
+                biweeklyDiscountPercent: Math.max(0, Math.min(2, parseSafeInt(newPlan.biweeklyDiscountPercent, 2))),
+                monthlyDiscountPercent: Math.max(0, Math.min(90, parseSafeInt(newPlan.monthlyDiscountPercent, 19))),
+                quarterlyDiscountPercent: Math.max(0, Math.min(90, parseSafeInt(newPlan.quarterlyDiscountPercent, 17))),
+                annualDiscountPercent: Math.max(0, Math.min(90, parseSafeInt(newPlan.annualDiscountPercent, 31))),
                 usdToMznRate: parseFloat(newPlan.usdToMznRate) || 74,
                 monthlyPriceMzn: newPlan.monthlyPriceMzn ? parseFloat(newPlan.monthlyPriceMzn) : null,
                 maxTradingAccounts: parseSafeInt(newPlan.maxTradingAccounts, 1),
@@ -230,14 +238,18 @@ export const AdminPlans = () => {
             tier: plan.tier,
             description: plan.description || '',
             features: plan.features?.join(', ') || '',
+            weeklyPrice: plan.weeklyPrice?.toString() || '',
+            biweeklyPrice: plan.biweeklyPrice?.toString() || '',
             monthlyPrice: plan.monthlyPrice?.toString() || '',
+            quarterlyPrice: plan.quarterlyPrice?.toString() || '',
+            annualPrice: plan.annualPrice?.toString() || '',
             annualMonthlyPrice: plan.annualMonthlyPrice?.toString() || '',
             compareAtPrice: plan.compareAtPrice?.toString() || '',
-            promoDiscountPercent: (plan.promoDiscountPercent ?? 25).toString(),
-            monthlyDiscountPercent: (plan.monthlyDiscountPercent ?? 0).toString(),
-            quarterlyDiscountPercent: (plan.quarterlyDiscountPercent ?? 10).toString(),
-            annualDiscountPercent: (plan.annualDiscountPercent ?? 25).toString(),
-            biennialDiscountPercent: (plan.biennialDiscountPercent ?? 30).toString(),
+            promoDiscountPercent: (plan.promoDiscountPercent ?? 31).toString(),
+            biweeklyDiscountPercent: (plan.biweeklyDiscountPercent ?? 2).toString(),
+            monthlyDiscountPercent: (plan.monthlyDiscountPercent ?? 19).toString(),
+            quarterlyDiscountPercent: (plan.quarterlyDiscountPercent ?? 17).toString(),
+            annualDiscountPercent: (plan.annualDiscountPercent ?? 31).toString(),
             usdToMznRate: (plan.usdToMznRate ?? 74).toString(),
             monthlyPriceMzn: plan.monthlyPriceMzn?.toString() || '',
             maxTradingAccounts: (plan.maxTradingAccounts ?? (plan.tier === 'BASIC' ? 3 : -1)).toString(),
@@ -419,18 +431,30 @@ export const AdminPlans = () => {
                                         )}
 
                                         {(() => {
+                                            const weekly = calculatePlanCyclePricing(plan, 'WEEKLY');
+                                            const biweekly = calculatePlanCyclePricing(plan, 'BIWEEKLY');
                                             const monthly = calculatePlanCyclePricing(plan, 'MONTHLY');
                                             const quarterly = calculatePlanCyclePricing(plan, 'QUARTERLY');
                                             const yearly = calculatePlanCyclePricing(plan, 'YEARLY');
-                                            const biennial = calculatePlanCyclePricing(plan, 'BIENNIAL');
                                             const fxRate = Number(plan.usdToMznRate || 74);
                                             return (
                                                 <div className="space-y-2 pt-3 border-t border-line/12 text-xs">
                                                     <div className="flex justify-between">
-                                                        <span className="text-fg-muted">Mensal</span>
-                                                        <span className="text-fg font-mono font-semibold">
-                                                            ${monthly.effectiveMonthlyUsd.toFixed(2)} USD
-                                                            {monthly.discountPercent > 0 ? ` (-${monthly.discountPercent}%)` : ''}
+                                                        <span className="text-fg-muted">Semanal (7d)</span>
+                                                        <span className="text-fg font-mono">
+                                                            ${weekly.totalUsd.toFixed(2)} USD
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex justify-between">
+                                                        <span className="text-fg-muted">Bissemanal (14d)</span>
+                                                        <span className="text-fg font-mono">
+                                                            ${biweekly.totalUsd.toFixed(2)} USD (-{biweekly.discountPercent}%)
+                                                        </span>
+                                                    </div>
+                                                    <div className="flex justify-between">
+                                                        <span className="text-fg-muted">Mensal (30d) ★</span>
+                                                        <span className="text-emerald-600 font-mono font-semibold">
+                                                            ${monthly.totalUsd.toFixed(2)} USD (-{monthly.discountPercent}%)
                                                         </span>
                                                     </div>
                                                     <div className="flex justify-between">
@@ -443,12 +467,6 @@ export const AdminPlans = () => {
                                                         <span className="text-fg-muted">Anual (12m)</span>
                                                         <span className="text-emerald-600 font-mono font-semibold">
                                                             ${yearly.effectiveMonthlyUsd.toFixed(2)}/m · ${yearly.totalUsd.toFixed(2)} (-{yearly.discountPercent}%)
-                                                        </span>
-                                                    </div>
-                                                    <div className="flex justify-between">
-                                                        <span className="text-fg-muted">Bianual (24m)</span>
-                                                        <span className="text-emerald-600 font-mono font-semibold">
-                                                            ${biennial.effectiveMonthlyUsd.toFixed(2)}/m · ${biennial.totalUsd.toFixed(2)} (-{biennial.discountPercent}%)
                                                         </span>
                                                     </div>
                                                     <div className="flex justify-between">
@@ -653,28 +671,63 @@ export const AdminPlans = () => {
                             placeholder="Ex: Acesso VIP, Sinais Diários, Suporte 24h"
                         />
                     </div>
-                    <div className="grid grid-cols-2 gap-4">
+                    <div className="grid grid-cols-3 gap-3">
                         <div>
-                            <label className="block text-sm font-medium text-fg-muted mb-1">Preço Mensal (USD)</label>
+                            <label className="block text-xs font-medium text-fg-muted mb-1">7 dias (USD)</label>
+                            <input
+                                type="number"
+                                step="0.01"
+                                value={newPlan.weeklyPrice}
+                                onChange={(e) => setNewPlan({ ...newPlan, weeklyPrice: e.target.value })}
+                                className="w-full bg-canvas border border-line rounded-lg px-3 py-2 text-xs text-fg focus:outline-none focus:border-indigo-500 transition-colors"
+                                placeholder="4.99 / 7.99 / 12.99"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-xs font-medium text-fg-muted mb-1">14 dias (USD)</label>
+                            <input
+                                type="number"
+                                step="0.01"
+                                value={newPlan.biweeklyPrice}
+                                onChange={(e) => setNewPlan({ ...newPlan, biweeklyPrice: e.target.value })}
+                                className="w-full bg-canvas border border-line rounded-lg px-3 py-2 text-xs text-fg focus:outline-none focus:border-indigo-500 transition-colors"
+                                placeholder="7.99 / 12.99 / 19.99"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-xs font-medium text-fg-muted mb-1">Mensal 30d (USD)</label>
                             <input
                                 type="number"
                                 step="0.01"
                                 value={newPlan.monthlyPrice}
                                 onChange={(e) => setNewPlan({ ...newPlan, monthlyPrice: e.target.value })}
-                                className="w-full bg-canvas border border-line rounded-lg px-4 py-2.5 text-fg focus:outline-none focus:border-indigo-500 transition-colors"
-                                placeholder="Ex: 2.69 / 13.49 / 40.49"
+                                className="w-full bg-canvas border border-line rounded-lg px-3 py-2 text-xs text-fg focus:outline-none focus:border-indigo-500 transition-colors"
+                                placeholder="11.99 / 19.99 / 29.99"
                                 required
                             />
                         </div>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3">
                         <div>
-                            <label className="block text-sm font-medium text-fg-muted mb-1">Preço Anual/mês (USD)</label>
+                            <label className="block text-xs font-medium text-fg-muted mb-1">Trimestral Total 3m (USD)</label>
                             <input
                                 type="number"
                                 step="0.01"
-                                value={newPlan.annualMonthlyPrice}
-                                onChange={(e) => setNewPlan({ ...newPlan, annualMonthlyPrice: e.target.value })}
-                                className="w-full bg-canvas border border-line rounded-lg px-4 py-2.5 text-fg focus:outline-none focus:border-indigo-500 transition-colors"
-                                placeholder="Ex: 1.99 / 9.99 / 29.99"
+                                value={newPlan.quarterlyPrice}
+                                onChange={(e) => setNewPlan({ ...newPlan, quarterlyPrice: e.target.value })}
+                                className="w-full bg-canvas border border-line rounded-lg px-3 py-2 text-xs text-fg focus:outline-none focus:border-indigo-500 transition-colors"
+                                placeholder="29.99 / 53.99 / 74.99"
+                            />
+                        </div>
+                        <div>
+                            <label className="block text-xs font-medium text-fg-muted mb-1">Anual Total 12m (USD)</label>
+                            <input
+                                type="number"
+                                step="0.01"
+                                value={newPlan.annualPrice}
+                                onChange={(e) => setNewPlan({ ...newPlan, annualPrice: e.target.value })}
+                                className="w-full bg-canvas border border-line rounded-lg px-3 py-2 text-xs text-fg focus:outline-none focus:border-indigo-500 transition-colors"
+                                placeholder="99.99 / 199.99 / 259.99"
                             />
                         </div>
                     </div>
@@ -714,6 +767,17 @@ export const AdminPlans = () => {
                     </div>
                     <div className="grid grid-cols-4 gap-2">
                         <div>
+                            <label className="block text-xs font-medium text-fg-muted mb-1">Desc. 14d (máx 2%)</label>
+                            <input
+                                type="number"
+                                min={0}
+                                max={2}
+                                value={newPlan.biweeklyDiscountPercent}
+                                onChange={(e) => setNewPlan({ ...newPlan, biweeklyDiscountPercent: e.target.value })}
+                                className="w-full bg-canvas border border-line rounded-lg px-3 py-2 text-xs text-fg focus:outline-none focus:border-indigo-500"
+                            />
+                        </div>
+                        <div>
                             <label className="block text-xs font-medium text-fg-muted mb-1">Desc. Mensal (%)</label>
                             <input
                                 type="number"
@@ -739,15 +803,6 @@ export const AdminPlans = () => {
                                 type="number"
                                 value={newPlan.annualDiscountPercent}
                                 onChange={(e) => setNewPlan({ ...newPlan, annualDiscountPercent: e.target.value })}
-                                className="w-full bg-canvas border border-line rounded-lg px-3 py-2 text-xs text-fg focus:outline-none focus:border-indigo-500"
-                            />
-                        </div>
-                        <div>
-                            <label className="block text-xs font-medium text-fg-muted mb-1">Bianual (%)</label>
-                            <input
-                                type="number"
-                                value={newPlan.biennialDiscountPercent}
-                                onChange={(e) => setNewPlan({ ...newPlan, biennialDiscountPercent: e.target.value })}
                                 className="w-full bg-canvas border border-line rounded-lg px-3 py-2 text-xs text-fg focus:outline-none focus:border-indigo-500"
                             />
                         </div>

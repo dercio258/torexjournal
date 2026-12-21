@@ -191,7 +191,11 @@ export const Payments = () => {
                   ? 365
                   : cycle === 'QUARTERLY'
                     ? 90
-                    : 30;
+                    : cycle === 'BIWEEKLY'
+                      ? 14
+                      : cycle === 'WEEKLY'
+                        ? 7
+                        : 30;
         const percent = (daysRemaining / totalDays) * 100;
         return Math.min(100, Math.max(0, percent));
     };
@@ -368,7 +372,11 @@ export const Payments = () => {
                                                   ? (isEn ? 'Annual' : 'Anual')
                                                   : activeSub.cycle === 'QUARTERLY'
                                                     ? (isEn ? 'Quarterly (3m)' : 'Trimestral (3m)')
-                                                    : (isEn ? 'Monthly' : 'Mensal')}
+                                                    : activeSub.cycle === 'BIWEEKLY'
+                                                      ? (isEn ? 'Biweekly (14d)' : 'Bissemanal (14d)')
+                                                      : activeSub.cycle === 'WEEKLY'
+                                                        ? (isEn ? 'Weekly (7d)' : 'Semanal (7d)')
+                                                        : (isEn ? 'Monthly' : 'Mensal')}
                                         </span>
                                     </div>
                                     <div className="flex justify-between">

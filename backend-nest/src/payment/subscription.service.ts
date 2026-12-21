@@ -80,9 +80,14 @@ export type TrialPlanTier = keyof typeof TRIAL_DAYS_BY_TIER;
 export interface CanonicalWorkspacePlanDefault {
     description: string;
     features: string[];
+    weeklyPrice: number;
+    biweeklyPrice: number;
     monthlyPrice: number;
+    quarterlyPrice: number;
+    annualPrice: number;
     compareAtPrice: number;
     promoDiscountPercent: number;
+    biweeklyDiscountPercent: number;
     monthlyDiscountPercent: number;
     quarterlyDiscountPercent: number;
     annualDiscountPercent: number;
@@ -104,13 +109,18 @@ export const CANONICAL_WORKSPACE_PLAN_DEFAULTS: Record<TrialPlanTier, CanonicalW
             'Comunidade',
             'Relatórios operacionais completos',
         ],
-        monthlyPrice: 2.99,
-        compareAtPrice: 2.99,
-        promoDiscountPercent: 25,
-        monthlyDiscountPercent: 0,
-        quarterlyDiscountPercent: 10,
-        annualDiscountPercent: 25,
-        biennialDiscountPercent: 30,
+        weeklyPrice: 4.99,
+        biweeklyPrice: 7.99,
+        monthlyPrice: 11.99,
+        quarterlyPrice: 29.99,
+        annualPrice: 99.99,
+        compareAtPrice: 14.8,
+        promoDiscountPercent: 31,
+        biweeklyDiscountPercent: 2,
+        monthlyDiscountPercent: 19,
+        quarterlyDiscountPercent: 17,
+        annualDiscountPercent: 31,
+        biennialDiscountPercent: 31,
         usdToMznRate: DEFAULT_USD_TO_MZN_RATE,
         maxTradingAccounts: 3,
         monthlyBacktestsLimit: 0,
@@ -129,13 +139,18 @@ export const CANONICAL_WORKSPACE_PLAN_DEFAULTS: Record<TrialPlanTier, CanonicalW
             'Relatórios mensais',
             'Modo Offline',
         ],
+        weeklyPrice: 7.99,
+        biweeklyPrice: 12.99,
         monthlyPrice: 19.99,
-        compareAtPrice: 19.99,
-        promoDiscountPercent: 35,
-        monthlyDiscountPercent: 0,
-        quarterlyDiscountPercent: 15,
-        annualDiscountPercent: 35,
-        biennialDiscountPercent: 45,
+        quarterlyPrice: 53.99,
+        annualPrice: 199.99,
+        compareAtPrice: 24.68,
+        promoDiscountPercent: 19,
+        biweeklyDiscountPercent: 2,
+        monthlyDiscountPercent: 19,
+        quarterlyDiscountPercent: 10,
+        annualDiscountPercent: 17,
+        biennialDiscountPercent: 17,
         usdToMznRate: DEFAULT_USD_TO_MZN_RATE,
         maxTradingAccounts: -1,
         monthlyBacktestsLimit: 10,
@@ -153,13 +168,18 @@ export const CANONICAL_WORKSPACE_PLAN_DEFAULTS: Record<TrialPlanTier, CanonicalW
             'Suporte Prioritário',
             'Modo Offline completo',
         ],
-        monthlyPrice: 39.99,
-        compareAtPrice: 39.99,
-        promoDiscountPercent: 49,
-        monthlyDiscountPercent: 0,
-        quarterlyDiscountPercent: 20,
-        annualDiscountPercent: 49,
-        biennialDiscountPercent: 55,
+        weeklyPrice: 12.99,
+        biweeklyPrice: 19.99,
+        monthlyPrice: 29.99,
+        quarterlyPrice: 74.99,
+        annualPrice: 259.99,
+        compareAtPrice: 37.02,
+        promoDiscountPercent: 28,
+        biweeklyDiscountPercent: 2,
+        monthlyDiscountPercent: 19,
+        quarterlyDiscountPercent: 17,
+        annualDiscountPercent: 28,
+        biennialDiscountPercent: 28,
         usdToMznRate: DEFAULT_USD_TO_MZN_RATE,
         maxTradingAccounts: -1,
         monthlyBacktestsLimit: 100,
@@ -414,6 +434,12 @@ export class SubscriptionService implements OnModuleInit {
                 DO $$
                 BEGIN
                     IF EXISTS (SELECT 1 FROM pg_type WHERE typname = 'subscriptions_cycle_enum') THEN
+                        IF NOT EXISTS (SELECT 1 FROM pg_enum WHERE enumlabel = 'WEEKLY' AND enumtypid = 'subscriptions_cycle_enum'::regtype) THEN
+                            ALTER TYPE "subscriptions_cycle_enum" ADD VALUE 'WEEKLY';
+                        END IF;
+                        IF NOT EXISTS (SELECT 1 FROM pg_enum WHERE enumlabel = 'BIWEEKLY' AND enumtypid = 'subscriptions_cycle_enum'::regtype) THEN
+                            ALTER TYPE "subscriptions_cycle_enum" ADD VALUE 'BIWEEKLY';
+                        END IF;
                         IF NOT EXISTS (SELECT 1 FROM pg_enum WHERE enumlabel = 'QUARTERLY' AND enumtypid = 'subscriptions_cycle_enum'::regtype) THEN
                             ALTER TYPE "subscriptions_cycle_enum" ADD VALUE 'QUARTERLY';
                         END IF;
@@ -436,16 +462,23 @@ export class SubscriptionService implements OnModuleInit {
             await this.planConfigRepo.manager.query(`
                 ALTER TABLE "subscription_plan_configs"
                     ADD COLUMN IF NOT EXISTS "aiDailyCredits" integer,
+                    ADD COLUMN IF NOT EXISTS "weeklyPrice" decimal(10,2),
+                    ADD COLUMN IF NOT EXISTS "biweeklyPrice" decimal(10,2),
+                    ADD COLUMN IF NOT EXISTS "quarterlyPrice" decimal(10,2),
+                    ADD COLUMN IF NOT EXISTS "annualPrice" decimal(10,2),
                     ADD COLUMN IF NOT EXISTS "annualMonthlyPrice" decimal(10,2),
                     ADD COLUMN IF NOT EXISTS "compareAtPrice" decimal(10,2),
-                    ADD COLUMN IF NOT EXISTS "promoDiscountPercent" integer DEFAULT 35,
+                    ADD COLUMN IF NOT EXISTS "promoDiscountPercent" integer DEFAULT 31,
+                    ADD COLUMN IF NOT EXISTS "weeklyPriceMzn" decimal(10,2),
+                    ADD COLUMN IF NOT EXISTS "biweeklyPriceMzn" decimal(10,2),
                     ADD COLUMN IF NOT EXISTS "monthlyPriceMzn" decimal(10,2),
                     ADD COLUMN IF NOT EXISTS "quarterlyPriceMzn" decimal(10,2),
                     ADD COLUMN IF NOT EXISTS "annualPriceMzn" decimal(10,2),
                     ADD COLUMN IF NOT EXISTS "biennialPriceMzn" decimal(10,2),
                     ADD COLUMN IF NOT EXISTS "usdToMznRate" decimal(10,2) DEFAULT 74,
-                    ADD COLUMN IF NOT EXISTS "monthlyDiscountPercent" integer DEFAULT 0,
-                    ADD COLUMN IF NOT EXISTS "quarterlyDiscountPercent" integer DEFAULT 10,
+                    ADD COLUMN IF NOT EXISTS "biweeklyDiscountPercent" integer DEFAULT 2,
+                    ADD COLUMN IF NOT EXISTS "monthlyDiscountPercent" integer DEFAULT 19,
+                    ADD COLUMN IF NOT EXISTS "quarterlyDiscountPercent" integer DEFAULT 17,
                     ADD COLUMN IF NOT EXISTS "biennialDiscountPercent" integer DEFAULT 30,
                     ADD COLUMN IF NOT EXISTS "maxTradingAccounts" integer DEFAULT 1,
                     ADD COLUMN IF NOT EXISTS "monthlyBacktestsLimit" integer DEFAULT 0
@@ -562,33 +595,24 @@ export class SubscriptionService implements OnModuleInit {
     }
 
     private computeCyclePricingSnapshot(params: {
+        weeklyPrice: number;
+        biweeklyPrice: number;
         baseMonthlyUsd: number;
-        monthlyDiscountPercent: number;
-        quarterlyDiscountPercent: number;
-        annualDiscountPercent: number;
-        biennialDiscountPercent: number;
+        quarterlyPrice: number;
+        annualPrice: number;
         usdToMznRate: number;
     }) {
         const rate = params.usdToMznRate > 0 ? params.usdToMznRate : DEFAULT_USD_TO_MZN_RATE;
-        const discountedMonthlyUsd = Number(
-            (params.baseMonthlyUsd * (1 - params.monthlyDiscountPercent / 100)).toFixed(2),
-        );
-        const quarterlyPerMonthUsd = Number(
-            (params.baseMonthlyUsd * (1 - params.quarterlyDiscountPercent / 100)).toFixed(2),
-        );
-        const annualMonthlyPrice = Number(
-            (params.baseMonthlyUsd * (1 - params.annualDiscountPercent / 100)).toFixed(2),
-        );
-        const biennialPerMonthUsd = Number(
-            (params.baseMonthlyUsd * (1 - params.biennialDiscountPercent / 100)).toFixed(2),
-        );
+        const annualMonthlyPrice = Number((params.annualPrice / 12).toFixed(2));
 
         return {
             annualMonthlyPrice,
-            monthlyPriceMzn: Number((discountedMonthlyUsd * rate).toFixed(2)),
-            quarterlyPriceMzn: Number((quarterlyPerMonthUsd * 3 * rate).toFixed(2)),
-            annualPriceMzn: Number((annualMonthlyPrice * 12 * rate).toFixed(2)),
-            biennialPriceMzn: Number((biennialPerMonthUsd * 24 * rate).toFixed(2)),
+            weeklyPriceMzn: Number((params.weeklyPrice * rate).toFixed(2)),
+            biweeklyPriceMzn: Number((params.biweeklyPrice * rate).toFixed(2)),
+            monthlyPriceMzn: Number((params.baseMonthlyUsd * rate).toFixed(2)),
+            quarterlyPriceMzn: Number((params.quarterlyPrice * rate).toFixed(2)),
+            annualPriceMzn: Number((params.annualPrice * rate).toFixed(2)),
+            biennialPriceMzn: Number((params.annualPrice * 2 * rate).toFixed(2)),
         };
     }
 
@@ -641,17 +665,17 @@ export class SubscriptionService implements OnModuleInit {
         for (const tier of CANONICAL_TIER_ORDER) {
             const cfg = CANONICAL_WORKSPACE_PLAN_DEFAULTS[tier];
             const snap = this.computeCyclePricingSnapshot({
+                weeklyPrice: cfg.weeklyPrice,
+                biweeklyPrice: cfg.biweeklyPrice,
                 baseMonthlyUsd: cfg.monthlyPrice,
-                monthlyDiscountPercent: cfg.monthlyDiscountPercent,
-                quarterlyDiscountPercent: cfg.quarterlyDiscountPercent,
-                annualDiscountPercent: cfg.annualDiscountPercent,
-                biennialDiscountPercent: cfg.biennialDiscountPercent,
+                quarterlyPrice: cfg.quarterlyPrice,
+                annualPrice: cfg.annualPrice,
                 usdToMznRate: cfg.usdToMznRate,
             });
             const matching = groupedByTier.get(tier) || [];
             const exists = this.pickCanonicalPlanRow(matching, tier, cfg.monthlyPrice);
 
-            // Deactivate legacy duplicates (e.g. $9/$10 BASICO or redundant BASIC rows) without breaking FKs
+            // Deactivate legacy duplicates without breaking FKs
             for (const dup of matching) {
                 if (exists && dup.id !== exists.id && dup.isActive) {
                     dup.isActive = false;
@@ -667,15 +691,22 @@ export class SubscriptionService implements OnModuleInit {
                     tier,
                     description: cfg.description,
                     features: cfg.features,
+                    weeklyPrice: cfg.weeklyPrice,
+                    biweeklyPrice: cfg.biweeklyPrice,
                     monthlyPrice: cfg.monthlyPrice,
+                    quarterlyPrice: cfg.quarterlyPrice,
+                    annualPrice: cfg.annualPrice,
                     annualMonthlyPrice: snap.annualMonthlyPrice,
                     compareAtPrice: cfg.compareAtPrice,
                     promoDiscountPercent: cfg.promoDiscountPercent,
+                    weeklyPriceMzn: snap.weeklyPriceMzn,
+                    biweeklyPriceMzn: snap.biweeklyPriceMzn,
                     monthlyPriceMzn: snap.monthlyPriceMzn,
                     quarterlyPriceMzn: snap.quarterlyPriceMzn,
                     annualPriceMzn: snap.annualPriceMzn,
                     biennialPriceMzn: snap.biennialPriceMzn,
                     usdToMznRate: cfg.usdToMznRate,
+                    biweeklyDiscountPercent: cfg.biweeklyDiscountPercent,
                     monthlyDiscountPercent: cfg.monthlyDiscountPercent,
                     quarterlyDiscountPercent: cfg.quarterlyDiscountPercent,
                     annualDiscountPercent: cfg.annualDiscountPercent,
@@ -700,55 +731,57 @@ export class SubscriptionService implements OnModuleInit {
                     featuresText.includes('exceto Trade Replay') ||
                     featuresText.includes('Automated Backtesting');
 
-                const currentMonthlyDisc = Number(exists.monthlyDiscountPercent ?? 0);
-                const currentQuarterlyDisc = Number(exists.quarterlyDiscountPercent ?? 0);
-                const currentAnnualDisc = Number(exists.annualDiscountPercent ?? 0);
-                const currentBiennialDisc = Number(exists.biennialDiscountPercent ?? 0);
-                const hasInvertedDiscounts =
-                    currentMonthlyDisc > currentQuarterlyDisc ||
-                    currentQuarterlyDisc > currentAnnualDisc ||
-                    currentAnnualDisc > currentBiennialDisc;
-
-                const isLegacyBrokenBasic =
-                    tier === 'BASIC' &&
-                    (Number(exists.monthlyPrice || 0) >= 8 ||
-                        Number(exists.maxTradingAccounts ?? 0) < 3 ||
-                        Number(exists.aiDailyCredits ?? 0) <= 0);
+                const needsMultiCycleMigration =
+                    exists.weeklyPrice === null ||
+                    exists.weeklyPrice === undefined ||
+                    exists.biweeklyPrice === null ||
+                    exists.biweeklyPrice === undefined ||
+                    exists.quarterlyPrice === null ||
+                    exists.quarterlyPrice === undefined ||
+                    exists.annualPrice === null ||
+                    exists.annualPrice === undefined;
 
                 const missingCycleSnapshots =
+                    exists.weeklyPriceMzn === null ||
+                    exists.weeklyPriceMzn === undefined ||
+                    exists.biweeklyPriceMzn === null ||
+                    exists.biweeklyPriceMzn === undefined ||
                     exists.quarterlyPriceMzn === null ||
                     exists.quarterlyPriceMzn === undefined ||
                     exists.annualPriceMzn === null ||
-                    exists.annualPriceMzn === undefined ||
-                    exists.biennialPriceMzn === null ||
-                    exists.biennialPriceMzn === undefined;
+                    exists.annualPriceMzn === undefined;
 
                 if (String(exists.tier || '').trim().toUpperCase() !== tier) {
                     exists.tier = tier;
                     updated = true;
                 }
 
-                if (isLegacyBrokenBasic || Number(exists.monthlyPrice || 0) <= 0) {
+                if (needsMultiCycleMigration || Number(exists.monthlyPrice || 0) <= 0) {
+                    exists.weeklyPrice = cfg.weeklyPrice;
+                    exists.biweeklyPrice = cfg.biweeklyPrice;
                     exists.monthlyPrice = cfg.monthlyPrice;
+                    exists.quarterlyPrice = cfg.quarterlyPrice;
+                    exists.annualPrice = cfg.annualPrice;
                     exists.compareAtPrice = cfg.compareAtPrice;
-                    exists.maxTradingAccounts = cfg.maxTradingAccounts;
-                    exists.monthlyBacktestsLimit = cfg.monthlyBacktestsLimit;
-                    exists.aiDailyCredits = cfg.aiDailyCredits;
+                    exists.biweeklyDiscountPercent = cfg.biweeklyDiscountPercent;
+                    exists.monthlyDiscountPercent = cfg.monthlyDiscountPercent;
+                    exists.quarterlyDiscountPercent = cfg.quarterlyDiscountPercent;
+                    exists.annualDiscountPercent = cfg.annualDiscountPercent;
+                    exists.biennialDiscountPercent = cfg.biennialDiscountPercent;
+                    exists.promoDiscountPercent = cfg.promoDiscountPercent;
+                    exists.maxTradingAccounts = Math.max(
+                        Number(exists.maxTradingAccounts ?? cfg.maxTradingAccounts),
+                        tier === 'BASIC' ? 3 : -1,
+                    );
+                    if (Number(exists.aiDailyCredits ?? 0) <= 0) {
+                        exists.aiDailyCredits = cfg.aiDailyCredits;
+                    }
                     updated = true;
                 }
 
                 if (hasLegacyFeatureCopy || !Array.isArray(exists.features) || exists.features.length === 0) {
                     exists.description = cfg.description;
                     exists.features = cfg.features;
-                    updated = true;
-                }
-
-                if (hasInvertedDiscounts) {
-                    exists.monthlyDiscountPercent = cfg.monthlyDiscountPercent;
-                    exists.quarterlyDiscountPercent = cfg.quarterlyDiscountPercent;
-                    exists.annualDiscountPercent = cfg.annualDiscountPercent;
-                    exists.biennialDiscountPercent = cfg.biennialDiscountPercent;
-                    exists.promoDiscountPercent = cfg.promoDiscountPercent;
                     updated = true;
                 }
 
@@ -759,14 +792,16 @@ export class SubscriptionService implements OnModuleInit {
 
                 if (updated || missingCycleSnapshots) {
                     const effectiveSnap = this.computeCyclePricingSnapshot({
+                        weeklyPrice: Number(exists.weeklyPrice ?? cfg.weeklyPrice),
+                        biweeklyPrice: Number(exists.biweeklyPrice ?? cfg.biweeklyPrice),
                         baseMonthlyUsd: Number(exists.monthlyPrice || cfg.monthlyPrice),
-                        monthlyDiscountPercent: Number(exists.monthlyDiscountPercent ?? cfg.monthlyDiscountPercent),
-                        quarterlyDiscountPercent: Number(exists.quarterlyDiscountPercent ?? cfg.quarterlyDiscountPercent),
-                        annualDiscountPercent: Number(exists.annualDiscountPercent ?? cfg.annualDiscountPercent),
-                        biennialDiscountPercent: Number(exists.biennialDiscountPercent ?? cfg.biennialDiscountPercent),
+                        quarterlyPrice: Number(exists.quarterlyPrice ?? cfg.quarterlyPrice),
+                        annualPrice: Number(exists.annualPrice ?? cfg.annualPrice),
                         usdToMznRate: Number(exists.usdToMznRate || cfg.usdToMznRate),
                     });
                     exists.annualMonthlyPrice = effectiveSnap.annualMonthlyPrice;
+                    exists.weeklyPriceMzn = effectiveSnap.weeklyPriceMzn;
+                    exists.biweeklyPriceMzn = effectiveSnap.biweeklyPriceMzn;
                     exists.monthlyPriceMzn = effectiveSnap.monthlyPriceMzn;
                     exists.quarterlyPriceMzn = effectiveSnap.quarterlyPriceMzn;
                     exists.annualPriceMzn = effectiveSnap.annualPriceMzn;
@@ -856,20 +891,42 @@ export class SubscriptionService implements OnModuleInit {
     async createPlanConfig(data: Partial<SubscriptionPlanConfig>) {
         const baseMonthly = Number(data.monthlyPrice || 0);
         const rate = Number(data.usdToMznRate || DEFAULT_USD_TO_MZN_RATE);
-        const monthlyDisc = Math.max(0, Math.min(90, Number(data.monthlyDiscountPercent ?? 0)));
-        const quarterlyDisc = Math.max(0, Math.min(90, Number(data.quarterlyDiscountPercent ?? 10)));
-        const annualDisc = Math.max(0, Math.min(90, Number(data.annualDiscountPercent ?? 25)));
-        const biennialDisc = Math.max(0, Math.min(90, Number(data.biennialDiscountPercent ?? 30)));
+        const biweeklyDisc = Math.max(0, Math.min(2, Number(data.biweeklyDiscountPercent ?? 2)));
+        const monthlyDisc = Math.max(0, Math.min(90, Number(data.monthlyDiscountPercent ?? 19)));
+        const quarterlyDisc = Math.max(0, Math.min(90, Number(data.quarterlyDiscountPercent ?? 17)));
+        const annualDisc = Math.max(0, Math.min(90, Number(data.annualDiscountPercent ?? 31)));
+        const biennialDisc = Math.max(0, Math.min(90, Number(data.biennialDiscountPercent ?? annualDisc)));
+        const weeklyPrice =
+            data.weeklyPrice !== undefined && data.weeklyPrice !== null && Number(data.weeklyPrice) > 0
+                ? Number(data.weeklyPrice)
+                : Number((baseMonthly * 0.42).toFixed(2));
+        const biweeklyPrice =
+            data.biweeklyPrice !== undefined && data.biweeklyPrice !== null && Number(data.biweeklyPrice) > 0
+                ? Number(data.biweeklyPrice)
+                : Number((baseMonthly * 0.67).toFixed(2));
+        const quarterlyPrice =
+            data.quarterlyPrice !== undefined && data.quarterlyPrice !== null && Number(data.quarterlyPrice) > 0
+                ? Number(data.quarterlyPrice)
+                : Number((baseMonthly * 3 * (1 - quarterlyDisc / 100)).toFixed(2));
+        const annualPrice =
+            data.annualPrice !== undefined && data.annualPrice !== null && Number(data.annualPrice) > 0
+                ? Number(data.annualPrice)
+                : Number((baseMonthly * 12 * (1 - annualDisc / 100)).toFixed(2));
         const snap = this.computeCyclePricingSnapshot({
+            weeklyPrice,
+            biweeklyPrice,
             baseMonthlyUsd: baseMonthly,
-            monthlyDiscountPercent: monthlyDisc,
-            quarterlyDiscountPercent: quarterlyDisc,
-            annualDiscountPercent: annualDisc,
-            biennialDiscountPercent: biennialDisc,
+            quarterlyPrice,
+            annualPrice,
             usdToMznRate: rate,
         });
         const newPlan = this.planConfigRepo.create({
             ...data,
+            weeklyPrice,
+            biweeklyPrice,
+            quarterlyPrice,
+            annualPrice,
+            biweeklyDiscountPercent: biweeklyDisc,
             monthlyDiscountPercent: monthlyDisc,
             quarterlyDiscountPercent: quarterlyDisc,
             annualDiscountPercent: annualDisc,
@@ -881,6 +938,8 @@ export class SubscriptionService implements OnModuleInit {
                 Number(data.annualMonthlyPrice) > 0
                     ? Number(data.annualMonthlyPrice)
                     : snap.annualMonthlyPrice,
+            weeklyPriceMzn: snap.weeklyPriceMzn,
+            biweeklyPriceMzn: snap.biweeklyPriceMzn,
             monthlyPriceMzn:
                 data.monthlyPriceMzn !== undefined &&
                 data.monthlyPriceMzn !== null &&
@@ -918,11 +977,27 @@ export class SubscriptionService implements OnModuleInit {
 
     getAmountUsd(config: SubscriptionPlanConfig, cycle: SubscriptionCycle): number {
         const baseMonthly = Number(config.monthlyPrice);
+        if (cycle === SubscriptionCycle.WEEKLY) {
+            const explicitWeekly = Number(config.weeklyPrice || 0);
+            return explicitWeekly > 0
+                ? Number(explicitWeekly.toFixed(2))
+                : Number((baseMonthly * 0.42).toFixed(2));
+        }
+        if (cycle === SubscriptionCycle.BIWEEKLY) {
+            const explicitBiweekly = Number(config.biweeklyPrice || 0);
+            return explicitBiweekly > 0
+                ? Number(explicitBiweekly.toFixed(2))
+                : Number((baseMonthly * 0.67).toFixed(2));
+        }
         if (cycle === SubscriptionCycle.MONTHLY) {
-            const disc = Math.max(0, Number(config.monthlyDiscountPercent || 0));
-            return Number((baseMonthly * (1 - disc / 100)).toFixed(2));
+            // monthlyPrice is ALREADY the final discounted payable price (discount % is anchor only)
+            return Number(baseMonthly.toFixed(2));
         }
         if (cycle === SubscriptionCycle.QUARTERLY) {
+            const explicitQuarterly = Number(config.quarterlyPrice || 0);
+            if (explicitQuarterly > 0) {
+                return Number(explicitQuarterly.toFixed(2));
+            }
             const disc = Math.max(0, Number(config.quarterlyDiscountPercent || 0));
             const perMo = Number((baseMonthly * (1 - disc / 100)).toFixed(2));
             return Number((perMo * 3).toFixed(2));
@@ -931,6 +1006,10 @@ export class SubscriptionService implements OnModuleInit {
             const disc = Math.max(0, Number(config.biennialDiscountPercent || 0));
             const perMo = Number((baseMonthly * (1 - disc / 100)).toFixed(2));
             return Number((perMo * 24).toFixed(2));
+        }
+        const explicitAnnual = Number(config.annualPrice || 0);
+        if (explicitAnnual > 0) {
+            return Number(explicitAnnual.toFixed(2));
         }
         const annualDisc = Math.max(0, Number(config.annualDiscountPercent || 0));
         if (annualDisc > 0) {
@@ -953,6 +1032,8 @@ export class SubscriptionService implements OnModuleInit {
 
         if (!hasEnvRate) {
             const storedByCycle: Record<SubscriptionCycle, number | null | undefined> = {
+                [SubscriptionCycle.WEEKLY]: config.weeklyPriceMzn,
+                [SubscriptionCycle.BIWEEKLY]: config.biweeklyPriceMzn,
                 [SubscriptionCycle.MONTHLY]: config.monthlyPriceMzn,
                 [SubscriptionCycle.QUARTERLY]: config.quarterlyPriceMzn,
                 [SubscriptionCycle.YEARLY]: config.annualPriceMzn,
@@ -2323,6 +2404,8 @@ export class SubscriptionService implements OnModuleInit {
         if (cycle === SubscriptionCycle.BIENNIAL) return 'Bianual';
         if (cycle === SubscriptionCycle.YEARLY) return 'Anual';
         if (cycle === SubscriptionCycle.QUARTERLY) return 'Trimestral';
+        if (cycle === SubscriptionCycle.BIWEEKLY) return 'Bissemanal (14 dias)';
+        if (cycle === SubscriptionCycle.WEEKLY) return 'Semanal (7 dias)';
         return 'Mensal';
     }
 
@@ -2334,7 +2417,23 @@ export class SubscriptionService implements OnModuleInit {
             tier: normalizedTier || p.tier,
             description: p.description,
             features: p.features,
+            weeklyPrice:
+                p.weeklyPrice !== null && p.weeklyPrice !== undefined
+                    ? Number(p.weeklyPrice)
+                    : (defaults?.weeklyPrice ?? null),
+            biweeklyPrice:
+                p.biweeklyPrice !== null && p.biweeklyPrice !== undefined
+                    ? Number(p.biweeklyPrice)
+                    : (defaults?.biweeklyPrice ?? null),
             monthlyPrice: Number(p.monthlyPrice),
+            quarterlyPrice:
+                p.quarterlyPrice !== null && p.quarterlyPrice !== undefined
+                    ? Number(p.quarterlyPrice)
+                    : (defaults?.quarterlyPrice ?? null),
+            annualPrice:
+                p.annualPrice !== null && p.annualPrice !== undefined
+                    ? Number(p.annualPrice)
+                    : (defaults?.annualPrice ?? null),
             annualMonthlyPrice:
                 p.annualMonthlyPrice !== null && p.annualMonthlyPrice !== undefined
                     ? Number(p.annualMonthlyPrice)
@@ -2344,10 +2443,21 @@ export class SubscriptionService implements OnModuleInit {
                     ? Number(p.compareAtPrice)
                     : null,
             promoDiscountPercent: Number(p.promoDiscountPercent ?? defaults?.promoDiscountPercent ?? 0),
-            monthlyDiscountPercent: Number(p.monthlyDiscountPercent ?? defaults?.monthlyDiscountPercent ?? 0),
-            quarterlyDiscountPercent: Number(p.quarterlyDiscountPercent ?? defaults?.quarterlyDiscountPercent ?? 10),
-            annualDiscountPercent: Number(p.annualDiscountPercent ?? defaults?.annualDiscountPercent ?? 25),
-            biennialDiscountPercent: Number(p.biennialDiscountPercent ?? defaults?.biennialDiscountPercent ?? 30),
+            biweeklyDiscountPercent: Number(
+                p.biweeklyDiscountPercent ?? defaults?.biweeklyDiscountPercent ?? 2,
+            ),
+            monthlyDiscountPercent: Number(
+                p.monthlyDiscountPercent ?? defaults?.monthlyDiscountPercent ?? 19,
+            ),
+            quarterlyDiscountPercent: Number(
+                p.quarterlyDiscountPercent ?? defaults?.quarterlyDiscountPercent ?? 17,
+            ),
+            annualDiscountPercent: Number(
+                p.annualDiscountPercent ?? defaults?.annualDiscountPercent ?? 31,
+            ),
+            biennialDiscountPercent: Number(
+                p.biennialDiscountPercent ?? defaults?.biennialDiscountPercent ?? 30,
+            ),
             maxTradingAccounts: Number(p.maxTradingAccounts ?? defaults?.maxTradingAccounts ?? (p.tier === 'BASIC' ? 3 : -1)),
             monthlyBacktestsLimit: Number(p.monthlyBacktestsLimit ?? defaults?.monthlyBacktestsLimit ?? 0),
             aiDailyCredits: Number(p.aiDailyCredits ?? defaults?.aiDailyCredits ?? (p.tier === 'BASIC' ? 100 : 0)),
@@ -4706,6 +4816,10 @@ export class SubscriptionService implements OnModuleInit {
             result.setFullYear(result.getFullYear() + 1);
         } else if (cycle === SubscriptionCycle.QUARTERLY) {
             result.setMonth(result.getMonth() + 3);
+        } else if (cycle === SubscriptionCycle.BIWEEKLY) {
+            result.setDate(result.getDate() + 14);
+        } else if (cycle === SubscriptionCycle.WEEKLY) {
+            result.setDate(result.getDate() + 7);
         } else {
             result.setMonth(result.getMonth() + 1);
         }
@@ -4718,10 +4832,13 @@ export class SubscriptionService implements OnModuleInit {
 
     private getCycleRank(cycle?: SubscriptionCycle | string | null): number {
         const c = String(cycle || 'MONTHLY').trim().toUpperCase();
-        if (c === SubscriptionCycle.BIENNIAL) return 4;
-        if (c === SubscriptionCycle.YEARLY) return 3;
-        if (c === SubscriptionCycle.QUARTERLY) return 2;
-        return 1;
+        if (c === SubscriptionCycle.BIENNIAL) return 6;
+        if (c === SubscriptionCycle.YEARLY) return 5;
+        if (c === SubscriptionCycle.QUARTERLY) return 4;
+        if (c === SubscriptionCycle.MONTHLY) return 3;
+        if (c === SubscriptionCycle.BIWEEKLY) return 2;
+        if (c === SubscriptionCycle.WEEKLY) return 1;
+        return 3;
     }
 
     private getCycleApproxDays(cycle?: SubscriptionCycle | string | null): number {
@@ -4729,6 +4846,8 @@ export class SubscriptionService implements OnModuleInit {
         if (c === SubscriptionCycle.BIENNIAL) return 730;
         if (c === SubscriptionCycle.YEARLY) return 365;
         if (c === SubscriptionCycle.QUARTERLY) return 90;
+        if (c === SubscriptionCycle.BIWEEKLY) return 14;
+        if (c === SubscriptionCycle.WEEKLY) return 7;
         return 30;
     }
 
@@ -5240,14 +5359,7 @@ export class SubscriptionService implements OnModuleInit {
                 {
                     userName: user.name || undefined,
                     plan: subscription.planConfig?.tier || 'Profissional',
-                    cycle:
-                        subscription.cycle === SubscriptionCycle.BIENNIAL
-                            ? 'Bianual'
-                            : subscription.cycle === SubscriptionCycle.YEARLY
-                              ? 'Anual'
-                              : subscription.cycle === SubscriptionCycle.QUARTERLY
-                                ? 'Trimestral'
-                                : 'Mensal',
+                    cycle: this.formatCycleLabelPt(subscription.cycle),
                     reference,
                     expiryDate: effectiveExpiry.toISOString(),
                 },
@@ -5347,14 +5459,7 @@ export class SubscriptionService implements OnModuleInit {
                           upgradePolicy === 'UPGRADE_BONUS_DAYS'
                         ? 'UPGRADE'
                         : 'NEW';
-            const cycleLabelPt =
-                subscription.cycle === SubscriptionCycle.BIENNIAL
-                    ? 'Bianual'
-                    : subscription.cycle === SubscriptionCycle.YEARLY
-                      ? 'Anual'
-                      : subscription.cycle === SubscriptionCycle.QUARTERLY
-                        ? 'Trimestral'
-                        : 'Mensal';
+            const cycleLabelPt = this.formatCycleLabelPt(subscription.cycle);
 
             try {
                 const adminRecipients = await this.resolveAdminPaymentNotificationRecipients();
@@ -6514,11 +6619,11 @@ export class SubscriptionService implements OnModuleInit {
             if (!targetPlan) {
                 const cfg = CANONICAL_WORKSPACE_PLAN_DEFAULTS[normalizedTier];
                 const snap = this.computeCyclePricingSnapshot({
+                    weeklyPrice: cfg.weeklyPrice,
+                    biweeklyPrice: cfg.biweeklyPrice,
                     baseMonthlyUsd: cfg.monthlyPrice,
-                    monthlyDiscountPercent: cfg.monthlyDiscountPercent,
-                    quarterlyDiscountPercent: cfg.quarterlyDiscountPercent,
-                    annualDiscountPercent: cfg.annualDiscountPercent,
-                    biennialDiscountPercent: cfg.biennialDiscountPercent,
+                    quarterlyPrice: cfg.quarterlyPrice,
+                    annualPrice: cfg.annualPrice,
                     usdToMznRate: cfg.usdToMznRate,
                 });
                 targetPlan = await manager.save(
@@ -6527,6 +6632,8 @@ export class SubscriptionService implements OnModuleInit {
                         tier: normalizedTier,
                         ...cfg,
                         annualMonthlyPrice: snap.annualMonthlyPrice,
+                        weeklyPriceMzn: snap.weeklyPriceMzn,
+                        biweeklyPriceMzn: snap.biweeklyPriceMzn,
                         monthlyPriceMzn: snap.monthlyPriceMzn,
                         quarterlyPriceMzn: snap.quarterlyPriceMzn,
                         annualPriceMzn: snap.annualPriceMzn,
@@ -6986,16 +7093,33 @@ export class SubscriptionService implements OnModuleInit {
             const merged = { ...existing, ...data };
             const baseMonthly = Number(merged.monthlyPrice || existing.monthlyPrice || 0);
             const rate = Number(merged.usdToMznRate || existing.usdToMznRate || DEFAULT_USD_TO_MZN_RATE);
+            const biweeklyDisc = Math.max(0, Math.min(2, Number(merged.biweeklyDiscountPercent ?? 2)));
             const monthlyDisc = Math.max(0, Math.min(90, Number(merged.monthlyDiscountPercent ?? 0)));
             const quarterlyDisc = Math.max(0, Math.min(90, Number(merged.quarterlyDiscountPercent ?? 0)));
             const annualDisc = Math.max(0, Math.min(90, Number(merged.annualDiscountPercent ?? 0)));
             const biennialDisc = Math.max(0, Math.min(90, Number(merged.biennialDiscountPercent ?? 0)));
+            const weeklyPrice =
+                merged.weeklyPrice !== undefined && merged.weeklyPrice !== null && Number(merged.weeklyPrice) > 0
+                    ? Number(merged.weeklyPrice)
+                    : Number((baseMonthly * 0.42).toFixed(2));
+            const biweeklyPrice =
+                merged.biweeklyPrice !== undefined && merged.biweeklyPrice !== null && Number(merged.biweeklyPrice) > 0
+                    ? Number(merged.biweeklyPrice)
+                    : Number((baseMonthly * 0.67).toFixed(2));
+            const quarterlyPrice =
+                merged.quarterlyPrice !== undefined && merged.quarterlyPrice !== null && Number(merged.quarterlyPrice) > 0
+                    ? Number(merged.quarterlyPrice)
+                    : Number((baseMonthly * 3 * (1 - quarterlyDisc / 100)).toFixed(2));
+            const annualPrice =
+                merged.annualPrice !== undefined && merged.annualPrice !== null && Number(merged.annualPrice) > 0
+                    ? Number(merged.annualPrice)
+                    : Number((baseMonthly * 12 * (1 - annualDisc / 100)).toFixed(2));
             const snap = this.computeCyclePricingSnapshot({
+                weeklyPrice,
+                biweeklyPrice,
                 baseMonthlyUsd: baseMonthly,
-                monthlyDiscountPercent: monthlyDisc,
-                quarterlyDiscountPercent: quarterlyDisc,
-                annualDiscountPercent: annualDisc,
-                biennialDiscountPercent: biennialDisc,
+                quarterlyPrice,
+                annualPrice,
                 usdToMznRate: rate,
             });
             const explicitAnnualMonthly =
@@ -7016,11 +7140,18 @@ export class SubscriptionService implements OnModuleInit {
             data = {
                 ...data,
                 usdToMznRate: rate,
+                weeklyPrice,
+                biweeklyPrice,
+                quarterlyPrice,
+                annualPrice,
+                biweeklyDiscountPercent: biweeklyDisc,
                 monthlyDiscountPercent: monthlyDisc,
                 quarterlyDiscountPercent: quarterlyDisc,
                 annualDiscountPercent: annualDisc,
                 biennialDiscountPercent: biennialDisc,
                 annualMonthlyPrice: explicitAnnualMonthly ?? snap.annualMonthlyPrice,
+                weeklyPriceMzn: snap.weeklyPriceMzn,
+                biweeklyPriceMzn: snap.biweeklyPriceMzn,
                 monthlyPriceMzn: explicitMonthlyMzn ?? snap.monthlyPriceMzn,
                 quarterlyPriceMzn: snap.quarterlyPriceMzn,
                 annualPriceMzn: snap.annualPriceMzn,
@@ -7099,7 +7230,12 @@ export class SubscriptionService implements OnModuleInit {
                     's.createdAt',
                     'pc.id',
                     'pc.tier',
+                    'pc.weeklyPrice',
+                    'pc.biweeklyPrice',
                     'pc.monthlyPrice',
+                    'pc.quarterlyPrice',
+                    'pc.annualPrice',
+                    'pc.biweeklyDiscountPercent',
                     'pc.monthlyDiscountPercent',
                     'pc.quarterlyDiscountPercent',
                     'pc.annualDiscountPercent',
@@ -7144,7 +7280,11 @@ export class SubscriptionService implements OnModuleInit {
                       ? 12
                       : sub.cycle === SubscriptionCycle.QUARTERLY
                         ? 3
-                        : 1;
+                        : sub.cycle === SubscriptionCycle.BIWEEKLY
+                          ? 14 / 30
+                          : sub.cycle === SubscriptionCycle.WEEKLY
+                            ? 7 / 30
+                            : 1;
             const subMonthlyRevenueUsd = cycleUsd / months;
             estimatedMonthlyRevenueUSD += subMonthlyRevenueUsd;
             estimatedMonthlyRevenueMZN += subMonthlyRevenueUsd * this.getUsdToMznRate(sub.planConfig);
@@ -7869,7 +8009,11 @@ export class SubscriptionService implements OnModuleInit {
                                   ? 12
                                   : sub.cycle === SubscriptionCycle.QUARTERLY
                                     ? 3
-                                    : 1;
+                                    : sub.cycle === SubscriptionCycle.BIWEEKLY
+                                      ? 14 / 30
+                                      : sub.cycle === SubscriptionCycle.WEEKLY
+                                        ? 7 / 30
+                                        : 1;
                         const monthlyVal = paidUsd / months;
                         if (Number.isFinite(monthlyVal)) estimatedMrrUsd += monthlyVal;
                     }

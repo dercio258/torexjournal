@@ -108,6 +108,8 @@ export class AdminCrmService implements OnModuleInit {
         if (c === 'BIENNIAL') return 24;
         if (c === 'YEARLY' || c === 'ANNUAL') return 12;
         if (c === 'QUARTERLY') return 3;
+        if (c === 'BIWEEKLY') return 14 / 30;
+        if (c === 'WEEKLY') return 7 / 30;
         return 1;
     }
 
@@ -826,6 +828,8 @@ export class AdminCrmService implements OnModuleInit {
         if (cycle === SubscriptionCycle.BIENNIAL) expiry.setFullYear(now.getFullYear() + 2);
         else if (cycle === SubscriptionCycle.YEARLY) expiry.setFullYear(now.getFullYear() + 1);
         else if (cycle === SubscriptionCycle.QUARTERLY) expiry.setMonth(now.getMonth() + 3);
+        else if (cycle === SubscriptionCycle.BIWEEKLY) expiry.setDate(now.getDate() + 14);
+        else if (cycle === SubscriptionCycle.WEEKLY) expiry.setDate(now.getDate() + 7);
         else expiry.setMonth(now.getMonth() + 1);
 
         // Supersede previous active/pending subscriptions cleanly

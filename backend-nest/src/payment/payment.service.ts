@@ -28,13 +28,13 @@ export class PaymentService {
 
         const basicoPrice = basicPlan
             ? Number(basicPlan.monthlyPrice)
-            : Number(this.configService.get<number>('PLANO_BASICO_PRICE', 2.99));
+            : Number(this.configService.get<number>('PLANO_BASICO_PRICE', 11.99));
         const proPrice = proPlan
             ? Number(proPlan.monthlyPrice)
             : Number(this.configService.get<number>('PLANO_PRO_PRICE') ?? this.configService.get<number>('PLANO_PREMIUN_PRICE', 19.99));
         const premiumPrice = premiumPlan
             ? Number(premiumPlan.monthlyPrice)
-            : Number(this.configService.get<number>('PLANO_PREMIUM_PRICE', Math.max(proPrice * 2, 39.99)));
+            : Number(this.configService.get<number>('PLANO_PREMIUM_PRICE', 29.99));
 
         const rateFromEnv =
             this.configService.get<number>('EXCHANGE_RATE') ??

@@ -744,7 +744,7 @@ export const RenewalPayment = () => {
                                 );
                             })}
                         </div>
-                        <div className="grid grid-cols-2 sm:grid-cols-4 gap-1.5">
+                        <div className="flex flex-wrap gap-1.5">
                             {WORKSPACE_BILLING_CYCLES.map((cycleOpt) => {
                                 const active = selectedCycle === cycleOpt;
                                 const optPricing = selectedPlanConfig

@@ -663,20 +663,31 @@ export class AdminIntelligenceService {
         const monthly = Number(cfg.monthlyPrice || 0);
         if (!Number.isFinite(monthly) || monthly <= 0) return 0;
         const c = String(cycle || 'MONTHLY').toUpperCase();
+        if (c === 'WEEKLY') {
+            const w = Number(cfg.weeklyPrice || 0);
+            return w > 0 ? Number(w.toFixed(2)) : Number((monthly * 0.42).toFixed(2));
+        }
+        if (c === 'BIWEEKLY') {
+            const bw = Number(cfg.biweeklyPrice || 0);
+            return bw > 0 ? Number(bw.toFixed(2)) : Number((monthly * 0.67).toFixed(2));
+        }
         if (c === 'BIENNIAL') {
             const disc = Number(cfg.biennialDiscountPercent ?? 30);
             return Number((monthly * 24 * (1 - disc / 100)).toFixed(2));
         }
         if (c === 'YEARLY' || c === 'ANNUAL') {
+            const annual = Number(cfg.annualPrice || 0);
+            if (annual > 0) return Number(annual.toFixed(2));
             const disc = Number(cfg.annualDiscountPercent ?? 25);
             return Number((monthly * 12 * (1 - disc / 100)).toFixed(2));
         }
         if (c === 'QUARTERLY') {
+            const quarterly = Number(cfg.quarterlyPrice || 0);
+            if (quarterly > 0) return Number(quarterly.toFixed(2));
             const disc = Number(cfg.quarterlyDiscountPercent ?? 10);
             return Number((monthly * 3 * (1 - disc / 100)).toFixed(2));
         }
-        const mDisc = Number(cfg.monthlyDiscountPercent ?? 0);
-        return Number((monthly * (1 - mDisc / 100)).toFixed(2));
+        return Number(monthly.toFixed(2));
     }
 
     private formatActionLabel(raw?: {

@@ -14,7 +14,11 @@ import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
 import {
     FALLBACK_WORKSPACE_PLANS,
+    WORKSPACE_BILLING_CYCLES,
     calculatePlanCyclePricing,
+    getCycleDisplayLabel,
+    getCycleUnitLabel,
+    getMaxDiscountForCycle,
     normalizeWorkspacePlansCatalog,
     type WorkspaceBillingCycle,
     type WorkspacePlanConfig,
@@ -45,7 +49,7 @@ export const Pricing = ({ locale: propLocale }: { locale?: 'pt' | 'en' }) => {
     const locale = propLocale || ctxLocale;
     const isEn = locale === 'en';
 
-    const [billingCycle, setBillingCycle] = useState<WorkspaceBillingCycle>('YEARLY');
+    const [billingCycle, setBillingCycle] = useState<WorkspaceBillingCycle>('MONTHLY');
     const [plans, setPlans] = useState<WorkspacePlanConfig[]>(() =>
         normalizeWorkspacePlansCatalog(FALLBACK_WORKSPACE_PLANS, isEn)
     );
@@ -88,11 +92,6 @@ export const Pricing = ({ locale: propLocale }: { locale?: 'pt' | 'en' }) => {
         return record;
     }, [plans, billingCycle]);
 
-    const maxYearlySavePercent = useMemo(() => {
-        const list = plans.map((p) => calculatePlanCyclePricing(p, 'YEARLY').discountPercent);
-        return Math.max(25, ...list);
-    }, [plans]);
-
     const faqs = useMemo(
         () =>
             isEn
@@ -129,7 +128,7 @@ export const Pricing = ({ locale: propLocale }: { locale?: 'pt' | 'en' }) => {
                       },
                       {
                           q: 'Quais métodos de pagamento locais e globais são aceitos?',
-                          a: 'Aceitamos M-Pesa e e-Mola (Moçambique via ePay), Cartões Visa/Mastercard, PIX (Brasil), MB WAY (Portugal), Amazon Pay, Satispay (Itália), Bancontact, EPS, PayFast e Criptomoedas (USDT, BTC, ETH).',
+                          a: 'Aceitamos M-Pesa e e-Mola (Moçambique), Cartões Visa/Mastercard, PIX (Brasil), MB WAY (Portugal), Amazon Pay, Satispay (Itália), Bancontact, EPS, PayFast e Criptomoedas (USDT, BTC, ETH).',
                       },
                       {
                           q: 'Existe garantia de reembolso?',
@@ -171,9 +170,9 @@ export const Pricing = ({ locale: propLocale }: { locale?: 'pt' | 'en' }) => {
                         const pricing = cyclePricingMap[tierKey];
                         return {
                             '@type': 'Offer',
-                            name: `${tierKey} Plan`,
+                            name: `${tierKey} Plan (${getCycleDisplayLabel(billingCycle, true, true)})`,
                             priceCurrency: 'USD',
-                            price: pricing.effectiveMonthlyUsd.toFixed(2),
+                            price: pricing.totalUsd.toFixed(2),
                             url: `https://torexjournal.com${isEn ? '/pricing' : '/precos'}`,
                         };
                     }),
@@ -560,47 +559,82 @@ export const Pricing = ({ locale: propLocale }: { locale?: 'pt' | 'en' }) => {
                     ))}
                 </div>
 
-                {/* Billing Toggle */}
+                {/* Billing Duration Selector (7d, 14d, Monthly ★ featured/preselected, Quarterly, Yearly) */}
                 <div className="pt-4 flex justify-center">
-                    <div className="inline-flex items-center gap-1 rounded-2xl border border-line bg-surface p-1.5">
-                        <button
-                            type="button"
-                            onClick={() => setBillingCycle('MONTHLY')}
-                            className={cn(
-                                'rounded-xl px-5 py-2.5 text-xs font-extrabold transition-all cursor-pointer',
-                                billingCycle === 'MONTHLY'
-                                    ? 'bg-white/10 text-white shadow'
-                                    : 'text-fg-muted hover:text-fg'
-                            )}
-                        >
-                            {isEn ? 'Pay monthly' : 'Pagamento mensal'}
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setBillingCycle('YEARLY')}
-                            className={cn(
-                                'inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-xs font-extrabold transition-all cursor-pointer',
-                                billingCycle === 'YEARLY'
-                                    ? 'bg-emerald-500 text-slate-950 shadow'
-                                    : 'text-fg-muted hover:text-fg'
-                            )}
-                        >
-                            <span>{isEn ? 'Pay yearly' : 'Pagamento anual'}</span>
-                            <span
-                                className={cn(
-                                    'rounded-full px-2 py-0.5 text-[10px] font-black',
-                                    billingCycle === 'YEARLY'
-                                        ? 'bg-slate-950 text-emerald-300'
-                                        : 'bg-emerald-500/20 text-emerald-300'
-                                )}
-                            >
-                                {isEn
-                                    ? `Save up to ${maxYearlySavePercent}%`
-                                    : `Economize até ${maxYearlySavePercent}%`}
-                            </span>
-                        </button>
+                    <div
+                        role="group"
+                        aria-label={isEn ? 'Select billing duration' : 'Selecionar duração do plano'}
+                        className="inline-flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-line bg-surface p-1.5 max-w-full"
+                    >
+                        {WORKSPACE_BILLING_CYCLES.map((cycleId) => {
+                            const active = billingCycle === cycleId;
+                            const isFeatured = cycleId === 'MONTHLY';
+                            const discMeta = getMaxDiscountForCycle(plans, cycleId);
+                            const badgeLabel =
+                                cycleId === 'BIWEEKLY'
+                                    ? '-2%'
+                                    : cycleId === 'MONTHLY'
+                                      ? discMeta.max > 0
+                                          ? `-${discMeta.max}%`
+                                          : null
+                                      : discMeta.max > 0
+                                        ? discMeta.uniform
+                                            ? `-${discMeta.max}%`
+                                            : isEn
+                                              ? `up to -${discMeta.max}%`
+                                              : `até -${discMeta.max}%`
+                                        : null;
+                            return (
+                                <button
+                                    key={cycleId}
+                                    type="button"
+                                    onClick={() => setBillingCycle(cycleId)}
+                                    className={cn(
+                                        'relative inline-flex items-center gap-1.5 rounded-xl px-3.5 sm:px-4 py-2.5 text-xs font-extrabold transition-all cursor-pointer',
+                                        active
+                                            ? isFeatured
+                                                ? 'bg-emerald-500 text-slate-950 shadow-[0_0_24px_-6px_rgba(16,185,129,0.75)]'
+                                                : 'bg-white/15 text-white shadow'
+                                            : isFeatured
+                                              ? 'border border-emerald-500/45 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20'
+                                              : 'text-fg-muted hover:text-fg hover:bg-white/5'
+                                    )}
+                                >
+                                    {isFeatured && (
+                                        <Star
+                                            size={11}
+                                            fill="currentColor"
+                                            className={active ? 'text-slate-950' : 'text-emerald-400'}
+                                            aria-hidden
+                                        />
+                                    )}
+                                    <span>{getCycleDisplayLabel(cycleId, isEn, true)}</span>
+                                    {badgeLabel && (
+                                        <span
+                                            className={cn(
+                                                'rounded-full px-1.5 py-0.5 text-[10px] font-black leading-none',
+                                                active && isFeatured
+                                                    ? 'bg-slate-950 text-emerald-300'
+                                                    : cycleId === 'BIWEEKLY'
+                                                      ? 'bg-white/10 text-fg-muted'
+                                                      : 'bg-emerald-500/20 text-emerald-300'
+                                            )}
+                                        >
+                                            {badgeLabel}
+                                        </span>
+                                    )}
+                                </button>
+                            );
+                        })}
                     </div>
                 </div>
+                {billingCycle === 'MONTHLY' && (
+                    <p className="text-[11px] font-semibold text-emerald-300/90">
+                        {isEn
+                            ? '★ Most flexible choice — 19% launch reduction already applied'
+                            : '★ Duração mais escolhida — 19% de desconto já aplicado no preço'}
+                    </p>
+                )}
             </header>
 
             {/* 3 Plan Cards */}
@@ -634,28 +668,54 @@ export const Pricing = ({ locale: propLocale }: { locale?: 'pt' | 'en' }) => {
                                     {card.subtitle}
                                 </p>
 
-                                <div className="mt-5 flex items-baseline gap-2 border-b border-line pb-5">
-                                    <span className="text-4xl font-black tracking-tight text-fg">
-                                        ${pricing.effectiveMonthlyUsd.toFixed(2)}
+                                <div className="mt-5 flex flex-wrap items-baseline gap-2 border-b border-line pb-5">
+                                    {pricing.discountPercent > 0 && pricing.subtotalUsd > pricing.totalUsd && (
+                                        <span className="w-full text-xs font-semibold text-fg-subtle line-through font-mono tabular-nums">
+                                            {isEn
+                                                ? `From $${pricing.subtotalUsd.toFixed(2)}`
+                                                : `De $${pricing.subtotalUsd.toFixed(2)}`}
+                                        </span>
+                                    )}
+                                    <span className="text-4xl font-black tracking-tight text-fg font-mono tabular-nums">
+                                        ${pricing.totalUsd.toFixed(2)}
                                     </span>
                                     <span className="text-xs font-semibold text-fg-subtle">
-                                        {isEn ? '/ mo' : '/ mês'}
+                                        {getCycleUnitLabel(billingCycle, isEn)}
                                     </span>
                                     {pricing.discountPercent > 0 && (
-                                        <span className="ml-auto rounded-full bg-emerald-500/15 px-2.5 py-0.5 text-[11px] font-bold text-emerald-300">
+                                        <span
+                                            className={cn(
+                                                'ml-auto rounded-full px-2.5 py-0.5 text-[11px] font-black',
+                                                billingCycle === 'BIWEEKLY'
+                                                    ? 'bg-white/10 text-fg-muted'
+                                                    : 'bg-emerald-500/20 text-emerald-300'
+                                            )}
+                                        >
                                             -{pricing.discountPercent}%
                                         </span>
                                     )}
                                 </div>
 
-                                <div className="mt-2 text-[11px] font-medium text-fg-subtle">
+                                <div className="mt-2 min-h-[1.25rem] text-[11px] font-medium text-fg-subtle">
                                     {billingCycle === 'YEARLY'
                                         ? isEn
-                                            ? `Billed $${pricing.totalUsd.toFixed(2)} / year`
-                                            : `Cobrança anual de $${pricing.totalUsd.toFixed(2)} / ano`
-                                        : isEn
-                                          ? 'Billed monthly · Cancel anytime'
-                                          : 'Cobrança mensal · Cancele quando quiser'}
+                                            ? `Eq. $${pricing.effectiveMonthlyUsd.toFixed(2)}/mo · Save $${pricing.discountUsd.toFixed(2)} (was $${pricing.subtotalUsd.toFixed(2)})`
+                                            : `Eq. $${pricing.effectiveMonthlyUsd.toFixed(2)}/mês · Economize $${pricing.discountUsd.toFixed(2)} (de $${pricing.subtotalUsd.toFixed(2)})`
+                                        : billingCycle === 'QUARTERLY'
+                                          ? isEn
+                                              ? `Eq. $${pricing.effectiveMonthlyUsd.toFixed(2)}/mo · Save $${pricing.discountUsd.toFixed(2)} (was $${pricing.subtotalUsd.toFixed(2)})`
+                                              : `Eq. $${pricing.effectiveMonthlyUsd.toFixed(2)}/mês · Economize $${pricing.discountUsd.toFixed(2)} (de $${pricing.subtotalUsd.toFixed(2)})`
+                                          : billingCycle === 'MONTHLY'
+                                            ? isEn
+                                                ? `Save $${pricing.discountUsd.toFixed(2)} vs $${pricing.subtotalUsd.toFixed(2)} · Cancel anytime`
+                                                : `Economize $${pricing.discountUsd.toFixed(2)} sobre $${pricing.subtotalUsd.toFixed(2)} · 30 dias`
+                                            : billingCycle === 'BIWEEKLY'
+                                              ? isEn
+                                                  ? `14-day full access · Save $${pricing.discountUsd.toFixed(2)} vs $${pricing.subtotalUsd.toFixed(2)}`
+                                                  : `Acesso completo por 14 dias · De $${pricing.subtotalUsd.toFixed(2)}`
+                                              : isEn
+                                                ? '7-day full access · One-time payment'
+                                                : 'Acesso completo por 7 dias · Sem fidelidade'}
                                 </div>
 
                                 <Link
@@ -736,13 +796,13 @@ export const Pricing = ({ locale: propLocale }: { locale?: 'pt' | 'en' }) => {
                                     {isEn ? 'Feature' : 'Funcionalidade'}
                                 </th>
                                 <th className="px-4 py-4 text-center text-xs font-extrabold text-fg">
-                                    Basic (${cyclePricingMap.BASIC.effectiveMonthlyUsd.toFixed(2)}/m)
+                                    Basic (${cyclePricingMap.BASIC.totalUsd.toFixed(2)} {getCycleUnitLabel(billingCycle, isEn)})
                                 </th>
                                 <th className="px-4 py-4 text-center text-xs font-extrabold text-emerald-300">
-                                    Pro (${cyclePricingMap.PRO.effectiveMonthlyUsd.toFixed(2)}/m)
+                                    Pro (${cyclePricingMap.PRO.totalUsd.toFixed(2)} {getCycleUnitLabel(billingCycle, isEn)})
                                 </th>
                                 <th className="px-4 py-4 text-center text-xs font-extrabold text-fg">
-                                    Premium (${cyclePricingMap.PREMIUM.effectiveMonthlyUsd.toFixed(2)}/m)
+                                    Premium (${cyclePricingMap.PREMIUM.totalUsd.toFixed(2)} {getCycleUnitLabel(billingCycle, isEn)})
                                 </th>
                             </tr>
                         </thead>

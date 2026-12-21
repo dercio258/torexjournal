@@ -1089,18 +1089,18 @@ export const PlanSummary = ({
             : 0;
     const cycleLabel = getCycleDisplayLabel(normalizedCycle, isEn);
     const discountTitle =
-        normalizedCycle === 'MONTHLY'
+        normalizedCycle === 'BIWEEKLY'
             ? isEn
-                ? `Monthly Discount (-${discountPercent}%)`
-                : `Desconto Mensal (-${discountPercent}%)`
-            : normalizedCycle === 'QUARTERLY'
+                ? `Biweekly Discount (-${discountPercent}%)`
+                : `Desconto Bissemanal (-${discountPercent}%)`
+            : normalizedCycle === 'MONTHLY'
               ? isEn
-                  ? `Quarterly Discount (-${discountPercent}%)`
-                  : `Desconto Trimestral (-${discountPercent}%)`
-              : normalizedCycle === 'BIENNIAL'
+                  ? `Monthly Discount (-${discountPercent}%)`
+                  : `Desconto Mensal (-${discountPercent}%)`
+              : normalizedCycle === 'QUARTERLY'
                 ? isEn
-                    ? `Biennial Discount (-${discountPercent}%)`
-                    : `Desconto Bianual (-${discountPercent}%)`
+                    ? `Quarterly Discount (-${discountPercent}%)`
+                    : `Desconto Trimestral (-${discountPercent}%)`
                 : isEn
                   ? `Annual Discount (-${discountPercent}%)`
                   : `Desconto Anual (-${discountPercent}%)`;
@@ -1128,10 +1128,11 @@ export const PlanSummary = ({
                 </div>
                 {onChangeBillingCycle && (
                     <div className="mt-3 space-y-2">
-                        <div className="grid grid-cols-2 gap-1.5">
+                        <div className="flex flex-wrap gap-1.5">
                             {WORKSPACE_BILLING_CYCLES.map((cycleOption) => {
                                 const optPricing = calculatePlanCyclePricing(plan, cycleOption);
                                 const active = cycleOption === normalizedCycle;
+                                const isFeatured = cycleOption === 'MONTHLY';
                                 return (
                                     <button
                                         key={cycleOption}
@@ -1139,8 +1140,12 @@ export const PlanSummary = ({
                                         onClick={() => onChangeBillingCycle(cycleOption)}
                                         className={`px-2.5 py-1.5 rounded-xl border text-[11px] font-bold transition-all cursor-pointer flex items-center justify-between gap-1 ${
                                             active
-                                                ? 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
-                                                : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
+                                                ? isFeatured
+                                                    ? 'bg-emerald-600 border-emerald-600 text-white shadow-xs'
+                                                    : 'bg-indigo-600 border-indigo-600 text-white shadow-xs'
+                                                : isFeatured
+                                                  ? 'bg-emerald-50 border-emerald-300 text-emerald-800 hover:bg-emerald-100'
+                                                  : 'bg-white border-slate-200 text-slate-700 hover:border-slate-300'
                                         }`}
                                     >
                                         <span className="truncate">
@@ -1162,12 +1167,7 @@ export const PlanSummary = ({
                         {normalizedCycle === 'MONTHLY' &&
                             (() => {
                                 const yearlyOpt = calculatePlanCyclePricing(plan, 'YEARLY');
-                                const monthlyAnnualized =
-                                    calculatePlanCyclePricing(plan, 'MONTHLY').totalUsd * 12;
-                                const savingsUsd = Math.max(
-                                    0,
-                                    Number((monthlyAnnualized - yearlyOpt.totalUsd).toFixed(2)),
-                                );
+                                const savingsUsd = yearlyOpt.discountUsd;
                                 if (yearlyOpt.discountPercent <= 0 || savingsUsd <= 0) return null;
                                 return (
                                     <button
@@ -1194,15 +1194,27 @@ export const PlanSummary = ({
             <div className="space-y-2 py-0.5 text-sm">
                 <div className="flex justify-between text-slate-600">
                     <span>
-                        {isEn
-                            ? `Base Price (${months} ${months === 1 ? 'month' : 'months'})`
-                            : `Preço Base (${months} ${months === 1 ? 'mês' : 'meses'})`}
+                        {normalizedCycle === 'WEEKLY'
+                            ? isEn
+                                ? 'Base Price (7 days)'
+                                : 'Preço Base (7 dias)'
+                            : normalizedCycle === 'BIWEEKLY'
+                              ? isEn
+                                  ? 'Base Price (14 days)'
+                                  : 'Preço Base (14 dias)'
+                              : normalizedCycle === 'MONTHLY'
+                                ? isEn
+                                    ? 'Reference Price (30 days)'
+                                    : 'Preço de Referência (30 dias)'
+                                : isEn
+                                  ? `Reference Price (${months} months)`
+                                  : `Preço de Referência (${months} meses)`}
                     </span>
                     <span className="font-mono text-slate-800 font-semibold">
                         $ {subtotal.toFixed(2)} USD
                     </span>
                 </div>
-                {months > 1 && (
+                {(normalizedCycle === 'QUARTERLY' || normalizedCycle === 'YEARLY') && (
                     <div className="flex justify-between text-xs text-slate-500">
                         <span>{isEn ? 'Effective Monthly Rate' : 'Equivalente Mensal'}</span>
                         <span className="font-mono font-semibold text-slate-700">

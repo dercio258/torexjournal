@@ -10,8 +10,8 @@ import {
 } from '../account/account.service';
 import { AccountType } from '../account/account.entity';
 
-describe('Subscription plans catalog, Basic credits & 3-account cap', () => {
-    it('seedDefaultPlans deactivates duplicate $9/$10 Basic plan and keeps $2.99 Basic with 100 credits & 3 accounts', async () => {
+describe('Subscription plans catalog (7d/14d/30d/3m/12m), Basic credits & 3-account cap', () => {
+    it('seedDefaultPlans migrates legacy Basic/Pro/Premium rows to exact canonical multi-cycle prices', async () => {
         const storedPlans: any[] = [
             {
                 id: 'legacy-basic-10',
@@ -22,7 +22,6 @@ describe('Subscription plans catalog, Basic credits & 3-account cap', () => {
                 monthlyDiscountPercent: 20,
                 quarterlyDiscountPercent: 5,
                 annualDiscountPercent: 25,
-                biennialDiscountPercent: 29,
                 maxTradingAccounts: 1,
                 monthlyBacktestsLimit: 0,
                 aiDailyCredits: 100,
@@ -32,15 +31,14 @@ describe('Subscription plans catalog, Basic credits & 3-account cap', () => {
                 createdAt: new Date('2026-01-01T00:00:00Z'),
             },
             {
-                id: 'canonical-basic-299',
+                id: 'canonical-basic',
                 tier: 'BASIC',
-                monthlyPrice: 2.99,
-                compareAtPrice: 2.99,
+                monthlyPrice: 11.99,
+                compareAtPrice: 11.99,
                 usdToMznRate: 74,
-                monthlyDiscountPercent: 20,
-                quarterlyDiscountPercent: 5,
+                monthlyDiscountPercent: 0,
+                quarterlyDiscountPercent: 10,
                 annualDiscountPercent: 25,
-                biennialDiscountPercent: 29,
                 maxTradingAccounts: 1,
                 monthlyBacktestsLimit: 0,
                 aiDailyCredits: 0,
@@ -59,10 +57,9 @@ describe('Subscription plans catalog, Basic credits & 3-account cap', () => {
                 monthlyPrice: 19.99,
                 compareAtPrice: 19.99,
                 usdToMznRate: 74,
-                monthlyDiscountPercent: 20,
-                quarterlyDiscountPercent: 9,
+                monthlyDiscountPercent: 0,
+                quarterlyDiscountPercent: 15,
                 annualDiscountPercent: 35,
-                biennialDiscountPercent: 44,
                 maxTradingAccounts: -1,
                 monthlyBacktestsLimit: 10,
                 aiDailyCredits: 1500,
@@ -77,10 +74,9 @@ describe('Subscription plans catalog, Basic credits & 3-account cap', () => {
                 monthlyPrice: 39.99,
                 compareAtPrice: 39.99,
                 usdToMznRate: 74,
-                monthlyDiscountPercent: 20,
-                quarterlyDiscountPercent: 19,
+                monthlyDiscountPercent: 0,
+                quarterlyDiscountPercent: 20,
                 annualDiscountPercent: 49,
-                biennialDiscountPercent: 51,
                 maxTradingAccounts: -1,
                 monthlyBacktestsLimit: 100,
                 aiDailyCredits: 4000,
@@ -126,30 +122,63 @@ describe('Subscription plans catalog, Basic credits & 3-account cap', () => {
         const activePlans = await service.getActivePlans();
 
         expect(activePlans.map((p) => p.tier)).toEqual(['BASIC', 'PRO', 'PREMIUM']);
-        const legacyRow = storedPlans.find((p) => p.id === 'legacy-basic-10');
-        expect(legacyRow?.isActive).toBe(false);
+        expect(storedPlans.find((p) => p.id === 'legacy-basic-10')?.isActive).toBe(false);
 
         const [basic, pro, premium] = activePlans;
-        expect(basic.monthlyPrice).toBe(2.99);
-        expect(basic.aiDailyCredits).toBe(100);
-        expect(basic.maxTradingAccounts).toBe(3);
+        expect(basic).toMatchObject({
+            weeklyPrice: 4.99,
+            biweeklyPrice: 7.99,
+            monthlyPrice: 11.99,
+            quarterlyPrice: 29.99,
+            annualPrice: 99.99,
+            biweeklyDiscountPercent: 2,
+            monthlyDiscountPercent: 19,
+            aiDailyCredits: 100,
+            maxTradingAccounts: 3,
+        });
+        expect(pro).toMatchObject({
+            weeklyPrice: 7.99,
+            biweeklyPrice: 12.99,
+            monthlyPrice: 19.99,
+            quarterlyPrice: 53.99,
+            annualPrice: 199.99,
+            biweeklyDiscountPercent: 2,
+            monthlyDiscountPercent: 19,
+        });
+        expect(premium).toMatchObject({
+            weeklyPrice: 12.99,
+            biweeklyPrice: 19.99,
+            monthlyPrice: 29.99,
+            quarterlyPrice: 74.99,
+            annualPrice: 259.99,
+            biweeklyDiscountPercent: 2,
+            monthlyDiscountPercent: 19,
+        });
+
+        // getAmountUsd MUST return exact final payable prices (no double-discounting monthlyPrice!)
+        expect(service.getAmountUsd(basic as any, 'WEEKLY' as any)).toBe(4.99);
+        expect(service.getAmountUsd(basic as any, 'BIWEEKLY' as any)).toBe(7.99);
+        expect(service.getAmountUsd(basic as any, 'MONTHLY' as any)).toBe(11.99);
+        expect(service.getAmountUsd(basic as any, 'QUARTERLY' as any)).toBe(29.99);
+        expect(service.getAmountUsd(basic as any, 'YEARLY' as any)).toBe(99.99);
+
+        expect(service.getAmountUsd(pro as any, 'WEEKLY' as any)).toBe(7.99);
+        expect(service.getAmountUsd(pro as any, 'BIWEEKLY' as any)).toBe(12.99);
+        expect(service.getAmountUsd(pro as any, 'MONTHLY' as any)).toBe(19.99);
+        expect(service.getAmountUsd(pro as any, 'QUARTERLY' as any)).toBe(53.99);
+        expect(service.getAmountUsd(pro as any, 'YEARLY' as any)).toBe(199.99);
+
+        expect(service.getAmountUsd(premium as any, 'WEEKLY' as any)).toBe(12.99);
+        expect(service.getAmountUsd(premium as any, 'BIWEEKLY' as any)).toBe(19.99);
+        expect(service.getAmountUsd(premium as any, 'MONTHLY' as any)).toBe(29.99);
+        expect(service.getAmountUsd(premium as any, 'QUARTERLY' as any)).toBe(74.99);
+        expect(service.getAmountUsd(premium as any, 'YEARLY' as any)).toBe(259.99);
+
         expect(basic.features).toContain('3 Contas de Trading ativas');
         expect(basic.features).toContain('100 Créditos AI / mês');
-        expect(basic.features).toContain('Relatórios operacionais completos');
         expect(basic.features.join(' ')).not.toContain('visualizar e baixar');
-
-        expect(pro.features).toContain('AI Coach');
-        expect(pro.features).toContain('Relatórios mensais');
-        expect(pro.features).toContain('Modo Offline');
         expect(pro.features.join(' ')).not.toContain('exceto Trade Replay');
-        expect(pro.features.join(' ')).not.toContain('Torex AI');
-
-        expect(premium.features).toContain('AI Coach');
-        expect(premium.features).toContain('Relatórios semanais');
-        expect(premium.features).toContain('Modo Offline completo');
         expect(premium.features.join(' ')).not.toContain('Automated Backtesting');
-        expect(premium.features.join(' ')).not.toContain('Torex AI');
-
         expect(AI_DAILY_CREDITS_BY_TIER[PlanTier.BASIC]).toBe(100);
     });
 
@@ -197,20 +226,26 @@ describe('Subscription plans catalog, Basic credits & 3-account cap', () => {
         ).rejects.toThrow(ForbiddenException);
     });
 
-    it('getActiveCryptoPayment returns canonical $2.99 BASIC plan instead of inactive legacy $10 row', async () => {
+    it('getActiveCryptoPayment returns canonical active BASIC plan with exact annual price $99.99', async () => {
         const storedPlans = [
             {
-                id: 'legacy-basic-10',
+                id: 'legacy-basic-old',
                 tier: 'BASIC',
-                monthlyPrice: 10,
-                annualDiscountPercent: 20,
+                monthlyPrice: 2.99,
                 isActive: false,
             },
             {
-                id: 'canonical-basic-299',
+                id: 'canonical-basic-new',
                 tier: 'BASIC',
-                monthlyPrice: 2.99,
-                annualDiscountPercent: 25,
+                weeklyPrice: 4.99,
+                biweeklyPrice: 7.99,
+                monthlyPrice: 11.99,
+                quarterlyPrice: 29.99,
+                annualPrice: 99.99,
+                biweeklyDiscountPercent: 2,
+                monthlyDiscountPercent: 19,
+                quarterlyDiscountPercent: 17,
+                annualDiscountPercent: 31,
                 isActive: true,
             },
         ];
@@ -235,14 +270,14 @@ describe('Subscription plans catalog, Basic credits & 3-account cap', () => {
                 providerPaymentId: 'np-123',
                 tier: 'BASIC',
                 cycle: 'YEARLY',
-                fiatAmountUsd: 26.88,
+                fiatAmountUsd: 99.99,
                 fiatCurrency: 'USD',
                 cryptoCurrency: 'BNB.BSC',
                 payCurrencyCode: 'bnbbsc',
                 displayName: 'Binance Coin',
                 network: 'BSC',
                 walletAddress: '0xabc',
-                cryptoAmount: '0.04809595',
+                cryptoAmount: '0.15',
                 qrCodeDataUrl: 'data:image/png;base64,test',
                 providerStatus: 'waiting',
                 expiresAt: new Date(Date.now() + 30 * 60 * 1000),
@@ -281,27 +316,31 @@ describe('Subscription plans catalog, Basic credits & 3-account cap', () => {
 
         const active = await service.getActiveCryptoPayment('user-1');
         expect(active.active).toBe(true);
-        expect(active.plan?.id).toBe('canonical-basic-299');
-        expect(active.plan?.monthlyPrice).toBe(2.99);
-        expect(active.plan?.annualDiscountPercent).toBe(25);
-        expect(service.getAmountUsd(active.plan as any, 'YEARLY' as any)).toBe(26.88);
+        expect(active.plan?.id).toBe('canonical-basic-new');
+        expect(active.plan?.monthlyPrice).toBe(11.99);
+        expect(service.getAmountUsd(active.plan as any, 'YEARLY' as any)).toBe(99.99);
     });
 
-    it('heals inverted legacy discounts (20% monthly > quarterly) and preserves valid Admin custom prices on subsequent boots', async () => {
+    it('preserves valid custom Admin prices once explicit multi-cycle prices are configured', async () => {
         const storedPlans: any[] = [
             {
                 id: 'basic-1',
                 tier: 'BASIC',
-                monthlyPrice: 2.99,
-                compareAtPrice: 2.99,
+                weeklyPrice: 4.99,
+                biweeklyPrice: 7.99,
+                monthlyPrice: 11.99,
+                quarterlyPrice: 29.99,
+                annualPrice: 99.99,
+                weeklyPriceMzn: 369.26,
+                biweeklyPriceMzn: 591.26,
+                monthlyPriceMzn: 887.26,
+                quarterlyPriceMzn: 2219.26,
+                annualPriceMzn: 7399.26,
                 usdToMznRate: 74,
-                monthlyDiscountPercent: 20,
-                quarterlyDiscountPercent: 5,
-                annualDiscountPercent: 25,
-                biennialDiscountPercent: 29,
-                quarterlyPriceMzn: 630,
-                annualPriceMzn: 1989,
-                biennialPriceMzn: 3765,
+                biweeklyDiscountPercent: 2,
+                monthlyDiscountPercent: 19,
+                quarterlyDiscountPercent: 17,
+                annualDiscountPercent: 31,
                 maxTradingAccounts: 3,
                 monthlyBacktestsLimit: 0,
                 aiDailyCredits: 100,
@@ -313,16 +352,21 @@ describe('Subscription plans catalog, Basic credits & 3-account cap', () => {
             {
                 id: 'pro-1',
                 tier: 'PRO',
+                weeklyPrice: 9.99,
+                biweeklyPrice: 15.99,
                 monthlyPrice: 24.99, // Custom admin price
-                compareAtPrice: 24.99,
+                quarterlyPrice: 64.99,
+                annualPrice: 229.99,
+                weeklyPriceMzn: 739.26,
+                biweeklyPriceMzn: 1183.26,
+                monthlyPriceMzn: 1849.26,
+                quarterlyPriceMzn: 4809.26,
+                annualPriceMzn: 17019.26,
                 usdToMznRate: 74,
-                monthlyDiscountPercent: 0,
-                quarterlyDiscountPercent: 12,
-                annualDiscountPercent: 30,
-                biennialDiscountPercent: 40,
-                quarterlyPriceMzn: 4880,
-                annualPriceMzn: 15532,
-                biennialPriceMzn: 26629,
+                biweeklyDiscountPercent: 2,
+                monthlyDiscountPercent: 19,
+                quarterlyDiscountPercent: 13,
+                annualDiscountPercent: 23,
                 maxTradingAccounts: -1,
                 monthlyBacktestsLimit: 10,
                 aiDailyCredits: 1500,
@@ -334,16 +378,21 @@ describe('Subscription plans catalog, Basic credits & 3-account cap', () => {
             {
                 id: 'premium-1',
                 tier: 'PREMIUM',
-                monthlyPrice: 39.99,
-                compareAtPrice: 39.99,
+                weeklyPrice: 12.99,
+                biweeklyPrice: 19.99,
+                monthlyPrice: 29.99,
+                quarterlyPrice: 74.99,
+                annualPrice: 259.99,
+                weeklyPriceMzn: 961.26,
+                biweeklyPriceMzn: 1479.26,
+                monthlyPriceMzn: 2219.26,
+                quarterlyPriceMzn: 5549.26,
+                annualPriceMzn: 19239.26,
                 usdToMznRate: 74,
-                monthlyDiscountPercent: 20,
-                quarterlyDiscountPercent: 19,
-                annualDiscountPercent: 49,
-                biennialDiscountPercent: 51,
-                quarterlyPriceMzn: 7190,
-                annualPriceMzn: 18106,
-                biennialPriceMzn: 34791,
+                biweeklyDiscountPercent: 2,
+                monthlyDiscountPercent: 19,
+                quarterlyDiscountPercent: 17,
+                annualDiscountPercent: 28,
                 maxTradingAccounts: -1,
                 monthlyBacktestsLimit: 100,
                 aiDailyCredits: 4000,
@@ -384,34 +433,12 @@ describe('Subscription plans catalog, Basic credits & 3-account cap', () => {
 
         await service.seedDefaultPlans();
         const activePlans = await service.getActivePlans();
-        const [basic, pro, premium] = activePlans;
+        const pro = activePlans.find((p) => p.tier === 'PRO')!;
 
-        // BASIC & PREMIUM had inverted discounts (20% > 5%/19%) -> healed to strictly monotonic defaults
-        expect(basic.monthlyDiscountPercent).toBe(0);
-        expect(basic.quarterlyDiscountPercent).toBe(10);
-        expect(basic.annualDiscountPercent).toBe(25);
-        expect(basic.biennialDiscountPercent).toBe(30);
-
-        expect(premium.monthlyDiscountPercent).toBe(0);
-        expect(premium.quarterlyDiscountPercent).toBe(20);
-        expect(premium.annualDiscountPercent).toBe(49);
-        expect(premium.biennialDiscountPercent).toBe(55);
-
-        // PRO already had valid Admin custom price & non-inverted discounts -> preserved untouched!
+        expect(pro.weeklyPrice).toBe(9.99);
+        expect(pro.biweeklyPrice).toBe(15.99);
         expect(pro.monthlyPrice).toBe(24.99);
-        expect(pro.quarterlyDiscountPercent).toBe(12);
-        expect(pro.annualDiscountPercent).toBe(30);
-        expect(pro.biennialDiscountPercent).toBe(40);
-
-        // Effective per-month USD decreases monotonically across all 4 cycles for every tier
-        for (const plan of activePlans) {
-            const m1 = service.getAmountUsd(plan as any, 'MONTHLY' as any);
-            const m3 = service.getAmountUsd(plan as any, 'QUARTERLY' as any) / 3;
-            const m12 = service.getAmountUsd(plan as any, 'YEARLY' as any) / 12;
-            const m24 = service.getAmountUsd(plan as any, 'BIENNIAL' as any) / 24;
-            expect(m1).toBeGreaterThan(m3);
-            expect(m3).toBeGreaterThan(m12);
-            expect(m12).toBeGreaterThan(m24);
-        }
+        expect(pro.quarterlyPrice).toBe(64.99);
+        expect(pro.annualPrice).toBe(229.99);
     });
 });

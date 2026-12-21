@@ -25,8 +25,8 @@ export class CreateManualInvoiceDto {
     @MaxLength(40)
     tier: string;
 
-    @IsIn(['MONTHLY', 'QUARTERLY', 'YEARLY', 'BIENNIAL'])
-    cycle: 'MONTHLY' | 'QUARTERLY' | 'YEARLY' | 'BIENNIAL';
+    @IsIn(['WEEKLY', 'BIWEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'])
+    cycle: 'WEEKLY' | 'BIWEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'YEARLY';
 
     @IsOptional()
     @Type(() => Number)

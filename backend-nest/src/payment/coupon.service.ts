@@ -833,7 +833,7 @@ export class CouponService {
                   new Set(
                       dto.allowedBillingCycles
                           .map((c) => String(c).trim().toUpperCase())
-                          .filter((c) => ['MONTHLY', 'QUARTERLY', 'YEARLY', 'BIENNIAL'].includes(c)),
+                          .filter((c) => ['WEEKLY', 'BIWEEKLY', 'MONTHLY', 'QUARTERLY', 'YEARLY'].includes(c)),
                   ),
               )
             : [];

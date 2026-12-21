@@ -22,9 +22,12 @@ export enum SubscriptionStatus {
 }
 
 export enum SubscriptionCycle {
+    WEEKLY = 'WEEKLY',
+    BIWEEKLY = 'BIWEEKLY',
     MONTHLY = 'MONTHLY',
     QUARTERLY = 'QUARTERLY',
     YEARLY = 'YEARLY',
+    /** @deprecated Kept strictly for reading historical DB rows. */
     BIENNIAL = 'BIENNIAL',
 }
 

@@ -1,24 +1,30 @@
 export type WorkspacePlanTier = 'BASIC' | 'PRO' | 'PREMIUM';
-export type WorkspaceBillingCycle = 'MONTHLY' | 'QUARTERLY' | 'YEARLY' | 'BIENNIAL';
+export type WorkspaceBillingCycle = 'WEEKLY' | 'BIWEEKLY' | 'MONTHLY' | 'QUARTERLY' | 'YEARLY';
 
 export const WORKSPACE_BILLING_CYCLES: WorkspaceBillingCycle[] = [
+    'WEEKLY',
+    'BIWEEKLY',
     'MONTHLY',
     'QUARTERLY',
     'YEARLY',
-    'BIENNIAL',
 ];
 
 export interface WorkspacePlanConfig {
     id: string;
     tier: WorkspacePlanTier | string;
+    weeklyPrice?: number | null;
+    biweeklyPrice?: number | null;
     monthlyPrice: number;
+    quarterlyPrice?: number | null;
+    annualPrice?: number | null;
     annualMonthlyPrice?: number | null;
     compareAtPrice?: number | null;
     promoDiscountPercent?: number;
+    biweeklyDiscountPercent?: number;
     monthlyDiscountPercent: number;
     quarterlyDiscountPercent: number;
     annualDiscountPercent: number;
-    biennialDiscountPercent: number;
+    biennialDiscountPercent?: number;
     maxTradingAccounts?: number;
     monthlyBacktestsLimit?: number;
     trialEnabled: boolean;
@@ -30,6 +36,7 @@ export interface WorkspacePlanConfig {
 
 export interface CyclePricingBreakdown {
     cycle: WorkspaceBillingCycle;
+    days: number;
     months: number;
     baseMonthlyUsd: number;
     effectiveMonthlyUsd: number;
@@ -52,19 +59,56 @@ export function normalizeBillingCycle(
     fallback: WorkspaceBillingCycle = 'MONTHLY',
 ): WorkspaceBillingCycle {
     const clean = String(rawCycle || '').trim().toUpperCase();
-    if (clean === 'MONTHLY' || clean === 'QUARTERLY' || clean === 'YEARLY' || clean === 'BIENNIAL') {
+    if (
+        clean === 'WEEKLY' ||
+        clean === 'BIWEEKLY' ||
+        clean === 'MONTHLY' ||
+        clean === 'QUARTERLY' ||
+        clean === 'YEARLY'
+    ) {
         return clean;
     }
     if (clean === 'ANNUAL') return 'YEARLY';
+    if (clean === '7D' || clean === 'SEMANAL') return 'WEEKLY';
+    if (clean === '14D' || clean === 'BISEMANAL' || clean === 'BISSEMANAL') return 'BIWEEKLY';
     return fallback;
+}
+
+export function getCycleDays(cycle: WorkspaceBillingCycle | string): number {
+    const normalized = normalizeBillingCycle(cycle);
+    if (normalized === 'WEEKLY') return 7;
+    if (normalized === 'BIWEEKLY') return 14;
+    if (normalized === 'QUARTERLY') return 90;
+    if (normalized === 'YEARLY') return 365;
+    return 30;
 }
 
 export function getCycleMonths(cycle: WorkspaceBillingCycle | string): number {
     const normalized = normalizeBillingCycle(cycle);
-    if (normalized === 'BIENNIAL') return 24;
+    if (normalized === 'WEEKLY') return 7 / 30;
+    if (normalized === 'BIWEEKLY') return 14 / 30;
     if (normalized === 'YEARLY') return 12;
     if (normalized === 'QUARTERLY') return 3;
     return 1;
+}
+
+export function getCycleUnitLabel(
+    cycle: WorkspaceBillingCycle | string,
+    isEn: boolean,
+): string {
+    const normalized = normalizeBillingCycle(cycle);
+    if (isEn) {
+        if (normalized === 'WEEKLY') return '/ 7 days';
+        if (normalized === 'BIWEEKLY') return '/ 14 days';
+        if (normalized === 'QUARTERLY') return '/ 3 mo';
+        if (normalized === 'YEARLY') return '/ yr';
+        return '/ mo';
+    }
+    if (normalized === 'WEEKLY') return '/ 7 dias';
+    if (normalized === 'BIWEEKLY') return '/ 14 dias';
+    if (normalized === 'QUARTERLY') return '/ 3 meses';
+    if (normalized === 'YEARLY') return '/ ano';
+    return '/ mês';
 }
 
 export function getCycleDisplayLabel(
@@ -75,26 +119,30 @@ export function getCycleDisplayLabel(
     const normalized = normalizeBillingCycle(cycle);
     if (compact) {
         if (isEn) {
-            if (normalized === 'BIENNIAL') return 'Biennial (2Y)';
+            if (normalized === 'WEEKLY') return '7 days';
+            if (normalized === 'BIWEEKLY') return '14 days';
             if (normalized === 'YEARLY') return 'Annual';
             if (normalized === 'QUARTERLY') return 'Quarterly';
             return 'Monthly';
         }
-        if (normalized === 'BIENNIAL') return 'Bianual (2A)';
+        if (normalized === 'WEEKLY') return '7 dias';
+        if (normalized === 'BIWEEKLY') return '14 dias';
         if (normalized === 'YEARLY') return 'Anual';
         if (normalized === 'QUARTERLY') return 'Trimestral';
         return 'Mensal';
     }
     if (isEn) {
-        if (normalized === 'BIENNIAL') return 'Biennial Billing (24m)';
+        if (normalized === 'WEEKLY') return 'Weekly Access (7 days)';
+        if (normalized === 'BIWEEKLY') return 'Biweekly Access (14 days)';
         if (normalized === 'YEARLY') return 'Annual Billing (12m)';
         if (normalized === 'QUARTERLY') return 'Quarterly Billing (3m)';
-        return 'Monthly Billing';
+        return 'Monthly Billing (30 days)';
     }
-    if (normalized === 'BIENNIAL') return 'Cobrança Bianual (24 meses)';
+    if (normalized === 'WEEKLY') return 'Acesso Semanal (7 dias)';
+    if (normalized === 'BIWEEKLY') return 'Acesso Bissemanal (14 dias)';
     if (normalized === 'YEARLY') return 'Cobrança Anual (12 meses)';
     if (normalized === 'QUARTERLY') return 'Cobrança Trimestral (3 meses)';
-    return 'Cobrança Mensal';
+    return 'Cobrança Mensal (30 dias)';
 }
 
 export function getDefaultCreditsForTier(tier: string): number {
@@ -203,14 +251,19 @@ export const FALLBACK_WORKSPACE_PLANS: WorkspacePlanConfig[] = [
     {
         id: 'fallback-basic',
         tier: 'BASIC',
-        monthlyPrice: 2.99,
-        annualMonthlyPrice: 2.24,
-        compareAtPrice: 2.99,
-        promoDiscountPercent: 25,
-        monthlyDiscountPercent: 0,
-        quarterlyDiscountPercent: 10,
-        annualDiscountPercent: 25,
-        biennialDiscountPercent: 30,
+        weeklyPrice: 4.99,
+        biweeklyPrice: 7.99,
+        monthlyPrice: 11.99,
+        quarterlyPrice: 29.99,
+        annualPrice: 99.99,
+        annualMonthlyPrice: 8.33,
+        compareAtPrice: 14.8,
+        promoDiscountPercent: 31,
+        biweeklyDiscountPercent: 2,
+        monthlyDiscountPercent: 19,
+        quarterlyDiscountPercent: 17,
+        annualDiscountPercent: 31,
+        biennialDiscountPercent: 31,
         maxTradingAccounts: 3,
         monthlyBacktestsLimit: 1,
         trialEnabled: true,
@@ -220,14 +273,19 @@ export const FALLBACK_WORKSPACE_PLANS: WorkspacePlanConfig[] = [
     {
         id: 'fallback-pro',
         tier: 'PRO',
+        weeklyPrice: 7.99,
+        biweeklyPrice: 12.99,
         monthlyPrice: 19.99,
-        annualMonthlyPrice: 12.99,
-        compareAtPrice: 19.99,
-        promoDiscountPercent: 35,
-        monthlyDiscountPercent: 0,
-        quarterlyDiscountPercent: 15,
-        annualDiscountPercent: 35,
-        biennialDiscountPercent: 45,
+        quarterlyPrice: 53.99,
+        annualPrice: 199.99,
+        annualMonthlyPrice: 16.67,
+        compareAtPrice: 24.68,
+        promoDiscountPercent: 19,
+        biweeklyDiscountPercent: 2,
+        monthlyDiscountPercent: 19,
+        quarterlyDiscountPercent: 10,
+        annualDiscountPercent: 17,
+        biennialDiscountPercent: 17,
         maxTradingAccounts: -1,
         monthlyBacktestsLimit: 10,
         trialEnabled: true,
@@ -237,14 +295,19 @@ export const FALLBACK_WORKSPACE_PLANS: WorkspacePlanConfig[] = [
     {
         id: 'fallback-premium',
         tier: 'PREMIUM',
-        monthlyPrice: 39.99,
-        annualMonthlyPrice: 20.39,
-        compareAtPrice: 39.99,
-        promoDiscountPercent: 49,
-        monthlyDiscountPercent: 0,
-        quarterlyDiscountPercent: 20,
-        annualDiscountPercent: 49,
-        biennialDiscountPercent: 55,
+        weeklyPrice: 12.99,
+        biweeklyPrice: 19.99,
+        monthlyPrice: 29.99,
+        quarterlyPrice: 74.99,
+        annualPrice: 259.99,
+        annualMonthlyPrice: 21.67,
+        compareAtPrice: 37.02,
+        promoDiscountPercent: 28,
+        biweeklyDiscountPercent: 2,
+        monthlyDiscountPercent: 19,
+        quarterlyDiscountPercent: 17,
+        annualDiscountPercent: 28,
+        biennialDiscountPercent: 28,
         maxTradingAccounts: -1,
         monthlyBacktestsLimit: 100,
         trialEnabled: true,
@@ -262,8 +325,8 @@ const FALLBACK_BY_TIER: Record<WorkspacePlanTier, WorkspacePlanConfig> = {
 const CANONICAL_ORDER: WorkspacePlanTier[] = ['BASIC', 'PRO', 'PREMIUM'];
 
 /**
- * Resolves the configured discount percentage for a plan & billing cycle,
- * respecting explicit 0% values and falling back to tier-specific defaults only when absent.
+ * Resolves the configured anchor discount percentage for a plan & billing cycle.
+ * NOTE: stated plan prices are ALREADY the final discounted payable prices.
  */
 export function getCycleDiscountPercent(
     plan: Partial<WorkspacePlanConfig> | null | undefined,
@@ -279,63 +342,151 @@ export function getCycleDiscountPercent(
         return Number.isFinite(parsed) ? Math.max(0, Math.min(90, parsed)) : fb;
     };
 
+    if (cycle === 'WEEKLY') return 0;
+    if (cycle === 'BIWEEKLY') {
+        return Math.min(2, pickNumeric(plan?.biweeklyDiscountPercent, fallback.biweeklyDiscountPercent ?? 2));
+    }
     if (cycle === 'MONTHLY') {
         return pickNumeric(plan?.monthlyDiscountPercent, fallback.monthlyDiscountPercent);
     }
     if (cycle === 'QUARTERLY') {
         return pickNumeric(plan?.quarterlyDiscountPercent, fallback.quarterlyDiscountPercent);
     }
-    if (cycle === 'BIENNIAL') {
-        return pickNumeric(plan?.biennialDiscountPercent, fallback.biennialDiscountPercent);
-    }
     return pickNumeric(plan?.annualDiscountPercent, fallback.annualDiscountPercent);
 }
 
 /**
- * Single source of truth mirroring backend `SubscriptionService.getAmountUsd`
- * so Pricing Modal, Checkout Summary, and Payment Gateways always compute identical USD totals.
+ * Single source of truth mirroring backend `SubscriptionService.getAmountUsd`.
+ * All listed cycle prices are FINAL payable totals; discountPercent & subtotalUsd
+ * represent the strikethrough price-reduction anchor without double-discounting.
  */
 export function calculatePlanCyclePricing(
     plan: Partial<WorkspacePlanConfig> | null | undefined,
     rawCycle: WorkspaceBillingCycle | string,
 ): CyclePricingBreakdown {
     const cycle = normalizeBillingCycle(rawCycle);
+    const days = getCycleDays(cycle);
     const months = getCycleMonths(cycle);
     const tier = normalizeWorkspaceTierClient(plan?.tier) ?? 'BASIC';
     const fallback = FALLBACK_BY_TIER[tier];
 
-    const rawBase = Number(plan?.monthlyPrice);
-    const baseMonthlyUsd = Number(
-        (Number.isFinite(rawBase) && rawBase > 0 ? rawBase : fallback.monthlyPrice).toFixed(2),
+    const round2 = (v: number) => Number(v.toFixed(2));
+
+    const rawMonthly = Number(plan?.monthlyPrice);
+    const monthlyPrice = round2(
+        Number.isFinite(rawMonthly) && rawMonthly > 0 ? rawMonthly : fallback.monthlyPrice,
     );
-    const subtotalUsd = Number((baseMonthlyUsd * months).toFixed(2));
 
-    let discountPercent = getCycleDiscountPercent(plan, cycle);
-    let effectiveMonthlyUsd: number;
-
-    if (cycle === 'YEARLY' && discountPercent === 0) {
-        const explicitAnnualMonthly = Number(plan?.annualMonthlyPrice || 0);
-        if (
-            Number.isFinite(explicitAnnualMonthly) &&
-            explicitAnnualMonthly > 0 &&
-            explicitAnnualMonthly < baseMonthlyUsd
-        ) {
-            effectiveMonthlyUsd = Number(explicitAnnualMonthly.toFixed(2));
-            discountPercent = Math.round((1 - effectiveMonthlyUsd / baseMonthlyUsd) * 100);
-        } else {
-            effectiveMonthlyUsd = baseMonthlyUsd;
-        }
-    } else {
-        effectiveMonthlyUsd = Number((baseMonthlyUsd * (1 - discountPercent / 100)).toFixed(2));
+    if (cycle === 'WEEKLY') {
+        const rawWeekly = Number(plan?.weeklyPrice);
+        const totalUsd = round2(
+            Number.isFinite(rawWeekly) && rawWeekly > 0
+                ? rawWeekly
+                : (fallback.weeklyPrice ?? monthlyPrice * 0.42),
+        );
+        return {
+            cycle,
+            days,
+            months,
+            baseMonthlyUsd: monthlyPrice,
+            effectiveMonthlyUsd: totalUsd,
+            subtotalUsd: totalUsd,
+            totalUsd,
+            discountUsd: 0,
+            discountPercent: 0,
+        };
     }
 
-    const totalUsd = Number((effectiveMonthlyUsd * months).toFixed(2));
-    const discountUsd = Math.max(0, Number((subtotalUsd - totalUsd).toFixed(2)));
+    if (cycle === 'BIWEEKLY') {
+        const rawBiweekly = Number(plan?.biweeklyPrice);
+        const totalUsd = round2(
+            Number.isFinite(rawBiweekly) && rawBiweekly > 0
+                ? rawBiweekly
+                : (fallback.biweeklyPrice ?? monthlyPrice * 0.67),
+        );
+        const discountPercent = Math.min(2, getCycleDiscountPercent(plan, 'BIWEEKLY'));
+        const subtotalUsd =
+            discountPercent > 0 ? round2(totalUsd / (1 - discountPercent / 100)) : totalUsd;
+        const discountUsd = Math.max(0, round2(subtotalUsd - totalUsd));
+        return {
+            cycle,
+            days,
+            months,
+            baseMonthlyUsd: monthlyPrice,
+            effectiveMonthlyUsd: totalUsd,
+            subtotalUsd,
+            totalUsd,
+            discountUsd,
+            discountPercent,
+        };
+    }
+
+    if (cycle === 'MONTHLY') {
+        const totalUsd = monthlyPrice;
+        const discountPercent = getCycleDiscountPercent(plan, 'MONTHLY');
+        const subtotalUsd =
+            discountPercent > 0 ? round2(totalUsd / (1 - discountPercent / 100)) : totalUsd;
+        const discountUsd = Math.max(0, round2(subtotalUsd - totalUsd));
+        return {
+            cycle,
+            days,
+            months,
+            baseMonthlyUsd: monthlyPrice,
+            effectiveMonthlyUsd: totalUsd,
+            subtotalUsd,
+            totalUsd,
+            discountUsd,
+            discountPercent,
+        };
+    }
+
+    if (cycle === 'QUARTERLY') {
+        const rawQuarterly = Number(plan?.quarterlyPrice);
+        const totalUsd = round2(
+            Number.isFinite(rawQuarterly) && rawQuarterly > 0
+                ? rawQuarterly
+                : (fallback.quarterlyPrice ?? monthlyPrice * 3 * (1 - getCycleDiscountPercent(plan, 'QUARTERLY') / 100)),
+        );
+        const subtotalUsd = round2(Math.ceil(monthlyPrice) * 3);
+        const discountUsd = Math.max(0, round2(subtotalUsd - totalUsd));
+        const discountPercent =
+            subtotalUsd > totalUsd
+                ? Math.round(((subtotalUsd - totalUsd) / subtotalUsd) * 100)
+                : 0;
+        const effectiveMonthlyUsd = round2(totalUsd / 3);
+        return {
+            cycle,
+            days,
+            months,
+            baseMonthlyUsd: monthlyPrice,
+            effectiveMonthlyUsd,
+            subtotalUsd,
+            totalUsd,
+            discountUsd,
+            discountPercent,
+        };
+    }
+
+    // YEARLY (12 months) — anchor is ceil(monthlyPrice) * 12 ($144, $240, $360)
+    const rawAnnual = Number(plan?.annualPrice);
+    const totalUsd = round2(
+        Number.isFinite(rawAnnual) && rawAnnual > 0
+            ? rawAnnual
+            : (fallback.annualPrice ?? monthlyPrice * 12 * (1 - getCycleDiscountPercent(plan, 'YEARLY') / 100)),
+    );
+    const subtotalUsd = round2(Math.ceil(monthlyPrice) * 12);
+    const discountUsd = Math.max(0, round2(subtotalUsd - totalUsd));
+    const discountPercent =
+        subtotalUsd > totalUsd
+            ? Math.round(((subtotalUsd - totalUsd) / subtotalUsd) * 100)
+            : 0;
+    const effectiveMonthlyUsd = round2(totalUsd / 12);
 
     return {
         cycle,
+        days,
         months,
-        baseMonthlyUsd,
+        baseMonthlyUsd: monthlyPrice,
         effectiveMonthlyUsd,
         subtotalUsd,
         totalUsd,
@@ -370,69 +521,74 @@ function buildNormalizedTierPlan(
             ? 100
             : rawCredits;
 
-    const isLegacyOverpricedBasic = tier === 'BASIC' && Number(source.monthlyPrice) >= 8;
-    const monthlyPrice = isLegacyOverpricedBasic
-        ? fallback.monthlyPrice
-        : Number(source.monthlyPrice || fallback.monthlyPrice);
+    const hasExplicitMultiCycle =
+        source.weeklyPrice !== null &&
+        source.weeklyPrice !== undefined &&
+        Number(source.weeklyPrice) > 0 &&
+        source.biweeklyPrice !== null &&
+        source.biweeklyPrice !== undefined &&
+        Number(source.biweeklyPrice) > 0 &&
+        source.quarterlyPrice !== null &&
+        source.quarterlyPrice !== undefined &&
+        Number(source.quarterlyPrice) > 0 &&
+        source.annualPrice !== null &&
+        source.annualPrice !== undefined &&
+        Number(source.annualPrice) > 0;
+
+    const weeklyPrice = hasExplicitMultiCycle ? Number(source.weeklyPrice) : fallback.weeklyPrice;
+    const biweeklyPrice = hasExplicitMultiCycle
+        ? Number(source.biweeklyPrice)
+        : fallback.biweeklyPrice;
+    const monthlyPrice = hasExplicitMultiCycle
+        ? Number(source.monthlyPrice || fallback.monthlyPrice)
+        : fallback.monthlyPrice;
+    const quarterlyPrice = hasExplicitMultiCycle
+        ? Number(source.quarterlyPrice)
+        : fallback.quarterlyPrice;
+    const annualPrice = hasExplicitMultiCycle ? Number(source.annualPrice) : fallback.annualPrice;
 
     const maxAccounts =
         tier === 'BASIC'
             ? Math.max(3, Number(source.maxTradingAccounts ?? 3))
             : Number(source.maxTradingAccounts ?? fallback.maxTradingAccounts ?? -1);
 
-    const rawMonthlyDisc = Number(
-        source.monthlyDiscountPercent ?? fallback.monthlyDiscountPercent,
-    );
-    const rawQuarterlyDisc = Number(
-        source.quarterlyDiscountPercent ?? fallback.quarterlyDiscountPercent,
-    );
-    const rawAnnualDisc = Number(
-        source.annualDiscountPercent ?? fallback.annualDiscountPercent,
-    );
-    const rawBiennialDisc = Number(
-        source.biennialDiscountPercent ?? fallback.biennialDiscountPercent,
-    );
-
-    // Guard against legacy inverted discount rows (e.g. Monthly 20% > Quarterly 5%)
-    const hasInvertedLegacyDiscounts =
-        rawMonthlyDisc > rawQuarterlyDisc ||
-        rawQuarterlyDisc > rawAnnualDisc ||
-        rawAnnualDisc > rawBiennialDisc;
-
-    const useFallbackDiscounts = isLegacyOverpricedBasic || hasInvertedLegacyDiscounts;
+    const biweeklyDiscountPercent = hasExplicitMultiCycle
+        ? Math.min(2, Number(source.biweeklyDiscountPercent ?? fallback.biweeklyDiscountPercent ?? 2))
+        : (fallback.biweeklyDiscountPercent ?? 2);
+    const monthlyDiscountPercent = hasExplicitMultiCycle
+        ? Number(source.monthlyDiscountPercent ?? fallback.monthlyDiscountPercent)
+        : fallback.monthlyDiscountPercent;
+    const quarterlyDiscountPercent = hasExplicitMultiCycle
+        ? Number(source.quarterlyDiscountPercent ?? fallback.quarterlyDiscountPercent)
+        : fallback.quarterlyDiscountPercent;
+    const annualDiscountPercent = hasExplicitMultiCycle
+        ? Number(source.annualDiscountPercent ?? fallback.annualDiscountPercent)
+        : fallback.annualDiscountPercent;
 
     return {
         id: String(source.id || fallback.id),
         tier,
+        weeklyPrice,
+        biweeklyPrice,
         monthlyPrice,
-        annualMonthlyPrice: useFallbackDiscounts
-            ? Number((monthlyPrice * (1 - fallback.annualDiscountPercent / 100)).toFixed(2))
-            : source.annualMonthlyPrice !== null && source.annualMonthlyPrice !== undefined
-              ? Number(source.annualMonthlyPrice)
-              : Number((monthlyPrice * (1 - rawAnnualDisc / 100)).toFixed(2)),
-        compareAtPrice:
-            isLegacyOverpricedBasic || (Number(source.compareAtPrice || 0) >= 8 && tier === 'BASIC')
-                ? fallback.compareAtPrice
-                : source.compareAtPrice !== null && source.compareAtPrice !== undefined
-                  ? Number(source.compareAtPrice)
-                  : monthlyPrice,
+        quarterlyPrice,
+        annualPrice,
+        annualMonthlyPrice: Number(((annualPrice ?? fallback.annualPrice ?? 0) / 12).toFixed(2)),
+        compareAtPrice: hasExplicitMultiCycle
+            ? source.compareAtPrice !== null && source.compareAtPrice !== undefined
+                ? Number(source.compareAtPrice)
+                : fallback.compareAtPrice
+            : fallback.compareAtPrice,
         promoDiscountPercent: Number(
-            useFallbackDiscounts
-                ? fallback.promoDiscountPercent
-                : (source.promoDiscountPercent ?? fallback.promoDiscountPercent ?? 0),
+            hasExplicitMultiCycle
+                ? (source.promoDiscountPercent ?? fallback.promoDiscountPercent ?? 0)
+                : (fallback.promoDiscountPercent ?? 0),
         ),
-        monthlyDiscountPercent: useFallbackDiscounts
-            ? fallback.monthlyDiscountPercent
-            : rawMonthlyDisc,
-        quarterlyDiscountPercent: useFallbackDiscounts
-            ? fallback.quarterlyDiscountPercent
-            : rawQuarterlyDisc,
-        annualDiscountPercent: useFallbackDiscounts
-            ? fallback.annualDiscountPercent
-            : rawAnnualDisc,
-        biennialDiscountPercent: useFallbackDiscounts
-            ? fallback.biennialDiscountPercent
-            : rawBiennialDisc,
+        biweeklyDiscountPercent,
+        monthlyDiscountPercent,
+        quarterlyDiscountPercent,
+        annualDiscountPercent,
+        biennialDiscountPercent: annualDiscountPercent,
         maxTradingAccounts: maxAccounts,
         monthlyBacktestsLimit: Number(
             source.monthlyBacktestsLimit ?? fallback.monthlyBacktestsLimit ?? 0,
@@ -459,8 +615,7 @@ export function normalizeSingleWorkspacePlan(
 }
 
 /**
- * Deduplicates legacy tiers (e.g. duplicate $9/$10 BASIC/BASICO rows) so only one
- * BASIC ($2.99 / 100 AI credits / 3 accounts), PRO, and PREMIUM plan exist,
+ * Deduplicates legacy tiers so only one BASIC, PRO, and PREMIUM plan exist,
  * with locale-strict descriptions and feature labels.
  */
 export function normalizeWorkspacePlansCatalog(

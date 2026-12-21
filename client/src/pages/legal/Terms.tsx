@@ -85,7 +85,7 @@ export const Terms = () => {
                     <section id="billing" className="scroll-mt-28 space-y-2">
                         <h2 className="text-lg font-bold text-fg">5. Billing, Renewals &amp; Broker APIs</h2>
                         <p>
-                            Subscriptions bill according to your chosen cycle (Monthly, Quarterly, Yearly, or Biennial) and are governed by our{' '}
+                            Subscriptions bill according to your chosen cycle (Weekly 7 days, Biweekly 14 days, Monthly, Quarterly, or Yearly) and are governed by our{' '}
                             <Link to="/refund-policy" className="font-semibold text-emerald-400 hover:underline">
                                 Refund Policy
                             </Link>. You warrant legal authorization to import trade executions from connected brokers or prop firms.
@@ -141,7 +141,7 @@ export const Terms = () => {
                     <section id="billing" className="scroll-mt-28 space-y-2">
                         <h2 className="text-lg font-bold text-fg">5. Assinaturas Recorrentes e APIs de Corretoras</h2>
                         <p>
-                            Os planos são cobrados conforme o ciclo selecionado (Mensal, Trimestral, Anual ou Bianual) e seguem nossa{' '}
+                            Os planos são cobrados conforme o ciclo selecionado (Semanal 7 dias, Bissemanal 14 dias, Mensal, Trimestral ou Anual) e seguem nossa{' '}
                             <Link to="/refund-policy" className="font-semibold text-emerald-400 hover:underline">
                                 Política de Reembolso
                             </Link>. O Usuário garante possuir autorização legítima para importar dados das contas conectadas.

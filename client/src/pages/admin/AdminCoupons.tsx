@@ -114,10 +114,11 @@ const AUDIENCE_OPTIONS: Array<{ value: CouponAudienceRule; label: string }> = [
 ];
 
 const CYCLE_OPTIONS = [
-    { value: 'MONTHLY', label: 'Mensal' },
-    { value: 'QUARTERLY', label: 'Trimestral' },
-    { value: 'YEARLY', label: 'Anual' },
-    { value: 'BIENNIAL', label: 'Bianual' },
+    { value: 'WEEKLY', label: 'Semanal (7d)' },
+    { value: 'BIWEEKLY', label: 'Bissemanal (14d)' },
+    { value: 'MONTHLY', label: 'Mensal (30d)' },
+    { value: 'QUARTERLY', label: 'Trimestral (3m)' },
+    { value: 'YEARLY', label: 'Anual (12m)' },
 ];
 
 const TIER_OPTIONS = ['BASIC', 'PRO', 'PREMIUM'];

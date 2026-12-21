@@ -24,8 +24,20 @@ export class SubscriptionPlanConfig {
     @Column('simple-json', { nullable: true })
     features: string[];
 
+    @Column('decimal', { precision: 10, scale: 2, nullable: true })
+    weeklyPrice: number | null;
+
+    @Column('decimal', { precision: 10, scale: 2, nullable: true })
+    biweeklyPrice: number | null;
+
     @Column('decimal', { precision: 10, scale: 2 })
     monthlyPrice: number;
+
+    @Column('decimal', { precision: 10, scale: 2, nullable: true })
+    quarterlyPrice: number | null;
+
+    @Column('decimal', { precision: 10, scale: 2, nullable: true })
+    annualPrice: number | null;
 
     @Column('decimal', { precision: 10, scale: 2, nullable: true })
     annualMonthlyPrice: number | null;
@@ -35,6 +47,12 @@ export class SubscriptionPlanConfig {
 
     @Column('int', { default: 35 })
     promoDiscountPercent: number;
+
+    @Column('decimal', { precision: 10, scale: 2, nullable: true })
+    weeklyPriceMzn: number | null;
+
+    @Column('decimal', { precision: 10, scale: 2, nullable: true })
+    biweeklyPriceMzn: number | null;
 
     @Column('decimal', { precision: 10, scale: 2, nullable: true })
     monthlyPriceMzn: number | null;
@@ -51,13 +69,16 @@ export class SubscriptionPlanConfig {
     @Column('decimal', { precision: 10, scale: 2, default: 74 })
     usdToMznRate: number;
 
-    @Column('int', { default: 0 })
+    @Column('int', { default: 2 })
+    biweeklyDiscountPercent: number;
+
+    @Column('int', { default: 19 })
     monthlyDiscountPercent: number;
 
-    @Column('int', { default: 10 })
+    @Column('int', { default: 17 })
     quarterlyDiscountPercent: number;
 
-    @Column('int', { default: 25 })
+    @Column('int', { default: 31 })
     annualDiscountPercent: number;
 
     @Column('int', { default: 30 })

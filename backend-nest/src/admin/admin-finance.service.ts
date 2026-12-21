@@ -475,6 +475,8 @@ export class AdminFinanceService implements OnModuleInit {
         if (c === 'BIENNIAL') return 24;
         if (c === 'YEARLY' || c === 'ANNUAL') return 12;
         if (c === 'QUARTERLY') return 3;
+        if (c === 'BIWEEKLY') return 14 / 30;
+        if (c === 'WEEKLY') return 7 / 30;
         return 1;
     }
 
@@ -1521,6 +1523,8 @@ export class AdminFinanceService implements OnModuleInit {
         if (sub.cycle === SubscriptionCycle.BIENNIAL) expiry.setFullYear(now.getFullYear() + 2);
         else if (sub.cycle === SubscriptionCycle.YEARLY) expiry.setFullYear(now.getFullYear() + 1);
         else if (sub.cycle === SubscriptionCycle.QUARTERLY) expiry.setMonth(now.getMonth() + 3);
+        else if (sub.cycle === SubscriptionCycle.BIWEEKLY) expiry.setDate(now.getDate() + 14);
+        else if (sub.cycle === SubscriptionCycle.WEEKLY) expiry.setDate(now.getDate() + 7);
         else expiry.setMonth(now.getMonth() + 1);
 
         if (!sub.paymentGateway) {
@@ -1976,10 +1980,11 @@ export class AdminFinanceService implements OnModuleInit {
         ]);
 
         const cycles: Array<{ cycle: SubscriptionCycle; label: string; months: number }> = [
-            { cycle: SubscriptionCycle.MONTHLY, label: 'Mensal', months: 1 },
+            { cycle: SubscriptionCycle.WEEKLY, label: 'Semanal (7d)', months: 7 / 30 },
+            { cycle: SubscriptionCycle.BIWEEKLY, label: 'Bissemanal (14d)', months: 14 / 30 },
+            { cycle: SubscriptionCycle.MONTHLY, label: 'Mensal (30d)', months: 1 },
             { cycle: SubscriptionCycle.QUARTERLY, label: 'Trimestral (3m)', months: 3 },
             { cycle: SubscriptionCycle.YEARLY, label: 'Anual (12m)', months: 12 },
-            { cycle: SubscriptionCycle.BIENNIAL, label: 'Bianual (24m)', months: 24 },
         ];
 
         const planPricingMatrix = plans.map((plan) => ({

@@ -23,7 +23,7 @@ import {
     calculatePlanCyclePricing,
     FALLBACK_WORKSPACE_PLANS,
     getCycleDisplayLabel,
-    getCycleMonths,
+    getCycleUnitLabel,
     getDefaultCreditsForTier,
     getDefaultFeaturesForTier,
     getMaxDiscountForCycle,
@@ -63,7 +63,7 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
     const { locale, setLocale } = useLocale();
     const isEn = locale === 'en';
 
-    const [billingCycle, setBillingCycle] = useState<WorkspaceBillingCycle>('YEARLY');
+    const [billingCycle, setBillingCycle] = useState<WorkspaceBillingCycle>('MONTHLY');
     const [plans, setPlans] = useState<WorkspacePlanConfig[]>(() =>
         normalizeWorkspacePlansCatalog(FALLBACK_WORKSPACE_PLANS, isEn),
     );
@@ -230,7 +230,10 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
     ) => getPlanPricing(plan, cycle).discountPercent;
 
     const getPrice = (plan: WorkspacePlanConfig) =>
-        getPlanPricing(plan, billingCycle).effectiveMonthlyUsd;
+        getPlanPricing(plan, billingCycle).totalUsd;
+
+    const getCompareAtPrice = (plan: WorkspacePlanConfig) =>
+        getPlanPricing(plan, billingCycle).subtotalUsd;
 
     const getCycleTotalUsd = (plan: WorkspacePlanConfig) =>
         getPlanPricing(plan, billingCycle).totalUsd;
@@ -475,18 +478,18 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
     const activeCycleDiscountMeta = getMaxDiscountForCycle(plans, billingCycle);
     const promoBannerText =
         activeCycleDiscountMeta.max > 0
-            ? billingCycle === 'MONTHLY'
+            ? billingCycle === 'BIWEEKLY'
                 ? isEn
-                    ? `Special Offer · ${activeCycleDiscountMeta.uniform ? '' : 'Up to '}${activeCycleDiscountMeta.max}% off monthly plans`
-                    : `Oferta Especial · ${activeCycleDiscountMeta.uniform ? '' : 'Até '}${activeCycleDiscountMeta.max}% de desconto no mensal`
-                : billingCycle === 'QUARTERLY'
+                    ? `14-day flexible access · ${activeCycleDiscountMeta.max}% off applied`
+                    : `Acesso flexível de 14 dias · ${activeCycleDiscountMeta.max}% de desconto aplicado`
+                : billingCycle === 'MONTHLY'
                   ? isEn
-                      ? `Special Offer · ${activeCycleDiscountMeta.uniform ? '' : 'Up to '}${activeCycleDiscountMeta.max}% off quarterly plans`
-                      : `Oferta Especial · ${activeCycleDiscountMeta.uniform ? '' : 'Até '}${activeCycleDiscountMeta.max}% no trimestral`
-                  : billingCycle === 'BIENNIAL'
+                      ? `Special Offer · ${activeCycleDiscountMeta.uniform ? '' : 'Up to '}${activeCycleDiscountMeta.max}% off monthly plans`
+                      : `Oferta Especial · ${activeCycleDiscountMeta.uniform ? '' : 'Até '}${activeCycleDiscountMeta.max}% de desconto no mensal`
+                  : billingCycle === 'QUARTERLY'
                     ? isEn
-                        ? `Special Offer · ${activeCycleDiscountMeta.uniform ? '' : 'Up to '}${activeCycleDiscountMeta.max}% off biennial plans`
-                        : `Oferta Especial · ${activeCycleDiscountMeta.uniform ? '' : 'Até '}${activeCycleDiscountMeta.max}% no bianual`
+                        ? `Special Offer · ${activeCycleDiscountMeta.uniform ? '' : 'Up to '}${activeCycleDiscountMeta.max}% off quarterly plans`
+                        : `Oferta Especial · ${activeCycleDiscountMeta.uniform ? '' : 'Até '}${activeCycleDiscountMeta.max}% no trimestral`
                     : isEn
                       ? `Special Offer · ${activeCycleDiscountMeta.uniform ? '' : 'Up to '}${activeCycleDiscountMeta.max}% off annual plans`
                       : `Oferta Especial · ${activeCycleDiscountMeta.uniform ? '' : 'Até '}${activeCycleDiscountMeta.max}% de desconto no anual`
@@ -613,35 +616,46 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                                     : 'Diário automatizado, créditos mensais de IA, AI Coach e backtesting avançado num único espaço.'}
                             </p>
 
-                            {/* Borderless Billing Cycle Selector */}
-                            <div className="grid grid-cols-2 sm:inline-flex items-center gap-1 w-full sm:w-auto bg-slate-200/75 rounded-2xl sm:rounded-full p-1">
+                            {/* Borderless Billing Cycle Selector (7d, 14d, Monthly ★, Quarterly, Annual) */}
+                            <div className="flex flex-wrap items-center justify-center gap-1 w-full sm:w-auto sm:inline-flex bg-slate-200/75 rounded-2xl sm:rounded-full p-1">
                                 {WORKSPACE_BILLING_CYCLES.map((cycleId) => {
                                     const active = billingCycle === cycleId;
+                                    const isFeatured = cycleId === 'MONTHLY';
                                     const discMeta = getMaxDiscountForCycle(plans, cycleId);
                                     const badgeText =
-                                        discMeta.max > 0
-                                            ? discMeta.uniform
-                                                ? `-${discMeta.max}%`
-                                                : isEn
-                                                  ? `up to -${discMeta.max}%`
-                                                  : `até -${discMeta.max}%`
-                                            : null;
+                                        cycleId === 'BIWEEKLY'
+                                            ? '-2%'
+                                            : discMeta.max > 0
+                                              ? discMeta.uniform || isFeatured
+                                                  ? `-${discMeta.max}%`
+                                                  : isEn
+                                                    ? `up to -${discMeta.max}%`
+                                                    : `até -${discMeta.max}%`
+                                              : null;
                                     return (
                                         <button
                                             key={cycleId}
                                             type="button"
                                             onClick={() => setBillingCycle(cycleId)}
-                                            className={`px-2.5 sm:px-3.5 py-1.5 rounded-xl sm:rounded-full text-[11px] sm:text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1.5 ${
+                                            className={`px-2.5 sm:px-3 py-1.5 rounded-xl sm:rounded-full text-[11px] sm:text-xs font-bold transition-all cursor-pointer flex items-center justify-center gap-1 ${
                                                 active
-                                                    ? 'bg-white text-slate-900 shadow-sm'
-                                                    : 'text-slate-600 hover:text-slate-900'
+                                                    ? isFeatured
+                                                        ? 'bg-emerald-600 text-white shadow-sm'
+                                                        : 'bg-white text-slate-900 shadow-sm'
+                                                    : isFeatured
+                                                      ? 'bg-emerald-50 text-emerald-800 hover:bg-emerald-100'
+                                                      : 'text-slate-600 hover:text-slate-900'
                                             }`}
                                         >
                                             <span>{getCycleDisplayLabel(cycleId, isEn, true)}</span>
                                             {badgeText && (
                                                 <span
                                                     className={`text-[10px] font-extrabold ${
-                                                        active ? 'text-emerald-600' : 'text-emerald-600/85'
+                                                        active && isFeatured
+                                                            ? 'text-emerald-100'
+                                                            : cycleId === 'BIWEEKLY'
+                                                              ? 'text-slate-500'
+                                                              : 'text-emerald-600'
                                                     }`}
                                                 >
                                                     {badgeText}
@@ -690,7 +704,7 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                                             </>
                                         )}
                                     </div>
-                                    {billingCycle !== 'YEARLY' && billingCycle !== 'BIENNIAL' && (
+                                    {billingCycle !== 'YEARLY' && (
                                         <button
                                             type="button"
                                             onClick={() => setBillingCycle('YEARLY')}
@@ -919,9 +933,9 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                                                         </span>
                                                     ) : (
                                                         getDiscountPercent(plan) > 0 &&
-                                                        plan.monthlyPrice > getPrice(plan) && (
+                                                        getCompareAtPrice(plan) > getPrice(plan) && (
                                                             <span className="text-xs font-semibold text-slate-400 line-through font-mono tabular-nums">
-                                                                ${plan.monthlyPrice.toFixed(2)}
+                                                                ${getCompareAtPrice(plan).toFixed(2)}
                                                             </span>
                                                         )
                                                     )}
@@ -947,9 +961,7 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                                                                 ? isEn
                                                                     ? ` / ${tierTrialDays}d`
                                                                     : ` / ${tierTrialDays} dias`
-                                                                : isEn
-                                                                  ? ' /mo'
-                                                                  : ' /mês'}
+                                                                : ` ${getCycleUnitLabel(billingCycle, isEn)}`}
                                                         </span>
                                                     </div>
                                                 </div>
@@ -963,18 +975,21 @@ export const WorkspacePricingModal: React.FC<WorkspacePricingModalProps> = ({
                                                         </span>
                                                     </div>
                                                 ) : (
-                                                    (getDiscountPercent(plan) > 0 || getCycleMonths(billingCycle) > 1) && (
+                                                    (getDiscountPercent(plan) > 0 ||
+                                                        billingCycle === 'QUARTERLY' ||
+                                                        billingCycle === 'YEARLY') && (
                                                         <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1.5">
                                                             {getDiscountPercent(plan) > 0 && (
                                                                 <span className="inline-flex items-center rounded-full bg-rose-50 px-2.5 py-0.5 text-[10px] font-bold text-rose-600 leading-none">
                                                                     {isEn
-                                                                        ? `Save ${getDiscountPercent(plan)}%`
-                                                                        : `Economize ${getDiscountPercent(plan)}%`}
+                                                                        ? `-${getDiscountPercent(plan)}% OFF`
+                                                                        : `-${getDiscountPercent(plan)}% · Poupe $${getPlanPricing(plan).discountUsd.toFixed(2)}`}
                                                                 </span>
                                                             )}
-                                                            {getCycleMonths(billingCycle) > 1 && (
+                                                            {(billingCycle === 'QUARTERLY' ||
+                                                                billingCycle === 'YEARLY') && (
                                                                 <span className="text-[10.5px] text-slate-500 font-mono font-medium">
-                                                                    {`$${getCycleTotalUsd(plan).toFixed(2)}/${getCycleMonths(billingCycle)}m`}
+                                                                    {`$${getPlanPricing(plan).effectiveMonthlyUsd.toFixed(2)}/${isEn ? 'mo' : 'mês'}`}
                                                                 </span>
                                                             )}
                                                         </div>

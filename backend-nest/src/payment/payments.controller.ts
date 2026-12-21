@@ -24,7 +24,11 @@ export class PaymentsController {
                       ? 'Anual'
                       : sub.cycle === 'QUARTERLY'
                         ? 'Trimestral'
-                        : 'Mensal';
+                        : sub.cycle === 'BIWEEKLY'
+                          ? 'Bissemanal (14 dias)'
+                          : sub.cycle === 'WEEKLY'
+                            ? 'Semanal (7 dias)'
+                            : 'Mensal';
 
             // Map database subscription status to user-friendly Portuguese statuses
             let status = 'pendente';

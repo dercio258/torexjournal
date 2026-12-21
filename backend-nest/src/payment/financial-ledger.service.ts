@@ -349,20 +349,31 @@ export class FinancialLedgerService implements OnModuleInit {
         const baseMonthly = Number(cfg.monthlyPrice || 0);
         if (!Number.isFinite(baseMonthly) || baseMonthly <= 0) return 0;
         const c = String(cycle || 'MONTHLY').toUpperCase();
+        if (c === 'WEEKLY') {
+            const w = Number(cfg.weeklyPrice || 0);
+            return w > 0 ? round2(w) : round2(baseMonthly * 0.42);
+        }
+        if (c === 'BIWEEKLY') {
+            const bw = Number(cfg.biweeklyPrice || 0);
+            return bw > 0 ? round2(bw) : round2(baseMonthly * 0.67);
+        }
         if (c === 'BIENNIAL') {
             const disc = Number(cfg.biennialDiscountPercent || 0);
             return round2(baseMonthly * 24 * (1 - disc / 100));
         }
         if (c === 'YEARLY' || c === 'ANNUAL') {
+            const annual = Number(cfg.annualPrice || 0);
+            if (annual > 0) return round2(annual);
             const disc = Number(cfg.annualDiscountPercent || 0);
             return round2(baseMonthly * 12 * (1 - disc / 100));
         }
         if (c === 'QUARTERLY') {
+            const quarterly = Number(cfg.quarterlyPrice || 0);
+            if (quarterly > 0) return round2(quarterly);
             const disc = Number(cfg.quarterlyDiscountPercent || 0);
             return round2(baseMonthly * 3 * (1 - disc / 100));
         }
-        const disc = Number(cfg.monthlyDiscountPercent || 0);
-        return round2(baseMonthly * (1 - disc / 100));
+        return round2(baseMonthly);
     }
 
     async appendEntry(
