@@ -20,7 +20,6 @@ import { CouponRedemptionEntity } from './entities/coupon-redemption.entity';
 import { CouponService } from './coupon.service';
 import { ExchangeRateService } from './exchange-rate.service';
 import { NowPaymentsService } from './paymentgateways/nowpayment';
-import { EPayService } from './paymentgateways/epay.service';
 import { TxiPayService } from './paymentgateways/txipay.service';
 import { StripeService } from './paymentgateways/stripe.service';
 import { DebitoPayService } from './paymentgateways/debitopay.service';
@@ -75,7 +74,6 @@ import { PlanGuard } from './plan.guard';
     providers: [
         PaymentService,
         NowPaymentsService,
-        EPayService,
         TxiPayService,
         StripeService,
         DebitoPayService,
@@ -94,7 +92,6 @@ import { PlanGuard } from './plan.guard';
         PlanPermissionService,
         PlanGuard,
         NowPaymentsService,
-        EPayService,
         TxiPayService,
         StripeService,
         DebitoPayService,

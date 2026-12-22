@@ -22,7 +22,6 @@ import {
     RenewalInvoiceStatus,
 } from './subscription-renewal-invoice.entity';
 import { NowPaymentsService } from './paymentgateways/nowpayment';
-import { EPayService, resolveEPayFailureInfo } from './paymentgateways/epay.service';
 import { TxiPayService } from './paymentgateways/txipay.service';
 import { StripeService, validateCpfOrCnpj } from './paymentgateways/stripe.service';
 import {
@@ -238,6 +237,45 @@ type CoalescedStatusCheckResult = {
 const RESOLVED_STATUS_CACHE_TTL_MS = 15_000;
 const MANUAL_FORCE_COOLDOWN_MS = 2_000;
 
+interface LegacyEPayGateway {
+    isConfigured?: () => boolean;
+    createPayment?: (params: Record<string, any>) => Promise<Record<string, any>>;
+    isPaymentApproved?: (payload: any) => boolean;
+    isRefundApproved?: (payload: any) => boolean;
+    isPaymentFailed?: (payload: any) => boolean;
+    checkStatus?: (targetId: string) => Promise<Record<string, any>>;
+}
+
+function resolveEPayFailureInfo(payload: any): {
+    failureCode: string | null;
+    failureCause: string | null;
+    failureMessage: string | null;
+} {
+    if (!payload || typeof payload !== 'object') {
+        return { failureCode: null, failureCause: null, failureMessage: null };
+    }
+    const data =
+        payload.data && typeof payload.data === 'object' ? payload.data : payload;
+    const rawCode = String(data?.failure_code || payload?.failure_code || '')
+        .trim()
+        .toLowerCase();
+    const rawCause = String(data?.failure_cause || payload?.failure_cause || '').trim();
+    const rawMessage = String(
+        data?.failure_message ||
+            data?.failure_reason ||
+            payload?.failure_message ||
+            payload?.failure_reason ||
+            data?.reason ||
+            data?.message ||
+            '',
+    ).trim();
+    return {
+        failureCode: rawCode || null,
+        failureCause: rawCause || null,
+        failureMessage: rawMessage || null,
+    };
+}
+
 @Injectable()
 export class SubscriptionService implements OnModuleInit {
     private readonly logger = new Logger(SubscriptionService.name);
@@ -283,7 +321,7 @@ export class SubscriptionService implements OnModuleInit {
         @InjectRepository(SubscriptionRenewalInvoice)
         private renewalInvoiceRepo?: Repository<SubscriptionRenewalInvoice>,
         @Optional() private exchangeRateService?: ExchangeRateService,
-        @Optional() private ePayService?: EPayService,
+        @Optional() @Inject('LEGACY_EPAY_SERVICE') private ePayService?: LegacyEPayGateway,
         @Optional() private financialLedgerService?: FinancialLedgerService,
         @Optional() private productAnalytics?: ProductAnalyticsService,
         @Optional() private txiPayService?: TxiPayService,

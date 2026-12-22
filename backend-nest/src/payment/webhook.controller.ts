@@ -8,11 +8,11 @@ import {
     BadRequestException,
     UnauthorizedException,
     Optional,
+    Inject,
 } from '@nestjs/common';
 import { Throttle } from '@nestjs/throttler';
 import { SubscriptionService } from './subscription.service';
 import { NowPaymentsService } from './paymentgateways/nowpayment';
-import { EPayService } from './paymentgateways/epay.service';
 import { TxiPayService } from './paymentgateways/txipay.service';
 import { StripeService } from './paymentgateways/stripe.service';
 import { DebitoPayService } from './paymentgateways/debitopay.service';
@@ -35,7 +35,14 @@ export class WebhookController {
         @Optional() private readonly nowPaymentsService?: NowPaymentsService,
         @Optional() private readonly stripeService?: StripeService,
         @Optional() private readonly debitoPayService?: DebitoPayService,
-        @Optional() private readonly ePayService?: EPayService,
+        @Optional()
+        @Inject('LEGACY_EPAY_SERVICE')
+        private readonly ePayService?: {
+            verifySignature: (
+                headers: Record<string, any>,
+                rawBody: any,
+            ) => { valid: boolean; reason?: string };
+        },
         @Optional() private readonly txiPayService?: TxiPayService,
     ) {}
 
