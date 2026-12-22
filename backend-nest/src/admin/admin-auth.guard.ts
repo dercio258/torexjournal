@@ -174,7 +174,11 @@ export class AdminAuthGuard implements CanActivate {
                 const first = Array.isArray(rows) ? rows[0] : null;
                 if (first?.adminType) {
                     resolvedAdminType =
-                        first.adminType === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'AUDITOR';
+                        first.adminType === 'SUPER_ADMIN'
+                            ? 'SUPER_ADMIN'
+                            : first.adminType === 'AGENT'
+                              ? 'AGENT'
+                              : 'AUDITOR';
                 }
             }
 
@@ -208,6 +212,17 @@ export class AdminAuthGuard implements CanActivate {
                 if (!isSafeRead && !isAllowedAuditorPost) {
                     throw new ForbiddenException(
                         'Perfil Auditor possui acesso somente leitura. Edições e ações são restritas ao Super Admin.',
+                    );
+                }
+            }
+
+            if (resolvedAdminType === 'AGENT') {
+                const path = String(request.url || '').split('?')[0].toLowerCase();
+                const isMailRoute =
+                    path.includes('/admin/mail') || path.endsWith('/admin/auth/logout');
+                if (!isMailRoute) {
+                    throw new ForbiddenException(
+                        'Perfil Atendente possui acesso restrito apenas à Central de E-mails.',
                     );
                 }
             }

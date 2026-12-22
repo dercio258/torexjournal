@@ -32,13 +32,14 @@ function decodeBase64Url(segment: string): string {
     return Buffer.from(padded, 'base64').toString('utf8');
 }
 
-export type AdminRoleType = 'SUPER_ADMIN' | 'AUDITOR';
+export type AdminRoleType = 'SUPER_ADMIN' | 'AUDITOR' | 'AGENT';
 
 export interface AdminSessionInfo {
     email: string;
     name?: string;
     adminType: AdminRoleType;
     isAuditor: boolean;
+    isAgent: boolean;
     isSuperAdmin: boolean;
 }
 
@@ -111,12 +112,17 @@ export function getAdminSession(tokenOverride?: string | null): AdminSessionInfo
         const parts = String(token).split('.');
         const payload = JSON.parse(decodeBase64Url(parts[1]));
         const adminType: AdminRoleType =
-            payload?.adminType === 'AUDITOR' ? 'AUDITOR' : 'SUPER_ADMIN';
+            payload?.adminType === 'AUDITOR'
+                ? 'AUDITOR'
+                : payload?.adminType === 'AGENT'
+                  ? 'AGENT'
+                  : 'SUPER_ADMIN';
         return {
             email: String(payload?.email || ''),
             name: typeof payload?.name === 'string' ? payload.name : undefined,
             adminType,
             isAuditor: adminType === 'AUDITOR',
+            isAgent: adminType === 'AGENT',
             isSuperAdmin: adminType === 'SUPER_ADMIN',
         };
     } catch {

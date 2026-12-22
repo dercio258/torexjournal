@@ -32,6 +32,7 @@ import { AccountModule } from './account/account.module';
 import { DashboardModule } from './dashboard/dashboard.module';
 import { NotificationsModule } from './notifications/notifications.module';
 import { AdminModule } from './admin/admin.module';
+import { MailCenterModule } from './mail-center/mail-center.module';
 import { MarketDataModule } from './market-data/market-data.module';
 import { AiModule } from './ai/ai.module';
 import { AlertsModule } from './alerts/alerts.module';
@@ -150,6 +151,7 @@ const appImports: any[] = [
     ? []
     : [
       AdminModule,
+      MailCenterModule,
       AiModule,
       DerivModule,
       NetworkModule,

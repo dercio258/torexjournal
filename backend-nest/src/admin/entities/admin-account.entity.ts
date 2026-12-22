@@ -6,7 +6,7 @@ import {
     UpdateDateColumn,
 } from 'typeorm';
 
-export type AdminRoleType = 'SUPER_ADMIN' | 'AUDITOR';
+export type AdminRoleType = 'SUPER_ADMIN' | 'AUDITOR' | 'AGENT';
 
 @Entity('admin_accounts')
 export class AdminAccountEntity {

@@ -5,7 +5,12 @@ import { sanitizeBullMqJobId } from '../common/queues/bullmq.util';
 import { getCorrelationId } from '../common/observability/correlation.context';
 import { TelemetryService } from '../common/observability/telemetry.service';
 import { EmailLocale, EmailTemplateName, EmailTemplatePayload } from './templates';
-import { EmailSenderRole } from './email-sender-identity.util';
+import {
+    EmailQueueTier,
+    EmailSenderRole,
+    resolveMailQueueForEmail,
+} from './email-sender-identity.util';
+import { getEmailChannelClass } from './email-deliverability.util';
 
 export interface EmailTrackingMeta {
     broadcastId?: string;
@@ -62,7 +67,67 @@ export class EmailProducerService {
     constructor(
         @InjectQueue('email-queue') private readonly emailQueue: Queue,
         @Optional() private readonly telemetry?: TelemetryService,
+        @Optional() @InjectQueue('mail-critical-auth') private readonly criticalAuthQueue?: Queue,
+        @Optional() @InjectQueue('mail-transactional') private readonly transactionalQueue?: Queue,
+        @Optional() @InjectQueue('mail-reports') private readonly reportsQueue?: Queue,
+        @Optional() @InjectQueue('mail-marketing') private readonly marketingQueue?: Queue,
     ) {}
+
+    private resolveTargetQueue(tier: EmailQueueTier): Queue {
+        switch (tier) {
+            case 'mail-critical-auth':
+                return this.criticalAuthQueue || this.emailQueue;
+            case 'mail-reports':
+                return this.reportsQueue || this.emailQueue;
+            case 'mail-marketing':
+                return this.marketingQueue || this.emailQueue;
+            case 'mail-transactional':
+            default:
+                return this.transactionalQueue || this.emailQueue;
+        }
+    }
+
+    async getQueueStats() {
+        const entries: Array<[EmailQueueTier, Queue | undefined]> = [
+            ['mail-critical-auth', this.criticalAuthQueue],
+            ['mail-transactional', this.transactionalQueue],
+            ['mail-reports', this.reportsQueue],
+            ['mail-marketing', this.marketingQueue],
+        ];
+        const out: Record<
+            EmailQueueTier,
+            { waiting: number; active: number; completed: number; failed: number; delayed: number }
+        > = {
+            'mail-critical-auth': { waiting: 0, active: 0, completed: 0, failed: 0, delayed: 0 },
+            'mail-transactional': { waiting: 0, active: 0, completed: 0, failed: 0, delayed: 0 },
+            'mail-reports': { waiting: 0, active: 0, completed: 0, failed: 0, delayed: 0 },
+            'mail-marketing': { waiting: 0, active: 0, completed: 0, failed: 0, delayed: 0 },
+        };
+        await Promise.all(
+            entries.map(async ([name, q]) => {
+                if (!q || typeof q.getJobCounts !== 'function') return;
+                try {
+                    const counts = await q.getJobCounts(
+                        'waiting',
+                        'active',
+                        'completed',
+                        'failed',
+                        'delayed',
+                    );
+                    out[name] = {
+                        waiting: Number(counts.waiting || 0),
+                        active: Number(counts.active || 0),
+                        completed: Number(counts.completed || 0),
+                        failed: Number(counts.failed || 0),
+                        delayed: Number(counts.delayed || 0),
+                    };
+                } catch {
+                    // ignore transient Redis errors
+                }
+            }),
+        );
+        return out;
+    }
 
     /**
      * Enqueues a typed institutional email job in Redis (`email-queue`).
@@ -82,6 +147,12 @@ export class EmailProducerService {
 
         const correlationId = options.correlationId || getCorrelationId();
         const priority = options.priority ?? TEMPLATE_DEFAULT_PRIORITY[template] ?? 2;
+        const queueTier = resolveMailQueueForEmail({
+            templateName: template,
+            senderRole: options.senderRole,
+            channelClass: getEmailChannelClass(template),
+        });
+        const targetQueue = this.resolveTargetQueue(queueTier);
 
         const safeJobId = sanitizeBullMqJobId(options.jobId);
         const jobOptions: JobsOptions = {
@@ -110,7 +181,7 @@ export class EmailProducerService {
 
         try {
             if (safeJobId) {
-                const existing = await withEnqueueTimeout(this.emailQueue.getJob(safeJobId));
+                const existing = await withEnqueueTimeout(targetQueue.getJob(safeJobId));
                 if (existing) {
                     const state = await withEnqueueTimeout(existing.getState());
                     if (state !== 'failed') {
@@ -126,7 +197,7 @@ export class EmailProducerService {
             }
 
             await withEnqueueTimeout(
-                this.emailQueue.add(
+                targetQueue.add(
                     'send-template',
                     {
                         to: cleanTo,
@@ -136,6 +207,7 @@ export class EmailProducerService {
                         trackingMeta: options.trackingMeta,
                         locale: options.locale ?? (data as any)?.locale,
                         senderRole: options.senderRole,
+                        queueName: queueTier,
                         enqueuedAt: new Date().toISOString(),
                     },
                     jobOptions,
@@ -146,10 +218,10 @@ export class EmailProducerService {
             return true;
         } catch (err: any) {
             this.logger.error(
-                `Failed to enqueue ${template} for ${cleanTo}: ${err?.message || err}`,
+                `Failed to enqueue ${template} in ${queueTier} for ${cleanTo}: ${err?.message || err}`,
             );
             this.telemetry?.recordError(
-                'email-queue',
+                queueTier,
                 `Enqueue failed for ${template}: ${err?.message || err}`,
                 correlationId,
             );
@@ -179,52 +251,68 @@ export class EmailProducerService {
         const CHUNK_SIZE = 100;
         let enqueuedCount = 0;
 
-        for (let i = 0; i < validItems.length; i += CHUNK_SIZE) {
-            const slice = validItems.slice(i, i + CHUNK_SIZE);
-            const bulkJobs = slice.map((item) => {
-                const cleanTo = item.to.trim().toLowerCase();
-                const priority =
-                    options.priority ?? TEMPLATE_DEFAULT_PRIORITY[item.template] ?? 3;
-
-                return {
-                    name: 'send-template',
-                    data: {
-                        to: cleanTo,
-                        template: item.template,
-                        data: item.data,
-                        correlationId,
-                        trackingMeta: item.trackingMeta || options.trackingMeta,
-                        locale: item.locale ?? options.locale ?? (item.data as any)?.locale,
-                        senderRole: options.senderRole,
-                        enqueuedAt: new Date().toISOString(),
-                    },
-                    opts: {
-                        priority,
-                        attempts: options.attempts ?? 5,
-                        backoff: { type: 'exponential', delay: 5000 },
-                        removeOnComplete: 200,
-                        removeOnFail: 500,
-                        ...(options.delayMs ? { delay: options.delayMs } : {}),
-                        ...(item.jobId ? { jobId: sanitizeBullMqJobId(item.jobId) } : {}),
-                    } as JobsOptions,
-                };
+        const byTier = new Map<EmailQueueTier, typeof validItems>();
+        for (const item of validItems) {
+            const tier = resolveMailQueueForEmail({
+                templateName: item.template,
+                senderRole: options.senderRole,
+                channelClass: getEmailChannelClass(item.template),
             });
+            const list = byTier.get(tier) || [];
+            list.push(item);
+            byTier.set(tier, list);
+        }
 
-            try {
-                await this.emailQueue.addBulk(bulkJobs);
-                enqueuedCount += bulkJobs.length;
-                for (const job of slice) {
-                    this.telemetry?.recordEmailEnqueued(job.template, 1);
+        for (const [tier, tierItems] of byTier.entries()) {
+            const targetQueue = this.resolveTargetQueue(tier);
+            for (let i = 0; i < tierItems.length; i += CHUNK_SIZE) {
+                const slice = tierItems.slice(i, i + CHUNK_SIZE);
+                const bulkJobs = slice.map((item) => {
+                    const cleanTo = item.to.trim().toLowerCase();
+                    const priority =
+                        options.priority ?? TEMPLATE_DEFAULT_PRIORITY[item.template] ?? 3;
+
+                    return {
+                        name: 'send-template',
+                        data: {
+                            to: cleanTo,
+                            template: item.template,
+                            data: item.data,
+                            correlationId,
+                            trackingMeta: item.trackingMeta || options.trackingMeta,
+                            locale: item.locale ?? options.locale ?? (item.data as any)?.locale,
+                            senderRole: options.senderRole,
+                            queueName: tier,
+                            enqueuedAt: new Date().toISOString(),
+                        },
+                        opts: {
+                            priority,
+                            attempts: options.attempts ?? 5,
+                            backoff: { type: 'exponential', delay: 5000 },
+                            removeOnComplete: 200,
+                            removeOnFail: 500,
+                            ...(options.delayMs ? { delay: options.delayMs } : {}),
+                            ...(item.jobId ? { jobId: sanitizeBullMqJobId(item.jobId) } : {}),
+                        } as JobsOptions,
+                    };
+                });
+
+                try {
+                    await targetQueue.addBulk(bulkJobs);
+                    enqueuedCount += bulkJobs.length;
+                    for (const job of slice) {
+                        this.telemetry?.recordEmailEnqueued(job.template, 1);
+                    }
+                } catch (err: any) {
+                    this.logger.error(
+                        `Bulk email enqueue chunk failed in ${tier} (${slice.length} items): ${err?.message || err}`,
+                    );
+                    this.telemetry?.recordError(
+                        tier,
+                        `Bulk enqueue chunk failed: ${err?.message || err}`,
+                        correlationId,
+                    );
                 }
-            } catch (err: any) {
-                this.logger.error(
-                    `Bulk email enqueue chunk failed (${slice.length} items): ${err?.message || err}`,
-                );
-                this.telemetry?.recordError(
-                    'email-queue',
-                    `Bulk enqueue chunk failed: ${err?.message || err}`,
-                    correlationId,
-                );
             }
         }
 
@@ -245,9 +333,14 @@ export class EmailProducerService {
         if (!cleanTo || !cleanTo.includes('@')) return false;
 
         const correlationId = options.correlationId || getCorrelationId();
-        await this.emailQueue.add(
+        const queueTier = resolveMailQueueForEmail({
+            templateName: 'RAW',
+            senderRole: options.senderRole,
+        });
+        const targetQueue = this.resolveTargetQueue(queueTier);
+        await targetQueue.add(
             'send-raw',
-            { to: cleanTo, subject, text, html, correlationId },
+            { to: cleanTo, subject, text, html, correlationId, senderRole: options.senderRole, queueName: queueTier },
             {
                 priority: options.priority ?? 3,
                 attempts: options.attempts ?? 5,

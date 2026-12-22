@@ -153,12 +153,18 @@ export class AdminAccountsService implements OnModuleInit {
         }
     }
 
+    private normalizeRole(role?: string | null): AdminRoleType {
+        if (role === 'SUPER_ADMIN') return 'SUPER_ADMIN';
+        if (role === 'AGENT') return 'AGENT';
+        return 'AUDITOR';
+    }
+
     private toSanitized(entity: AdminAccountEntity): SanitizedAdminAccount {
         return {
             id: entity.id,
             email: entity.email,
             name: entity.name,
-            adminType: entity.adminType === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'AUDITOR',
+            adminType: this.normalizeRole(entity.adminType),
             isActive: Boolean(entity.isActive),
             source: 'db',
             createdBy: entity.createdBy || null,
@@ -189,7 +195,7 @@ export class AdminAccountsService implements OnModuleInit {
             id: row.id,
             email: row.email.trim().toLowerCase(),
             name: row.name,
-            adminType: row.adminType === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'AUDITOR',
+            adminType: this.normalizeRole(row.adminType),
             source: 'db',
         };
     }
@@ -210,7 +216,7 @@ export class AdminAccountsService implements OnModuleInit {
             id: row.id,
             email: row.email.trim().toLowerCase(),
             name: row.name,
-            adminType: row.adminType === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'AUDITOR',
+            adminType: this.normalizeRole(row.adminType),
             source: 'db',
         };
     }
@@ -276,7 +282,7 @@ export class AdminAccountsService implements OnModuleInit {
             email: cleanEmail,
             name: cleanName,
             passwordHash,
-            adminType: input.adminType === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'AUDITOR',
+            adminType: this.normalizeRole(input.adminType),
             isActive: true,
             createdBy: input.createdBy ? String(input.createdBy).trim().toLowerCase() : null,
             lastLoginAt: null,
@@ -311,7 +317,7 @@ export class AdminAccountsService implements OnModuleInit {
             existing.isActive = Boolean(patch.isActive);
         }
         if (patch.adminType !== undefined) {
-            existing.adminType = patch.adminType === 'SUPER_ADMIN' ? 'SUPER_ADMIN' : 'AUDITOR';
+            existing.adminType = this.normalizeRole(patch.adminType);
         }
         if (patch.password !== undefined && patch.password.trim().length > 0) {
             existing.passwordHash = await bcrypt.hash(patch.password, 12);

@@ -1,8 +1,21 @@
 import { ConfigService } from '@nestjs/config';
 import type { ConnectionOptions } from 'bullmq';
 
+export const MAIL_QUEUE_NAMES = [
+    'mail-critical-auth',
+    'mail-transactional',
+    'mail-reports',
+    'mail-marketing',
+] as const;
+
+export type MailQueueName = (typeof MAIL_QUEUE_NAMES)[number];
+
 export const TOREX_QUEUE_NAMES = [
     'email-queue',
+    'mail-critical-auth',
+    'mail-transactional',
+    'mail-reports',
+    'mail-marketing',
     'subscription-queue',
     'push-queue',
     'mt5-data',

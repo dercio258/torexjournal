@@ -49,6 +49,18 @@ const MIME_BY_EXT: Record<string, string> = {
     pdf: 'application/pdf',
     csv: 'text/csv; charset=utf-8',
     json: 'application/json; charset=utf-8',
+    txt: 'text/plain; charset=utf-8',
+    rtf: 'application/rtf',
+    doc: 'application/msword',
+    docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    xls: 'application/vnd.ms-excel',
+    xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+    ppt: 'application/vnd.ms-powerpoint',
+    pptx: 'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    zip: 'application/zip',
+    ics: 'text/calendar; charset=utf-8',
+    eml: 'message/rfc822',
+    bin: 'application/octet-stream',
 };
 
 function rfc3986Encode(str: string): string {
@@ -742,6 +754,121 @@ export class CloudflareR2StorageService {
             sizeBytes: params.buffer.length,
             sha256: digest,
         };
+    }
+
+    /**
+     * Uploads a PRIVATE mail attachment outside public `/uploads/`.
+     * Stored in Cloudflare R2 private bucket (when configured) or `./private-uploads/private/mail-attachments/...`.
+     */
+    async uploadPrivateMailAttachment(params: {
+        accountId: string;
+        buffer: Buffer;
+        filename: string;
+        contentType?: string;
+    }): Promise<StoredObjectResult> {
+        const safeAccountId =
+            String(params.accountId || 'global')
+                .toLowerCase()
+                .replace(/[^a-z0-9_-]/g, '')
+                .slice(0, 64) || 'global';
+        const rawExt = path.extname(String(params.filename || '')).replace(/^\./, '');
+        const safeExt = normalizeSafeExtension(rawExt, 'bin');
+        const contentType =
+            params.contentType && params.contentType.trim() && params.contentType !== 'image/svg+xml'
+                ? params.contentType.trim().slice(0, 180)
+                : resolveMimeForExtension(safeExt);
+        const storedName = `${randomUUID()}.${safeExt}`;
+        const key = `private/mail-attachments/${safeAccountId}/${storedName}`;
+        const digest = sha256Hex(params.buffer);
+        const cfg = this.getConfig();
+
+        if (cfg.enabled) {
+            try {
+                await this.putToR2(
+                    cfg.privateBucket,
+                    key,
+                    params.buffer,
+                    contentType,
+                    'private, no-store',
+                );
+                return {
+                    url: `/api/admin/mail/attachments/by-key/${storedName}`,
+                    key,
+                    provider: 'cloudflare-r2',
+                    visibility: 'private',
+                    contentType,
+                    sizeBytes: params.buffer.length,
+                    sha256: digest,
+                };
+            } catch (err: any) {
+                this.logger.error(
+                    `Cloudflare R2 mail attachment upload failed for ${key}; falling back to private-uploads disk: ${err?.message || err}`,
+                );
+            }
+        }
+
+        const localPath = this.resolveLocalPrivatePath(key);
+        await fs.promises.mkdir(path.dirname(localPath), { recursive: true });
+        await fs.promises.writeFile(localPath, params.buffer);
+
+        return {
+            url: `/api/admin/mail/attachments/by-key/${storedName}`,
+            key,
+            provider: 'local-signed',
+            visibility: 'private',
+            contentType,
+            sizeBytes: params.buffer.length,
+            sha256: digest,
+        };
+    }
+
+    /**
+     * Reads a private object's raw Buffer from R2 private bucket or local private-uploads disk.
+     * Used for RBAC-protected attachment downloads and zero-reupload email forwarding.
+     */
+    async readPrivateObjectBuffer(key: string): Promise<Buffer> {
+        const cleanKey = this.sanitizeObjectKey(key);
+        if (!cleanKey) {
+            throw new BadRequestException('Chave de arquivo inválida.');
+        }
+
+        const cfg = this.getConfig();
+        if (cfg.enabled) {
+            try {
+                const { url, headers } = this.buildSigV4Headers({
+                    method: 'GET',
+                    bucket: cfg.privateBucket,
+                    key: cleanKey,
+                });
+                const controller = new AbortController();
+                const timer = setTimeout(() => controller.abort(), 20_000);
+                try {
+                    const res = await fetch(url, {
+                        method: 'GET',
+                        headers,
+                        signal: controller.signal,
+                    });
+                    if (res.ok) {
+                        const arr = await res.arrayBuffer();
+                        return Buffer.from(arr);
+                    }
+                    if (res.status !== 404) {
+                        this.logger.warn(
+                            `R2 GET failed (${res.status}) for ${cleanKey}, trying local private disk fallback`,
+                        );
+                    }
+                } finally {
+                    clearTimeout(timer);
+                }
+            } catch (err: any) {
+                this.logger.warn(
+                    `R2 GET error for ${cleanKey}: ${err?.message || err}, trying local fallback`,
+                );
+            }
+        }
+
+        const localPath = this.resolveLocalPrivatePath(cleanKey);
+        return fs.promises.readFile(localPath);
     }
 
     resolveLocalPrivatePath(key: string): string {

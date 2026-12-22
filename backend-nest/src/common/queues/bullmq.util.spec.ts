@@ -41,9 +41,13 @@ describe('bullmq.util', () => {
         });
     });
 
-    it('registers all 6 platform queues in TOREX_QUEUE_NAMES', () => {
+    it('registers all 10 platform queues in TOREX_QUEUE_NAMES', () => {
         expect(TOREX_QUEUE_NAMES).toEqual([
             'email-queue',
+            'mail-critical-auth',
+            'mail-transactional',
+            'mail-reports',
+            'mail-marketing',
             'subscription-queue',
             'push-queue',
             'mt5-data',

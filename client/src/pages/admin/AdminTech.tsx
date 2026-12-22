@@ -46,7 +46,11 @@ import { useAdminChartTheme } from './components/adminTheme';
 ChartJS.register(CategoryScale, LinearScale, BarElement, ArcElement, Tooltip, Legend);
 
 const QUEUE_LABELS: Record<string, string> = {
-    'email-queue': 'Emails (SMTP)',
+    'email-queue': 'Emails (Legado SMTP)',
+    'mail-critical-auth': 'Mail Crítica (Auth/OTP)',
+    'mail-transactional': 'Mail Transacional',
+    'mail-reports': 'Mail Relatórios',
+    'mail-marketing': 'Mail Marketing (Isolada)',
     'subscription-queue': 'Assinaturas & Cobrança',
     'behavioral-analysis': 'Análise Comportamental IA',
     'trade-import': 'Importação de Trades',

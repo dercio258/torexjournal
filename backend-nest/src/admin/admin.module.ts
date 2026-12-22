@@ -5,7 +5,7 @@ import { AdminController } from './admin.controller';
 import { AdminFinanceController } from './admin-finance.controller';
 import { AdminCrmController } from './admin-crm.controller';
 import { AdminCompanyController } from './admin-company.controller';
-import { AdminMailController, PublicContactController } from './admin-mail.controller';
+import { PublicContactController } from './admin-mail.controller';
 import { AdminCouponsController } from './admin-coupons.controller';
 import { AdminIntelligenceService } from './admin-intelligence.service';
 import { AdminAuditService } from './admin-audit.service';
@@ -79,6 +79,10 @@ import { BroadcastNotificationEntity } from '../notifications/broadcast-notifica
         AiModule,
         BullModule.registerQueue(
             { name: 'email-queue' },
+            { name: 'mail-critical-auth' },
+            { name: 'mail-transactional' },
+            { name: 'mail-reports' },
+            { name: 'mail-marketing' },
             { name: 'subscription-queue' },
             { name: 'push-queue' },
             { name: 'mt5-data' },
@@ -99,7 +103,6 @@ import { BroadcastNotificationEntity } from '../notifications/broadcast-notifica
         AdminFinanceController,
         AdminCrmController,
         AdminCompanyController,
-        AdminMailController,
         AdminCouponsController,
         PublicContactController,
     ],
@@ -112,6 +115,6 @@ import { BroadcastNotificationEntity } from '../notifications/broadcast-notifica
         AdminAccountsService,
         AdminMailService,
     ],
-    exports: [AdminAccountsService],
+    exports: [AdminAccountsService, AdminMailService, AdminAuditService],
 })
 export class AdminModule {}

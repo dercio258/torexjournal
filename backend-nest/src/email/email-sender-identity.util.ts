@@ -2,16 +2,28 @@ export type EmailSenderRole =
     | 'security'
     | 'noreply'
     | 'notifications_noreply'
+    | 'notifications'
     | 'billing'
     | 'sales'
     | 'report'
+    | 'reports'
     | 'insights'
     | 'journal'
+    | 'ai'
+    | 'backtest'
     | 'news'
     | 'support'
+    | 'privacy'
     | 'team'
     | 'dercio'
-    | 'helidio';
+    | 'helidio'
+    | 'bernado';
+
+export type EmailQueueTier =
+    | 'mail-critical-auth'
+    | 'mail-transactional'
+    | 'mail-reports'
+    | 'mail-marketing';
 
 export interface ResolvedEmailSender {
     role: EmailSenderRole;
@@ -52,16 +64,22 @@ const VALID_SENDER_ROLES = new Set<EmailSenderRole>([
     'security',
     'noreply',
     'notifications_noreply',
+    'notifications',
     'billing',
     'sales',
     'report',
+    'reports',
     'insights',
     'journal',
+    'ai',
+    'backtest',
     'news',
     'support',
+    'privacy',
     'team',
     'dercio',
     'helidio',
+    'bernado',
 ]);
 
 const ROLE_META: Record<
@@ -99,6 +117,14 @@ const ROLE_META: Record<
         useMarketingTransport: false,
         isPersonal: false,
     },
+    notifications: {
+        localPart: 'notifications',
+        displayPt: 'Notificações Torex Journal',
+        displayEn: 'Torex Journal Notifications',
+        replyToMode: 'support',
+        useMarketingTransport: false,
+        isPersonal: false,
+    },
     billing: {
         localPart: 'billing',
         displayPt: 'Torex Journal Billing',
@@ -123,6 +149,14 @@ const ROLE_META: Record<
         useMarketingTransport: false,
         isPersonal: false,
     },
+    reports: {
+        localPart: 'reports',
+        displayPt: 'Torex Journal Reports',
+        displayEn: 'Torex Journal Reports',
+        replyToMode: 'support',
+        useMarketingTransport: false,
+        isPersonal: false,
+    },
     insights: {
         localPart: 'insights',
         displayPt: 'Torex Journal Insights',
@@ -135,6 +169,22 @@ const ROLE_META: Record<
         localPart: 'journal',
         displayPt: 'Torex Journal',
         displayEn: 'Torex Journal',
+        replyToMode: 'support',
+        useMarketingTransport: false,
+        isPersonal: false,
+    },
+    ai: {
+        localPart: 'ai',
+        displayPt: 'Torex Journal AI',
+        displayEn: 'Torex Journal AI',
+        replyToMode: 'support',
+        useMarketingTransport: false,
+        isPersonal: false,
+    },
+    backtest: {
+        localPart: 'backtest',
+        displayPt: 'Torex Journal Backtest',
+        displayEn: 'Torex Journal Backtest',
         replyToMode: 'support',
         useMarketingTransport: false,
         isPersonal: false,
@@ -152,6 +202,14 @@ const ROLE_META: Record<
         displayPt: 'Suporte Torex Journal',
         displayEn: 'Torex Journal Support',
         replyToMode: 'support',
+        useMarketingTransport: false,
+        isPersonal: false,
+    },
+    privacy: {
+        localPart: 'privacy',
+        displayPt: 'Privacidade Torex Journal',
+        displayEn: 'Torex Journal Privacy',
+        replyToMode: 'self',
         useMarketingTransport: false,
         isPersonal: false,
     },
@@ -179,7 +237,55 @@ const ROLE_META: Record<
         useMarketingTransport: false,
         isPersonal: true,
     },
+    bernado: {
+        localPart: 'bernado',
+        displayPt: 'Bernado · Torex Journal',
+        displayEn: 'Bernado · Torex Journal',
+        replyToMode: 'self',
+        useMarketingTransport: false,
+        isPersonal: true,
+    },
 };
+
+const CRITICAL_AUTH_TEMPLATES = new Set([
+    'OTP_CODE',
+    'PASSWORD_RECOVERY',
+    'ACCOUNT_LOCKED',
+    'LOGIN_ALERT',
+]);
+
+const REPORT_TEMPLATES = new Set(['WEEKLY_SUMMARY', 'MONTHLY_SUMMARY']);
+
+const MARKETING_QUEUE_TEMPLATES = new Set([
+    'GENERAL_NOTIFICATION',
+    'REMARKETING_FOLLOWUP',
+    'LIFECYCLE_REENGAGEMENT',
+    'FREE_TRIAL_INVITATION',
+]);
+
+export function resolveMailQueueForEmail(params: {
+    templateName?: string;
+    senderRole?: EmailSenderRole;
+    channelClass?: 'transactional' | 'marketing' | 'digest';
+}): EmailQueueTier {
+    const tpl = String(params.templateName || '').trim().toUpperCase();
+    const role = params.senderRole;
+
+    if (CRITICAL_AUTH_TEMPLATES.has(tpl) || role === 'security' || role === 'noreply') {
+        return 'mail-critical-auth';
+    }
+    if (REPORT_TEMPLATES.has(tpl) || role === 'report' || role === 'reports') {
+        return 'mail-reports';
+    }
+    if (
+        params.channelClass === 'marketing' ||
+        MARKETING_QUEUE_TEMPLATES.has(tpl) ||
+        role === 'news'
+    ) {
+        return 'mail-marketing';
+    }
+    return 'mail-transactional';
+}
 
 export function pickPersonalAdvisorForUser(userId?: string | null): PersonalAdvisorInfo {
     const key = String(userId || 'default').trim() || 'default';

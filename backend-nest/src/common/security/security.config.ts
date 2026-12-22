@@ -133,6 +133,20 @@ export function getMt5CredentialSecret(configService?: ConfigService): string {
     );
 }
 
+export function getMailCredentialSecret(configService?: ConfigService): string {
+    return getDomainSecret(
+        configService,
+        ['MAIL_CREDENTIAL_SECRET', 'MAIL_ENCRYPTION_KEY'],
+        'mail-credential',
+    );
+}
+
+export function getMailCredentialKeyring(configService?: ConfigService) {
+    const primary = getMailCredentialSecret(configService);
+    const prev = readEnv(configService, 'MAIL_CREDENTIAL_SECRET_PREVIOUS');
+    return buildRotatingKeyring(primary, [prev], 'mail_v1');
+}
+
 export function getDerivEncryptionSecret(configService?: ConfigService): string {
     const raw = readEnv(configService, 'DERIV_ENCRYPTION_KEY');
     if (raw && !WEAK_SECRET_PLACEHOLDERS.has(raw)) {

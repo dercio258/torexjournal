@@ -18,8 +18,16 @@ import {
     signUnsubscribeToken,
 } from './email-deliverability.util';
 import { EmailUnsubscribeService } from './email-unsubscribe.service';
+import { EmailSuppressionService } from './email-suppression.service';
+import { MailLogEntity } from '../mail-center/entities/mail-log.entity';
+import {
+    isSensitiveAuthEmail,
+    maskSensitiveEmailMetadata,
+} from '../mail-center/mail-center.util';
+import { getCorrelationId } from '../common/observability/correlation.context';
 import {
     EmailSenderRole,
+    resolveMailQueueForEmail,
     resolveSenderIdentity,
     resolveSupportContactEmail,
 } from './email-sender-identity.util';
@@ -58,6 +66,10 @@ export class EmailService implements OnModuleDestroy {
         @InjectRepository(UserEntity)
         private readonly userRepo?: Repository<UserEntity>,
         @Optional() private readonly unsubscribeService?: EmailUnsubscribeService,
+        @Optional()
+        @InjectRepository(MailLogEntity)
+        private readonly mailLogRepo?: Repository<MailLogEntity>,
+        @Optional() private readonly suppressionService?: EmailSuppressionService,
     ) {
         this.transporter = this.createTransporter('primary');
         if (this.hasMarketingTransportConfig()) {
@@ -185,6 +197,62 @@ export class EmailService implements OnModuleDestroy {
         }
     }
 
+    private async writeMailLog(params: {
+        senderAddress: string;
+        recipientEmail: string;
+        templateName: string;
+        subject: string;
+        queueName: string;
+        status: 'QUEUED' | 'SENT' | 'DELIVERED' | 'SUPPRESSED' | 'BOUNCED' | 'FAILED';
+        messageIdHeader?: string | null;
+        smtpCode?: number | null;
+        errorMessage?: string | null;
+        channelClass?: EmailChannelClass;
+        metadata?: Record<string, any> | null;
+    }): Promise<void> {
+        if (!this.mailLogRepo) return;
+        try {
+            const category = isSensitiveAuthEmail({
+                templateName: params.templateName,
+                senderAddress: params.senderAddress,
+            })
+                ? 'AUTH_SECURITY'
+                : params.channelClass === 'marketing' || params.senderAddress.includes('@news.')
+                  ? 'MARKETING'
+                  : 'TRANSACTIONAL_SYSTEM';
+
+            const masked = maskSensitiveEmailMetadata({
+                templateName: params.templateName,
+                senderAddress: params.senderAddress,
+                category,
+                subject: params.subject,
+                metadata: params.metadata,
+            });
+
+            const entry = this.mailLogRepo.create({
+                accountId: null,
+                senderAddress: params.senderAddress,
+                recipientEmail: String(params.recipientEmail || '').trim().toLowerCase(),
+                category,
+                queueName: params.queueName,
+                templateName: params.templateName,
+                subject: masked.subject,
+                messageIdHeader: params.messageIdHeader || null,
+                status: params.status,
+                smtpCode: params.smtpCode ?? null,
+                errorMessage: params.errorMessage
+                    ? String(params.errorMessage).slice(0, 1000)
+                    : null,
+                isSensitiveMasked: masked.isSensitiveMasked,
+                correlationId: getCorrelationId() || null,
+                metadata: masked.metadata,
+            });
+            await this.mailLogRepo.save(entry);
+        } catch (err: any) {
+            this.logger.debug(`Skipped MailLog write: ${err?.message || err}`);
+        }
+    }
+
     async sendEmail(
         to: string,
         subject: string,
@@ -202,6 +270,8 @@ export class EmailService implements OnModuleDestroy {
             channelClass?: EmailChannelClass;
             locale?: EmailLocale;
             senderRole?: EmailSenderRole;
+            queueName?: string;
+            bypassSuppression?: boolean;
         } = {},
     ): Promise<boolean> {
         const startedAt = Date.now();
@@ -215,8 +285,43 @@ export class EmailService implements OnModuleDestroy {
             locale: options.locale,
             configGet: (k) => this.configService.get<string>(k),
         });
+        const resolvedQueueName =
+            options.queueName ||
+            resolveMailQueueForEmail({
+                templateName: templateLabel,
+                senderRole: sender.role,
+                channelClass: options.channelClass,
+            });
         const isMarketingChannel =
             options.channelClass === 'marketing' || options.channelClass === 'digest';
+
+        if (!options.bypassSuppression && this.suppressionService) {
+            const supCheck = await this.suppressionService.isSuppressed(
+                to,
+                options.channelClass || 'transactional',
+                {
+                    allowAuthHardBounceAttempt: NO_TRACK_SECURITY_TEMPLATES.has(
+                        String(templateLabel).toUpperCase(),
+                    ),
+                },
+            );
+            if (supCheck.suppressed) {
+                this.logger.log(
+                    `Suppressed ${templateLabel} to ${to} via EmailSuppression (${supCheck.reason}/${supCheck.scope})`,
+                );
+                await this.writeMailLog({
+                    senderAddress: sender.address,
+                    recipientEmail: to,
+                    templateName: templateLabel,
+                    subject,
+                    queueName: resolvedQueueName,
+                    status: 'SUPPRESSED',
+                    channelClass: options.channelClass,
+                    metadata: { reason: supCheck.reason, scope: supCheck.scope },
+                });
+                return true;
+            }
+        }
         const useMarketingTransport = Boolean(
             (sender.useMarketingTransport || (isMarketingChannel && !sender.isPersonal)) &&
                 this.marketingTransporter,
@@ -275,6 +380,9 @@ export class EmailService implements OnModuleDestroy {
                 subject,
                 text: resolvedText,
                 html: resolvedHtml,
+                ...(sender.address && sender.address.includes('@')
+                    ? { envelope: { from: sender.address, to } }
+                    : {}),
                 ...(options.headers && Object.keys(options.headers).length > 0
                     ? { headers: options.headers }
                     : {}),
@@ -286,16 +394,51 @@ export class EmailService implements OnModuleDestroy {
             this.logger.log(
                 `Delivered email template=${templateLabel} from=${sender.address} to=${to} msgId=${info.messageId} (${durationMs}ms)`,
             );
+            await this.writeMailLog({
+                senderAddress: sender.address,
+                recipientEmail: to,
+                templateName: templateLabel,
+                subject,
+                queueName: resolvedQueueName,
+                status: 'SENT',
+                messageIdHeader: info.messageId || null,
+                channelClass: options.channelClass,
+                metadata: { durationMs, broadcastId: options.broadcastId || null },
+            });
             return true;
         } catch (error: any) {
             const errorMessage = error instanceof Error ? error.message : String(error);
             const errorCode = error?.code;
+            const smtpCode = Number(error?.responseCode ?? error?.statusCode) || null;
+            const isHardBounce = isPermanentHardBounceError(error);
 
-            if (isPermanentHardBounceError(error)) {
+            if (isHardBounce) {
                 await this.unsubscribeService
                     ?.markHardBounce(to, options.userId)
                     .catch(() => undefined);
+                await this.suppressionService
+                    ?.recordSuppression({
+                        email: to,
+                        reason: 'HARD_BOUNCE',
+                        scope: 'ALL',
+                        source: 'SMTP_550',
+                        smtpCode: smtpCode || 550,
+                        diagnosticMessage: errorMessage,
+                    })
+                    .catch(() => undefined);
             }
+
+            await this.writeMailLog({
+                senderAddress: sender.address,
+                recipientEmail: to,
+                templateName: templateLabel,
+                subject,
+                queueName: resolvedQueueName,
+                status: isHardBounce ? 'BOUNCED' : 'FAILED',
+                smtpCode,
+                errorMessage,
+                channelClass: options.channelClass,
+            });
 
             // Reset pooled transporter on dropped socket so Bull's next retry gets a fresh connection
             if (
@@ -400,6 +543,7 @@ export class EmailService implements OnModuleDestroy {
             utmMedium?: string;
             locale?: EmailLocale;
             senderRole?: EmailSenderRole;
+            queueName?: string;
         } = {},
     ): Promise<boolean> {
         const channelClass = getEmailChannelClass(template);
@@ -503,6 +647,7 @@ export class EmailService implements OnModuleDestroy {
             channelClass,
             locale,
             senderRole: options.senderRole,
+            queueName: options.queueName,
         });
     }
 

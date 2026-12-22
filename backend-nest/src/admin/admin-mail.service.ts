@@ -8,6 +8,7 @@ import {
     Optional,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectRepository } from '@nestjs/typeorm';
 import { MoreThanOrEqual, Repository } from 'typeorm';
 import { AdminInboundEmailEntity } from './entities/admin-inbound-email.entity';
@@ -56,6 +57,7 @@ export class AdminMailService implements OnModuleInit {
         private readonly emailService: EmailService,
         @Optional() private readonly broadcastingService?: BroadcastingService,
         @Optional() private readonly configService?: ConfigService,
+        @Optional() private readonly eventEmitter?: EventEmitter2,
     ) {}
 
     async onModuleInit() {
@@ -143,6 +145,15 @@ export class AdminMailService implements OnModuleInit {
         });
 
         const saved = await this.inboundRepo.save(entity);
+        this.eventEmitter?.emit('mail.external.inbound', {
+            toEmail: saved.toEmail,
+            fromName: saved.fromName,
+            fromEmail: saved.fromEmail,
+            subject: saved.subject,
+            bodyText: saved.bodyText,
+            bodyHtml: null,
+            source: 'CONTACT_FORM',
+        });
         return {
             ok: true,
             id: saved.id,
@@ -205,6 +216,17 @@ export class AdminMailService implements OnModuleInit {
         });
 
         const saved = await this.inboundRepo.save(entity);
+        this.eventEmitter?.emit('mail.external.inbound', {
+            toEmail: saved.toEmail,
+            fromName: saved.fromName,
+            fromEmail: saved.fromEmail,
+            subject: saved.subject,
+            bodyText: saved.bodyText,
+            bodyHtml: saved.bodyHtml,
+            messageId: saved.metadata?.messageId || null,
+            inReplyTo: saved.metadata?.inReplyTo || null,
+            source: 'INBOUND_WEBHOOK',
+        });
         return { ok: true, id: saved.id };
     }
 

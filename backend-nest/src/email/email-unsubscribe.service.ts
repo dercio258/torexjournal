@@ -12,6 +12,7 @@ import {
     signUnsubscribeToken,
     verifyUnsubscribeToken,
 } from './email-deliverability.util';
+import { EmailSuppressionService } from './email-suppression.service';
 import { EmailLocale, normalizeEmailLocale, resolveFrontendUrl } from './templates';
 
 const OPTOUT_REDIS_TTL_MS = 365 * 24 * 60 * 60 * 1000;
@@ -27,6 +28,8 @@ export class EmailUnsubscribeService {
         private readonly userRepo?: Repository<UserEntity>,
         @Optional()
         private readonly redisSecurity?: RedisSecurityService,
+        @Optional()
+        private readonly suppressionService?: EmailSuppressionService,
     ) {}
 
     private getSecret(): string {
@@ -166,6 +169,24 @@ export class EmailUnsubscribeService {
 
         const snapshot = this.normalizePreferencesSnapshot(nextPrefs);
         await this.syncRedisOptOutKeys(verified.email, snapshot);
+        if (this.suppressionService) {
+            const reason =
+                category === 'all'
+                    ? 'OPT_OUT_ALL'
+                    : category === 'digests'
+                      ? 'OPT_OUT_DIGEST'
+                      : 'OPT_OUT_MARKETING';
+            const scope =
+                category === 'all' ? 'ALL' : category === 'digests' ? 'DIGEST' : 'MARKETING';
+            await this.suppressionService
+                .recordSuppression({
+                    email: verified.email,
+                    reason,
+                    scope,
+                    source: 'ONE_CLICK_UNSUBSCRIBE',
+                })
+                .catch(() => {});
+        }
 
         return {
             ok: true,
@@ -259,6 +280,38 @@ export class EmailUnsubscribeService {
 
         const snapshot = this.normalizePreferencesSnapshot(nextPrefs);
         await this.syncRedisOptOutKeys(verified.email, snapshot);
+        if (this.suppressionService) {
+            if (!snapshot.allNonEssentialEmails) {
+                await this.suppressionService
+                    .recordSuppression({
+                        email: verified.email,
+                        reason: 'OPT_OUT_ALL',
+                        scope: 'ALL',
+                        source: 'PREFERENCES_PAGE',
+                    })
+                    .catch(() => {});
+            } else if (!snapshot.marketingEmails) {
+                await this.suppressionService
+                    .recordSuppression({
+                        email: verified.email,
+                        reason: 'OPT_OUT_MARKETING',
+                        scope: 'MARKETING',
+                        source: 'PREFERENCES_PAGE',
+                    })
+                    .catch(() => {});
+            } else if (!snapshot.digestEmails) {
+                await this.suppressionService
+                    .recordSuppression({
+                        email: verified.email,
+                        reason: 'OPT_OUT_DIGEST',
+                        scope: 'DIGEST',
+                        source: 'PREFERENCES_PAGE',
+                    })
+                    .catch(() => {});
+            } else {
+                await this.suppressionService.deactivateByEmail(verified.email).catch(() => {});
+            }
+        }
 
         return {
             ok: true,
@@ -290,6 +343,18 @@ export class EmailUnsubscribeService {
         if (this.redisSecurity) {
             await this.redisSecurity
                 .setValue(`email:hardbounce:${cleanEmail}`, '1', OPTOUT_REDIS_TTL_MS)
+                .catch(() => {});
+        }
+
+        if (this.suppressionService) {
+            await this.suppressionService
+                .recordSuppression({
+                    email: cleanEmail,
+                    reason: 'HARD_BOUNCE',
+                    scope: 'ALL',
+                    source: 'SMTP_550',
+                    smtpCode: 550,
+                })
                 .catch(() => {});
         }
 
