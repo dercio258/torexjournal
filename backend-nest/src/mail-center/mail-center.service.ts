@@ -202,7 +202,7 @@ export class MailCenterService {
         const qb = this.threadRepo
             .createQueryBuilder('t')
             .leftJoinAndSelect('t.account', 'acc')
-            .where('t.account_id IN (:...targetIds)', { targetIds });
+            .where('t.accountId IN (:...targetIds)', { targetIds });
 
         const folder = String(filters.folder || 'INBOX').toUpperCase();
         if (folder !== 'ALL') {
@@ -213,18 +213,18 @@ export class MailCenterService {
         }
         if (filters.assignedToEmail) {
             if (filters.assignedToEmail === 'UNASSIGNED') {
-                qb.andWhere('t.assigned_to_email IS NULL');
+                qb.andWhere('t.assignedToEmail IS NULL');
             } else {
-                qb.andWhere('LOWER(t.assigned_to_email) = :assigned', {
+                qb.andWhere('LOWER(t.assignedToEmail) = :assigned', {
                     assigned: filters.assignedToEmail.trim().toLowerCase(),
                 });
             }
         }
         if (filters.unreadOnly) {
-            qb.andWhere('t.unread_count > 0');
+            qb.andWhere('t.unreadCount > 0');
         }
         if (filters.starredOnly) {
-            qb.andWhere('t.is_starred = true');
+            qb.andWhere('t.isStarred = true');
         }
         if (filters.search && filters.search.trim()) {
             const q = `%${filters.search.trim().toLowerCase()}%`;
@@ -234,7 +234,7 @@ export class MailCenterService {
             );
         }
 
-        qb.orderBy('t.last_message_at', 'DESC')
+        qb.orderBy('t.lastMessageAt', 'DESC')
             .skip((page - 1) * limit)
             .take(limit);
 
@@ -815,12 +815,12 @@ export class MailCenterService {
         if (filters.search && filters.search.trim()) {
             const q = `%${filters.search.trim().toLowerCase()}%`;
             qb.andWhere(
-                '(LOWER(l.recipient_email) LIKE :q OR LOWER(l.sender_address) LIKE :q OR LOWER(COALESCE(l.template_name, \'\')) LIKE :q OR LOWER(COALESCE(l.message_id_header, \'\')) LIKE :q)',
+                '(LOWER(l.recipientEmail) LIKE :q OR LOWER(l.senderAddress) LIKE :q OR LOWER(COALESCE(l.templateName, \'\')) LIKE :q OR LOWER(COALESCE(l.messageIdHeader, \'\')) LIKE :q)',
                 { q },
             );
         }
 
-        qb.orderBy('l.created_at', 'DESC')
+        qb.orderBy('l.createdAt', 'DESC')
             .skip((page - 1) * limit)
             .take(limit);
 

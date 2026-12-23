@@ -227,19 +227,19 @@ export class EmailSuppressionService {
         const qb = this.suppressionRepo.createQueryBuilder('s');
 
         if (params.activeOnly !== false) {
-            qb.andWhere('s.is_active = true');
+            qb.andWhere('s.isActive = true');
         }
         if (params.reason && params.reason !== 'ALL') {
             qb.andWhere('s.reason = :reason', { reason: params.reason });
         }
         if (params.search && params.search.trim()) {
             qb.andWhere(
-                '(LOWER(s.email) LIKE :q OR LOWER(COALESCE(s.diagnostic_message, \'\')) LIKE :q)',
+                '(LOWER(s.email) LIKE :q OR LOWER(COALESCE(s.diagnosticMessage, \'\')) LIKE :q)',
                 { q: `%${params.search.trim().toLowerCase()}%` },
             );
         }
 
-        qb.orderBy('s.updated_at', 'DESC')
+        qb.orderBy('s.updatedAt', 'DESC')
             .skip((page - 1) * limit)
             .take(limit);
 
