@@ -290,7 +290,14 @@ export class ImapSyncService implements OnModuleInit {
                         fetched.sort((a, b) => a.uid - b.uid);
 
                         for (const rawItem of fetched) {
-                            await this.ingestRawImapMessage(account, rawItem.uid, rawItem.source, rawItem.flags);
+                            await this.ingestRawImapMessage(
+                                account,
+                                rawItem.uid,
+                                rawItem.source,
+                                rawItem.flags,
+                                'INBOX',
+                                'INBOUND',
+                            );
                             if (rawItem.uid > highestUid) {
                                 highestUid = rawItem.uid;
                             }
@@ -305,6 +312,59 @@ export class ImapSyncService implements OnModuleInit {
                     await this.accountRepo.save(account);
                 } finally {
                     lock.release();
+                }
+
+                // Also sync Sent mailbox (best-effort) so messages sent from webmail/clients appear under Enviados
+                try {
+                    const mailboxes = await client.list();
+                    const sentBox = mailboxes.find(
+                        (m) =>
+                            m.specialUse === '\\Sent' ||
+                            /^(sent|sent items|sent messages|enviados|inbox\.sent)$/i.test(m.path),
+                    );
+                    if (sentBox?.path) {
+                        const sentLock = await client.getMailboxLock(sentBox.path);
+                        try {
+                            const sentExists =
+                                client.mailbox && typeof client.mailbox === 'object'
+                                    ? Number(client.mailbox.exists || 0)
+                                    : 0;
+                            if (sentExists > 0) {
+                                const startSeq = Math.max(1, sentExists - 29);
+                                const sentFetched: Array<{ uid: number; source: Buffer; flags: Set<string> }> = [];
+                                for await (const msg of client.fetch(
+                                    `${startSeq}:*`,
+                                    { uid: true, flags: true, source: true },
+                                )) {
+                                    if (msg.source) {
+                                        sentFetched.push({
+                                            uid: msg.uid,
+                                            source: msg.source,
+                                            flags: msg.flags || new Set<string>(),
+                                        });
+                                    }
+                                }
+                                sentFetched.sort((a, b) => a.uid - b.uid);
+                                for (const rawItem of sentFetched) {
+                                    const created = await this.ingestRawImapMessage(
+                                        account,
+                                        rawItem.uid,
+                                        rawItem.source,
+                                        rawItem.flags,
+                                        sentBox.path,
+                                        'OUTBOUND',
+                                    );
+                                    if (created) synced += 1;
+                                }
+                            }
+                        } finally {
+                            sentLock.release();
+                        }
+                    }
+                } catch (sentErr: any) {
+                    this.logger.debug(
+                        `Sent folder sync skipped for ${account.address}: ${this.formatImapError(sentErr)}`,
+                    );
                 }
 
                 await client.logout().catch(() => {});
@@ -355,6 +415,7 @@ export class ImapSyncService implements OnModuleInit {
         sentAt: Date;
         snippet: string;
         source?: string;
+        initialFolder?: 'INBOX' | 'SENT';
     }): Promise<MailThreadEntity> {
         const candidateIds = Array.from(
             new Set([
@@ -403,7 +464,7 @@ export class ImapSyncService implements OnModuleInit {
             normalizedSubject: normSubject,
             snippet: params.snippet,
             participants: params.participants,
-            folder: 'INBOX',
+            folder: params.initialFolder || 'INBOX',
             status: 'OPEN',
             unreadCount: 0,
             messageCount: 0,
@@ -420,7 +481,9 @@ export class ImapSyncService implements OnModuleInit {
         uid: number,
         rawSource: Buffer,
         flags: Set<string>,
-    ): Promise<void> {
+        imapFolder = 'INBOX',
+        direction: 'INBOUND' | 'OUTBOUND' = 'INBOUND',
+    ): Promise<boolean> {
         const parsed = await simpleParser(rawSource);
         const messageIdHeader = normalizeMessageIdHeader(parsed.messageId);
         const inReplyToHeader = normalizeMessageIdHeader(parsed.inReplyTo);
@@ -431,13 +494,13 @@ export class ImapSyncService implements OnModuleInit {
                 where: { accountId: account.id, messageIdHeader },
                 select: ['id'],
             });
-            if (dup) return;
+            if (dup) return false;
         }
         const dupUid = await this.messageRepo.findOne({
-            where: { accountId: account.id, imapFolder: 'INBOX', imapUid: uid },
+            where: { accountId: account.id, imapFolder, imapUid: uid },
             select: ['id'],
         });
-        if (dupUid) return;
+        if (dupUid) return false;
 
         const firstFrom = parsed.from?.value?.[0];
         const fromEmail = extractEmailAddressOnly(firstFrom?.address) || 'unknown@unknown.invalid';
@@ -447,13 +510,13 @@ export class ImapSyncService implements OnModuleInit {
         const ccList = extractAddressesFromMailparserField(parsed.cc);
         const rawSubject = String(parsed.subject || '(Sem assunto)').trim().slice(0, 500);
         const sentAt = parsed.date ? new Date(parsed.date) : new Date();
-        const isSeen = flags.has('\\Seen');
+        const isSeen = direction === 'OUTBOUND' ? true : flags.has('\\Seen');
         const maskBody = Boolean(account.maskSensitiveBody || account.category === 'AUTH_SECURITY');
 
         const rawText = typeof parsed.text === 'string' ? parsed.text : '';
         const rawHtml = typeof parsed.html === 'string' ? parsed.html : null;
 
-        if (account.address === 'unsubscribe@torexjournal.com' && this.suppressionService) {
+        if (direction === 'INBOUND' && account.address === 'unsubscribe@torexjournal.com' && this.suppressionService) {
             await this.suppressionService
                 .recordSuppression({
                     email: fromEmail,
@@ -466,6 +529,7 @@ export class ImapSyncService implements OnModuleInit {
         }
 
         if (
+            direction === 'INBOUND' &&
             this.suppressionService &&
             (/mailer-daemon@|postmaster@/i.test(fromEmail) ||
                 /delivery status notification|undelivered mail|mail delivery failed/i.test(rawSubject))
@@ -503,14 +567,15 @@ export class ImapSyncService implements OnModuleInit {
             sentAt,
             snippet,
             source: 'IMAP',
+            initialFolder: direction === 'OUTBOUND' ? 'SENT' : 'INBOX',
         });
 
         const msgEntity = this.messageRepo.create({
             threadId: thread.id,
             accountId: account.id,
-            direction: 'INBOUND',
+            direction,
             imapUid: uid,
-            imapFolder: 'INBOX',
+            imapFolder,
             messageIdHeader,
             inReplyToHeader,
             referencesHeaders,
@@ -525,7 +590,7 @@ export class ImapSyncService implements OnModuleInit {
             bodyHtml: maskBody ? null : rawHtml ? rawHtml.slice(0, 300_000) : null,
             isBodyMasked: maskBody,
             isRead: isSeen,
-            deliveryStatus: 'RECEIVED',
+            deliveryStatus: direction === 'OUTBOUND' ? 'SENT' : 'RECEIVED',
             sentAt,
         });
         const savedMsg = await this.messageRepo.save(msgEntity);
@@ -627,5 +692,6 @@ export class ImapSyncService implements OnModuleInit {
             subject: displaySubject,
             sentAt: sentAt.toISOString(),
         });
+        return true;
     }
 }

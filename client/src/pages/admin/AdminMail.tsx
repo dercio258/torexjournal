@@ -18,7 +18,7 @@ import {
     MailMessage,
     MailOverview,
     MailQuickReply,
-    MailThreadFolder,
+    MailThreadFolderFilter,
     MailThreadItem,
     MailThreadStatus,
     MailViewSection,
@@ -45,11 +45,12 @@ export const AdminMail = () => {
     const [threads, setThreads] = useState<MailThreadItem[]>([]);
     const [threadsLoading, setThreadsLoading] = useState(false);
     const [syncingImap, setSyncingImap] = useState(false);
-    const [folder, setFolder] = useState<MailThreadFolder>('INBOX');
+    const [folder, setFolder] = useState<MailThreadFolderFilter>('ALL');
     const [statusFilter, setStatusFilter] = useState<string>('ALL');
     const [assignedFilter, setAssignedFilter] = useState<string>('');
     const [search, setSearch] = useState('');
     const [unreadOnly, setUnreadOnly] = useState(false);
+    const lastAutoSyncedRef = useRef<Record<string, number>>({});
 
     // Thread reading pane
     const [activeThread, setActiveThread] = useState<MailThreadItem | null>(null);
@@ -63,6 +64,11 @@ export const AdminMail = () => {
     const sendableAccounts = useMemo(
         () => accounts.filter((a) => Boolean(a.permissions?.canSend && !a.isSendOnly)),
         [accounts],
+    );
+
+    const selectedAccount = useMemo(
+        () => accounts.find((a) => a.id === selectedAccountId) || null,
+        [accounts, selectedAccountId],
     );
 
     const loadOverview = useCallback(async () => {
@@ -180,6 +186,31 @@ export const AdminMail = () => {
             void loadThreads();
         }
     }, [section, selectedAccountId, loadThreads]);
+
+    // Auto-trigger lightweight IMAP sync when opening a mailbox not synced in the last 90s
+    useEffect(() => {
+        if (!selectedAccount || !selectedAccount.canReceiveImap || !selectedAccount.hasImapCredentials) {
+            return;
+        }
+        const now = Date.now();
+        const lastAttempt = lastAutoSyncedRef.current[selectedAccount.id] || 0;
+        const lastServerSync = selectedAccount.lastSyncedAt
+            ? new Date(selectedAccount.lastSyncedAt).getTime()
+            : 0;
+        if (now - lastAttempt < 90_000 || now - lastServerSync < 90_000) {
+            return;
+        }
+        lastAutoSyncedRef.current[selectedAccount.id] = now;
+        void api
+            .post(`/admin/mail/accounts/${selectedAccount.id}/sync`, {})
+            .then((res) => {
+                if (Number(res.data?.synced || 0) > 0) {
+                    void loadThreads();
+                    void loadOverview();
+                }
+            })
+            .catch(() => {});
+    }, [selectedAccount, loadThreads, loadOverview]);
 
     // Real-time Socket.IO subscription on /admin-mail
     useEffect(() => {
@@ -382,6 +413,7 @@ export const AdminMail = () => {
                 <MailSidebar
                     section={section}
                     selectedAccountId={selectedAccountId}
+                    currentUserEmail={adminSession?.email || ''}
                     accounts={accounts}
                     overview={overview}
                     isSuperAdmin={isSuperAdmin}
@@ -403,6 +435,7 @@ export const AdminMail = () => {
 
                 {isInboxSection && !activeThread && (
                     <ThreadList
+                        selectedAccount={selectedAccount}
                         threads={threads}
                         loading={threadsLoading}
                         syncing={syncingImap}
@@ -412,12 +445,21 @@ export const AdminMail = () => {
                         search={search}
                         unreadOnly={unreadOnly}
                         showSyncButton={true}
+                        canCompose={sendableAccounts.length > 0}
                         onFolderChange={setFolder}
                         onStatusFilterChange={setStatusFilter}
                         onAssignedFilterChange={setAssignedFilter}
                         onSearchChange={setSearch}
                         onUnreadOnlyToggle={() => setUnreadOnly((v) => !v)}
                         onSyncImap={() => void handleSyncImap()}
+                        onOpenCompose={() => {
+                            const fallbackAcc =
+                                sendableAccounts.find((a) => a.id === selectedAccountId) ||
+                                sendableAccounts[0];
+                            if (!fallbackAcc) return;
+                            setComposerLaunch({ mode: 'NEW', accountId: fallbackAcc.id });
+                            setComposerOpen(true);
+                        }}
                         onOpenThread={(t) => void openThread(t)}
                         onToggleStar={(t) => {
                             void api

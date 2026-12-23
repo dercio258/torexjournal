@@ -562,6 +562,55 @@ export class MailAccountsService implements OnModuleInit {
             };
         }
 
+        // Shared TEAM mailbox rules:
+        // - team@torexjournal.com is visible to ALL authenticated users
+        // - personal TEAM mailboxes are visible ONLY to their owner (unless explicitly granted below)
+        if (account.category === 'TEAM') {
+            const addr = account.address.toLowerCase();
+            if (addr === 'team@torexjournal.com') {
+                return {
+                    canRead: true,
+                    canSend: adminType !== 'AUDITOR' && account.canSendSmtp && !account.isSendOnly,
+                    canAssign: adminType !== 'AUDITOR',
+                    canManage: false,
+                    role: adminType === 'AUDITOR' ? 'VIEWER' : 'AGENT',
+                };
+            }
+            const isOwner =
+                (account.ownerAdminEmail && account.ownerAdminEmail.toLowerCase() === email) ||
+                addr === email;
+            if (isOwner) {
+                return {
+                    canRead: true,
+                    canSend: adminType !== 'AUDITOR' && account.canSendSmtp,
+                    canAssign: adminType !== 'AUDITOR',
+                    canManage: false,
+                    role: 'OWNER',
+                };
+            }
+            const explicitTeam = await this.permRepo.findOne({
+                where: { accountId: account.id, adminEmail: email },
+            });
+            if (!explicitTeam) {
+                return {
+                    canRead: false,
+                    canSend: false,
+                    canAssign: false,
+                    canManage: false,
+                    role: 'NONE',
+                };
+            }
+            return {
+                canRead: Boolean(explicitTeam.canRead),
+                canSend:
+                    adminType !== 'AUDITOR' &&
+                    Boolean(explicitTeam.canSend && account.canSendSmtp && !account.isSendOnly),
+                canAssign: adminType !== 'AUDITOR' && Boolean(explicitTeam.canAssign),
+                canManage: adminType !== 'AUDITOR' && Boolean(explicitTeam.canManage),
+                role: adminType === 'AUDITOR' ? 'VIEWER' : explicitTeam.role,
+            };
+        }
+
         if (adminType === 'AUDITOR') {
             return {
                 canRead: true,
@@ -569,20 +618,6 @@ export class MailAccountsService implements OnModuleInit {
                 canAssign: false,
                 canManage: false,
                 role: 'VIEWER',
-            };
-        }
-
-        if (
-            account.category === 'TEAM' &&
-            account.ownerAdminEmail &&
-            account.ownerAdminEmail.toLowerCase() === email
-        ) {
-            return {
-                canRead: true,
-                canSend: account.canSendSmtp,
-                canAssign: true,
-                canManage: false,
-                role: 'OWNER',
             };
         }
 

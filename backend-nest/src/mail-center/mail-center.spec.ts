@@ -235,32 +235,48 @@ describe('Enterprise Mail Center', () => {
             expect(sanitized.smtpPassEncrypted).toBeUndefined();
         });
 
-        it('enforces RBAC: TEAM owner accesses own mailbox, AGENT denied on other mailbox', async () => {
+        it('enforces RBAC: team@ visible to all, personal TEAM box only to owner, SUPER_ADMIN sees all', async () => {
             const permRepo = { findOne: jest.fn().mockResolvedValue(null) };
+            const accountsMap: Record<string, any> = {
+                'acc-dercio': {
+                    id: 'acc-dercio',
+                    address: 'dercio@torexjournal.com',
+                    category: 'TEAM',
+                    ownerAdminEmail: 'dercio@torexjournal.com',
+                    canSendSmtp: true,
+                    isSendOnly: false,
+                },
+                'acc-bernado': {
+                    id: 'acc-bernado',
+                    address: 'bernado@torexjournal.com',
+                    category: 'TEAM',
+                    ownerAdminEmail: 'bernado@torexjournal.com',
+                    canSendSmtp: true,
+                    isSendOnly: false,
+                },
+                'acc-team': {
+                    id: 'acc-team',
+                    address: 'team@torexjournal.com',
+                    category: 'TEAM',
+                    ownerAdminEmail: null,
+                    canSendSmtp: true,
+                    isSendOnly: false,
+                },
+                'acc-billing': {
+                    id: 'acc-billing',
+                    address: 'billing@torexjournal.com',
+                    category: 'SHARED_INBOX',
+                    ownerAdminEmail: null,
+                    canSendSmtp: true,
+                    isSendOnly: false,
+                },
+            };
             const accountRepo = {
-                findOne: jest.fn().mockImplementation(async ({ where }: any) => {
-                    if (where.id === 'acc-dercio') {
-                        return {
-                            id: 'acc-dercio',
-                            address: 'dercio@torexjournal.com',
-                            category: 'TEAM',
-                            ownerAdminEmail: 'dercio@torexjournal.com',
-                            canSendSmtp: true,
-                            isSendOnly: false,
-                        };
-                    }
-                    return {
-                        id: 'acc-billing',
-                        address: 'billing@torexjournal.com',
-                        category: 'SHARED_INBOX',
-                        ownerAdminEmail: null,
-                        canSendSmtp: true,
-                        isSendOnly: false,
-                    };
-                }),
+                findOne: jest.fn().mockImplementation(async ({ where }: any) => accountsMap[where.id] || null),
             };
             const service = new MailAccountsService(accountRepo as any, permRepo as any, {} as any, config);
 
+            // Owner accesses own mailbox
             await expect(
                 service.assertAccountAccess(
                     { email: 'dercio@torexjournal.com', adminType: 'AGENT' },
@@ -269,6 +285,30 @@ describe('Enterprise Mail Center', () => {
                 ),
             ).resolves.toMatchObject({ address: 'dercio@torexjournal.com' });
 
+            // team@ visible to AGENT (read+send) and AUDITOR (read-only)
+            await expect(
+                service.assertAccountAccess(
+                    { email: 'bernado@torexjournal.com', adminType: 'AGENT' },
+                    'acc-team',
+                    'send',
+                ),
+            ).resolves.toMatchObject({ address: 'team@torexjournal.com' });
+            await expect(
+                service.assertAccountAccess(
+                    { email: 'auditor@torexjournal.com', adminType: 'AUDITOR' },
+                    'acc-team',
+                    'read',
+                ),
+            ).resolves.toMatchObject({ address: 'team@torexjournal.com' });
+            await expect(
+                service.assertAccountAccess(
+                    { email: 'auditor@torexjournal.com', adminType: 'AUDITOR' },
+                    'acc-team',
+                    'send',
+                ),
+            ).rejects.toThrow(ForbiddenException);
+
+            // Other colleague's personal mailbox blocked for BOTH AGENT and AUDITOR
             await expect(
                 service.assertAccountAccess(
                     { email: 'helidio@torexjournal.com', adminType: 'AGENT' },
@@ -276,7 +316,24 @@ describe('Enterprise Mail Center', () => {
                     'read',
                 ),
             ).rejects.toThrow(ForbiddenException);
+            await expect(
+                service.assertAccountAccess(
+                    { email: 'auditor@torexjournal.com', adminType: 'AUDITOR' },
+                    'acc-bernado',
+                    'read',
+                ),
+            ).rejects.toThrow(ForbiddenException);
 
+            // SUPER_ADMIN sees all mailboxes
+            await expect(
+                service.assertAccountAccess(
+                    { email: 'admin@torexjournal.com', adminType: 'SUPER_ADMIN' },
+                    'acc-bernado',
+                    'read',
+                ),
+            ).resolves.toMatchObject({ address: 'bernado@torexjournal.com' });
+
+            // Shared inbox without permission blocked for AGENT
             await expect(
                 service.assertAccountAccess(
                     { email: 'dercio@torexjournal.com', adminType: 'AGENT' },

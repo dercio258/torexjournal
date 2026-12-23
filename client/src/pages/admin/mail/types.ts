@@ -6,6 +6,7 @@ export type MailAccountCategory =
     | 'MARKETING';
 
 export type MailThreadFolder = 'INBOX' | 'SENT' | 'ARCHIVE' | 'TRASH' | 'SPAM';
+export type MailThreadFolderFilter = MailThreadFolder | 'ALL';
 export type MailThreadStatus = 'OPEN' | 'PENDING' | 'RESOLVED';
 
 export type MailViewSection =
@@ -100,6 +101,10 @@ export interface MailThreadItem {
     source: string;
     tags: string[];
     lastMessageAt: string;
+    lastMessageDirection?: 'INBOUND' | 'OUTBOUND';
+    lastFromName?: string;
+    lastFromEmail?: string;
+    lastToEmails?: string[];
     createdAt?: string;
     permissions?: MailAccountPermissionInfo;
 }

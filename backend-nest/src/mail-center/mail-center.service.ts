@@ -204,8 +204,15 @@ export class MailCenterService {
             .leftJoinAndSelect('t.account', 'acc')
             .where('t.accountId IN (:...targetIds)', { targetIds });
 
-        const folder = String(filters.folder || 'INBOX').toUpperCase();
-        if (folder !== 'ALL') {
+        const folder = String(filters.folder || 'ALL').toUpperCase();
+        if (folder === 'ALL') {
+            qb.andWhere('t.folder NOT IN (:...excluded)', { excluded: ['TRASH', 'SPAM'] });
+        } else if (folder === 'SENT') {
+            qb.andWhere(
+                `(t.folder = :sentFolder OR EXISTS (SELECT 1 FROM mail_messages mm WHERE mm.thread_id = t.id AND mm.direction = 'OUTBOUND'))`,
+                { sentFolder: 'SENT' },
+            );
+        } else {
             qb.andWhere('t.folder = :folder', { folder });
         }
         if (filters.status && filters.status !== 'ALL') {
@@ -239,27 +246,60 @@ export class MailCenterService {
             .take(limit);
 
         const [rows, total] = await qb.getManyAndCount();
-        const items = rows.map((t) => ({
-            id: t.id,
-            accountId: t.accountId,
-            accountAddress: t.account?.address || '',
-            accountCategory: t.account?.category || '',
-            accountDisplayName: t.account?.displayName || '',
-            subject: t.subject,
-            snippet: t.account?.maskSensitiveBody ? '[Conteúdo protegido / mascarado]' : t.snippet,
-            participants: t.participants || [],
-            folder: t.folder,
-            status: t.status,
-            assignedToEmail: t.assignedToEmail,
-            isStarred: t.isStarred,
-            unreadCount: Number(t.unreadCount || 0),
-            messageCount: Number(t.messageCount || 0),
-            hasAttachments: Boolean(t.hasAttachments),
-            source: t.source,
-            tags: t.tags || [],
-            lastMessageAt: t.lastMessageAt,
-            createdAt: t.createdAt,
-        }));
+        const threadIds = rows.map((r) => r.id);
+        const lastMsgByThread = new Map<
+            string,
+            { direction: 'INBOUND' | 'OUTBOUND'; fromName: string; fromEmail: string; to: string[] }
+        >();
+
+        if (threadIds.length > 0) {
+            const recentMsgs = await this.messageRepo.find({
+                where: { threadId: In(threadIds) },
+                select: ['threadId', 'direction', 'fromName', 'fromEmail', 'to', 'sentAt'],
+                order: { sentAt: 'DESC' },
+            });
+            for (const m of recentMsgs) {
+                if (!lastMsgByThread.has(m.threadId)) {
+                    lastMsgByThread.set(m.threadId, {
+                        direction: m.direction,
+                        fromName: m.fromName,
+                        fromEmail: m.fromEmail,
+                        to: Array.isArray(m.to) ? m.to : [],
+                    });
+                }
+            }
+        }
+
+        const items = rows.map((t) => {
+            const last = lastMsgByThread.get(t.id);
+            return {
+                id: t.id,
+                accountId: t.accountId,
+                accountAddress: t.account?.address || '',
+                accountCategory: t.account?.category || '',
+                accountDisplayName: t.account?.displayName || '',
+                subject: t.subject,
+                snippet: t.account?.maskSensitiveBody
+                    ? '[Conteúdo protegido / mascarado]'
+                    : t.snippet,
+                participants: t.participants || [],
+                folder: t.folder,
+                status: t.status,
+                assignedToEmail: t.assignedToEmail,
+                isStarred: t.isStarred,
+                unreadCount: Number(t.unreadCount || 0),
+                messageCount: Number(t.messageCount || 0),
+                hasAttachments: Boolean(t.hasAttachments),
+                source: t.source,
+                tags: t.tags || [],
+                lastMessageAt: t.lastMessageAt,
+                lastMessageDirection: last?.direction || (t.folder === 'SENT' ? 'OUTBOUND' : 'INBOUND'),
+                lastFromName: last?.fromName || '',
+                lastFromEmail: last?.fromEmail || '',
+                lastToEmails: last?.to || [],
+                createdAt: t.createdAt,
+            };
+        });
 
         return { items, total, page, limit };
     }
