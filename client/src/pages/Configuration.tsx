@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { Card } from '../components/ui/Card';
 import { AiMemoryCard } from '../components/ai/AiMemoryCard';
+import { PasskeyManagerCard } from '../components/settings/PasskeyManagerCard';
 import { AccountRiskGuardrailsPanel } from '../components/trading/AccountRiskGuardrailsPanel';
 import { LanguageSwitcher } from '../components/ui/LanguageSwitcher';
 import { ConfigurationSkeleton } from '../components/ui/Skeleton';
@@ -1028,6 +1029,12 @@ export const Configuration = () => {
                             </div>
                         )}
                     </Card>
+
+                    <PasskeyManagerCard
+                        isEn={isEn}
+                        notifySuccess={notifySuccess}
+                        notifyError={notifyError}
+                    />
 
                     <AiMemoryCard isEn={isEn} />
                 </div>

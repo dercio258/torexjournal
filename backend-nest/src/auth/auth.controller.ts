@@ -12,6 +12,7 @@ import {
     Res,
     Logger,
     Query,
+    Optional,
     UseInterceptors,
     UploadedFile,
 } from '@nestjs/common';
@@ -22,7 +23,8 @@ import { UsersService } from '../users/users.service';
 import { AccountService } from '../account/account.service';
 import { JwtAuthGuard } from './jwt-auth.guard';
 import { GoogleOauthGuard } from './google-oauth.guard';
-import { GithubOauthGuard } from './github-oauth.guard';
+import { isGoogleOAuthConfigured } from './google.strategy';
+import { PasskeyService } from './passkey.service';
 import { Throttle } from '@nestjs/throttler';
 import { PlanPermissionService, PlanTier } from '../payment/plan-permission.service';
 import { SubscriptionService } from '../payment/subscription.service';
@@ -62,6 +64,9 @@ import {
     RegisterInitiateDto,
     VerifyRegistrationDto,
     ResendRegistrationOtpDto,
+    PasskeyRegisterVerifyDto,
+    PasskeyLoginOptionsDto,
+    PasskeyLoginVerifyDto,
 } from './dto/auth.dto';
 
 @Controller('auth')
@@ -75,6 +80,7 @@ export class AuthController {
         private readonly subscriptionService: SubscriptionService,
         private readonly configService: ConfigService,
         private readonly turnstileService: TurnstileService,
+        @Optional() private readonly passkeyService?: PasskeyService,
     ) { }
 
     private getDeviceContext(req: any) {
@@ -655,64 +661,116 @@ export class AuthController {
         return result;
     }
 
+    private redirectOAuthError(res: FastifyReply, errorCode: string) {
+        const frontendUrl = this.configService.get<string>('FRONTEND_URL');
+        if (!frontendUrl) {
+            this.logger.error('FRONTEND_URL not configured in .env! Redirection will likely fail.');
+            return res.status(500).send('Redirection error: FRONTEND_URL missing');
+        }
+        const redirectUrl = new URL(`${frontendUrl.replace(/\/+$/, '')}/login`);
+        redirectUrl.searchParams.set('oauthError', errorCode);
+        return res.redirect(redirectUrl.toString());
+    }
+
+    @Get('providers')
+    getAuthProviders() {
+        return {
+            google: isGoogleOAuthConfigured(this.configService),
+            passkey: Boolean(this.passkeyService),
+        };
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Get('passkey')
+    async listPasskeys(@Request() req) {
+        if (!this.passkeyService) {
+            return { passkeys: [] };
+        }
+        const passkeys = await this.passkeyService.listUserPasskeys(req.user.id);
+        return { passkeys };
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Throttle({ default: { limit: 10, ttl: 60000 } })
+    @Post('passkey/register/options')
+    async passkeyRegisterOptions(@Request() req) {
+        const origin = typeof req.headers?.origin === 'string' ? req.headers.origin : undefined;
+        return this.passkeyService!.generateRegistrationOptions(req.user.id, origin);
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Throttle({ default: { limit: 10, ttl: 60000 } })
+    @Post('passkey/register/verify')
+    async passkeyRegisterVerify(@Request() req, @Body() body: PasskeyRegisterVerifyDto) {
+        const ip = extractTrustedClientIp(req);
+        const userAgent = req.headers['user-agent'];
+        const origin = typeof req.headers?.origin === 'string' ? req.headers.origin : undefined;
+        return this.passkeyService!.verifyRegistration(req.user.id, body, {
+            ip,
+            userAgent,
+            origin,
+        });
+    }
+
+    @UseGuards(JwtAuthGuard)
+    @Throttle({ default: { limit: 10, ttl: 60000 } })
+    @Delete('passkey/:id')
+    async deletePasskey(@Request() req, @Param('id') id: string) {
+        const ip = extractTrustedClientIp(req);
+        const userAgent = req.headers['user-agent'];
+        return this.passkeyService!.removePasskey(req.user.id, id, { ip, userAgent });
+    }
+
+    @Throttle({ default: { limit: 15, ttl: 60000 } })
+    @Post('passkey/login/options')
+    async passkeyLoginOptions(@Request() req, @Body() body: PasskeyLoginOptionsDto) {
+        const origin = typeof req.headers?.origin === 'string' ? req.headers.origin : undefined;
+        return this.passkeyService!.generateAuthenticationOptions(body?.email, origin);
+    }
+
+    @Throttle({ default: { limit: 15, ttl: 60000 } })
+    @Post('passkey/login/verify')
+    async passkeyLoginVerify(
+        @Request() req,
+        @Body() body: PasskeyLoginVerifyDto,
+        @Res({ passthrough: true }) res: FastifyReply,
+    ) {
+        const ip = extractTrustedClientIp(req);
+        const userAgent = req.headers['user-agent'];
+        const origin = typeof req.headers?.origin === 'string' ? req.headers.origin : undefined;
+        const result: any = await this.passkeyService!.verifyAuthentication(body, {
+            ip,
+            userAgent,
+            origin,
+            deviceContext: this.getDeviceContext(req),
+        });
+        if (result?.token) {
+            setUserSessionCookies(res, req, {
+                accessToken: result.token,
+                refreshToken: result.refreshToken,
+                accessMaxAgeSeconds: result.accessMaxAgeSeconds || undefined,
+                refreshMaxAgeSeconds: result.refreshMaxAgeSeconds || undefined,
+                deviceToken: result.deviceToken || extractUserDeviceToken(req),
+            });
+        }
+        return result;
+    }
+
     @UseGuards(GoogleOauthGuard)
     @Get('google')
-    async googleAuth(@Request() req) {
+    async googleAuth(@Request() req, @Res() res: FastifyReply) {
+        if (req?.oauthError) {
+            return this.redirectOAuthError(res, req.oauthError);
+        }
         // Guard redirects to Google
     }
 
     @UseGuards(GoogleOauthGuard)
     @Get('google/callback')
     async googleAuthRedirect(@Request() req, @Res() res: FastifyReply) {
-        const ip = extractTrustedClientIp(req);
-        const userAgent = req.headers['user-agent'];
-        const result: any = await this.authService.validateGoogleUser(
-            req.user,
-            ip,
-            userAgent,
-            this.getDeviceContext(req),
-        );
-        
-        const frontendUrl = this.configService.get<string>('FRONTEND_URL');
-        if (!frontendUrl) {
-            this.logger.error('FRONTEND_URL not configured in .env! Redirection will likely fail.');
-            return res.status(500).send('Redirection error: FRONTEND_URL missing');
+        if (req?.oauthError || !req?.user) {
+            return this.redirectOAuthError(res, req?.oauthError || 'google_failed');
         }
-
-        const code = await this.authService.createOAuthExchangeCode({
-            token: result.token || null,
-            refreshToken: result.refreshToken || null,
-            deviceToken: result.deviceToken || null,
-            accessMaxAgeSeconds: result.accessMaxAgeSeconds || null,
-            refreshMaxAgeSeconds: result.refreshMaxAgeSeconds || null,
-            twoFactorRequired: 'twoFactorRequired' in result ? Boolean(result.twoFactorRequired) : false,
-            twoFactorType: 'twoFactorType' in result ? result.twoFactorType || null : null,
-            twoFactorToken: 'twoFactorToken' in result ? result.twoFactorToken || null : null,
-            requiresContact: Boolean(result.requiresContact),
-        });
-
-        const redirectUrl = new URL(`${frontendUrl}/auth/callback`);
-        redirectUrl.searchParams.append('code', code);
-        return res.redirect(redirectUrl.toString());
-    }
-
-    @UseGuards(GithubOauthGuard)
-    @Get('github')
-    async githubAuth(@Request() req) {
-        // Guard redirects to GitHub
-    }
-
-    @UseGuards(GithubOauthGuard)
-    @Get('github/callback')
-    async githubAuthRedirect(@Request() req, @Res() res: FastifyReply) {
-        const ip = extractTrustedClientIp(req);
-        const userAgent = req.headers['user-agent'];
-        const result: any = await this.authService.validateGithubUser(
-            req.user,
-            ip,
-            userAgent,
-            this.getDeviceContext(req),
-        );
 
         const frontendUrl = this.configService.get<string>('FRONTEND_URL');
         if (!frontendUrl) {
@@ -720,20 +778,42 @@ export class AuthController {
             return res.status(500).send('Redirection error: FRONTEND_URL missing');
         }
 
-        const code = await this.authService.createOAuthExchangeCode({
-            token: result.token || null,
-            refreshToken: result.refreshToken || null,
-            deviceToken: result.deviceToken || null,
-            accessMaxAgeSeconds: result.accessMaxAgeSeconds || null,
-            refreshMaxAgeSeconds: result.refreshMaxAgeSeconds || null,
-            twoFactorRequired: 'twoFactorRequired' in result ? Boolean(result.twoFactorRequired) : false,
-            twoFactorType: 'twoFactorType' in result ? result.twoFactorType || null : null,
-            twoFactorToken: 'twoFactorToken' in result ? result.twoFactorToken || null : null,
-            requiresContact: Boolean(result.requiresContact),
-        });
+        try {
+            const ip = extractTrustedClientIp(req);
+            const userAgent = req.headers['user-agent'];
+            const result: any = await this.authService.validateGoogleUser(
+                req.user,
+                ip,
+                userAgent,
+                this.getDeviceContext(req),
+            );
 
-        const redirectUrl = new URL(`${frontendUrl}/auth/callback`);
-        redirectUrl.searchParams.append('code', code);
-        return res.redirect(redirectUrl.toString());
+            const code = await this.authService.createOAuthExchangeCode({
+                token: result.token || null,
+                refreshToken: result.refreshToken || null,
+                deviceToken: result.deviceToken || null,
+                accessMaxAgeSeconds: result.accessMaxAgeSeconds || null,
+                refreshMaxAgeSeconds: result.refreshMaxAgeSeconds || null,
+                twoFactorRequired: 'twoFactorRequired' in result ? Boolean(result.twoFactorRequired) : false,
+                twoFactorType: 'twoFactorType' in result ? result.twoFactorType || null : null,
+                twoFactorToken: 'twoFactorToken' in result ? result.twoFactorToken || null : null,
+                requiresContact: Boolean(result.requiresContact),
+            });
+
+            const redirectUrl = new URL(`${frontendUrl.replace(/\/+$/, '')}/auth/callback`);
+            redirectUrl.searchParams.append('code', code);
+            return res.redirect(redirectUrl.toString());
+        } catch (err: any) {
+            const status = typeof err?.getStatus === 'function' ? err.getStatus() : err?.status;
+            const msg = String(err?.message || '').toLowerCase();
+            if (status === 403 || msg.includes('bloqueada')) {
+                return this.redirectOAuthError(res, 'account_blocked');
+            }
+            if (msg.includes('verificado')) {
+                return this.redirectOAuthError(res, 'email_not_verified');
+            }
+            this.logger.warn(`Google OAuth callback error: ${err?.message || 'unknown'}`);
+            return this.redirectOAuthError(res, 'google_failed');
+        }
     }
 }

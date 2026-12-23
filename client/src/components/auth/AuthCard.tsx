@@ -3,6 +3,13 @@ import { Link } from 'react-router-dom';
 import { ArrowLeft } from 'lucide-react';
 import { Logo } from '../ui/Logo';
 import { useLocale } from '../../context/LocaleContext';
+import { cn } from '../../lib/cn';
+
+export interface AuthCardTab {
+    label: string;
+    to: string;
+    active: boolean;
+}
 
 interface AuthCardProps {
     title: string;
@@ -11,6 +18,14 @@ interface AuthCardProps {
     icon?: React.ReactNode;
     /** Optional content placed immediately after the header logo/icon. */
     afterLogo?: React.ReactNode;
+    /** Optional compact bar rendered at the top of the card (replaces centered header logo). */
+    topBar?: React.ReactNode;
+    /** Optional segmented navigation tabs (e.g. Sign in / Create account). */
+    tabs?: AuthCardTab[];
+    /** Optional badge/pill shown above the card title. */
+    badge?: React.ReactNode;
+    /** Optional trust/security line rendered subtly at the bottom of the card. */
+    securityNote?: React.ReactNode;
     /** Optional "back" link shown above the header. */
     back?: { to: string; label: string };
     children: React.ReactNode;
@@ -27,17 +42,63 @@ export const AuthIcon = ({ children }: { children: React.ReactNode }) => (
     </div>
 );
 
-export const AuthCard = ({ title, description, icon, afterLogo, back, children, footer, showLegalNote = true }: AuthCardProps) => {
+export const AuthCard = ({
+    title,
+    description,
+    icon,
+    afterLogo,
+    topBar,
+    tabs,
+    badge,
+    securityNote,
+    back,
+    children,
+    footer,
+    showLegalNote = true,
+}: AuthCardProps) => {
     const { locale } = useLocale();
     const isEn = locale === 'en';
+    const compactHeader = Boolean(topBar || tabs);
 
     return (
         <>
             <section
                 aria-labelledby="auth-card-title"
-                className="relative rounded-panel border border-line bg-raised/85 p-8 shadow-panel backdrop-blur-2xl md:p-10"
+                className="relative overflow-hidden rounded-panel border border-line bg-raised/90 p-6 shadow-panel backdrop-blur-2xl sm:p-8"
             >
-                <div aria-hidden className="pointer-events-none absolute -inset-0.5 -z-10 rounded-panel bg-gradient-to-b from-accent/25 to-teal-500/5 opacity-60 blur-sm" />
+                <div
+                    aria-hidden
+                    className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-accent/60 to-transparent"
+                />
+                <div
+                    aria-hidden
+                    className="pointer-events-none absolute -inset-0.5 -z-10 rounded-panel bg-gradient-to-b from-accent/25 to-teal-500/5 opacity-60 blur-sm"
+                />
+
+                {topBar && <div className="mb-5">{topBar}</div>}
+
+                {tabs && tabs.length > 0 && (
+                    <nav
+                        aria-label={isEn ? 'Authentication mode' : 'Modo de autenticação'}
+                        className="mb-6 grid grid-cols-2 gap-1 rounded-xl border border-line bg-canvas/75 p-1"
+                    >
+                        {tabs.map((tab) => (
+                            <Link
+                                key={tab.to}
+                                to={tab.to}
+                                aria-current={tab.active ? 'page' : undefined}
+                                className={cn(
+                                    'flex h-9 items-center justify-center rounded-lg text-xs font-semibold transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent/60 sm:text-sm',
+                                    tab.active
+                                        ? 'border border-line-strong/60 bg-surface-2 text-fg shadow-sm'
+                                        : 'border border-transparent text-fg-muted hover:text-fg'
+                                )}
+                            >
+                                {tab.label}
+                            </Link>
+                        ))}
+                    </nav>
+                )}
 
                 {back && (
                     <Link
@@ -48,22 +109,54 @@ export const AuthCard = ({ title, description, icon, afterLogo, back, children, 
                     </Link>
                 )}
 
-                <header className="mb-8 flex flex-col items-center text-center">
-                    <div className={afterLogo ? 'mb-3' : 'mb-4'}>{icon ?? <Logo withWordmark={false} size="md" />}</div>
-                    {afterLogo && <div className="mb-4">{afterLogo}</div>}
-                    <h1 id="auth-card-title" className="text-2xl font-extrabold tracking-tight text-fg">
+                <header
+                    className={cn(
+                        'flex flex-col items-center text-center',
+                        compactHeader ? 'mb-6' : 'mb-8'
+                    )}
+                >
+                    {!topBar && (
+                        <div className={afterLogo ? 'mb-3' : 'mb-4'}>
+                            {icon ?? <Logo withWordmark={false} size="md" />}
+                        </div>
+                    )}
+                    {!topBar && afterLogo && <div className="mb-4">{afterLogo}</div>}
+                    {badge && <div className="mb-3">{badge}</div>}
+                    <h1
+                        id="auth-card-title"
+                        className="text-2xl font-extrabold tracking-tight text-fg"
+                    >
                         {title}
                     </h1>
-                    {description && <p className="mt-2 text-sm leading-relaxed text-fg-muted">{description}</p>}
+                    {description && (
+                        <p className="mt-1.5 max-w-sm text-sm leading-relaxed text-fg-muted">
+                            {description}
+                        </p>
+                    )}
                 </header>
 
                 {children}
 
-                {footer && <div className="mt-7 text-center text-sm text-fg-muted">{footer}</div>}
+                {securityNote && (
+                    <div className="mt-5 flex items-center justify-center gap-2 border-t border-line/70 pt-4 text-[11px] font-medium text-fg-subtle">
+                        {securityNote}
+                    </div>
+                )}
+
+                {footer && (
+                    <div
+                        className={cn(
+                            'text-center text-sm text-fg-muted',
+                            securityNote ? 'mt-4' : 'mt-6'
+                        )}
+                    >
+                        {footer}
+                    </div>
+                )}
             </section>
 
             {showLegalNote && (
-                <p className="mt-8 text-center text-xs leading-relaxed text-fg-subtle">
+                <p className="mt-6 text-center text-xs leading-relaxed text-fg-subtle">
                     {isEn ? (
                         <>
                             By continuing, you agree to the{' '}

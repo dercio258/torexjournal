@@ -1,7 +1,8 @@
-import { ExecutionContext, Injectable, Optional, UnauthorizedException } from '@nestjs/common';
+import { ExecutionContext, Injectable, Logger, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { AuthGuard } from '@nestjs/passport';
 import { getOAuthStateSecret, isRequestHttps } from '../common/security/security.config';
+import { isGoogleOAuthConfigured } from './google.strategy';
 import {
     buildClearOAuthStateCookieHeader,
     generateOAuthState,
@@ -40,6 +41,8 @@ function getQueryParams(req: any): Record<string, string | undefined> {
 
 @Injectable()
 export class GoogleOauthGuard extends AuthGuard('google') {
+    private readonly logger = new Logger(GoogleOauthGuard.name);
+
     constructor(@Optional() private readonly configService?: ConfigService) {
         super();
     }
@@ -71,7 +74,7 @@ export class GoogleOauthGuard extends AuthGuard('google') {
         const { state, setCookieHeader } = generateOAuthState(secret, https);
         const rawRes = this.getResponse(context);
         appendSetCookie(rawRes, setCookieHeader);
-        return { state };
+        return { state, prompt: 'select_account' };
     }
 
     async canActivate(context: ExecutionContext): Promise<boolean> {
@@ -84,22 +87,42 @@ export class GoogleOauthGuard extends AuthGuard('google') {
             cleanPath.endsWith('/callback') ||
             Boolean(query.code || query.error || query.state);
 
+        if (!isGoogleOAuthConfigured(this.configService)) {
+            if (isCallback) {
+                const https = isRequestHttps(req);
+                appendSetCookie(rawRes, buildClearOAuthStateCookieHeader(https));
+            }
+            req.oauthError = 'provider_unavailable';
+            return true;
+        }
+
         if (isCallback) {
-            const secret = getOAuthStateSecret(this.configService);
             const https = isRequestHttps(req);
+            if (query.error) {
+                appendSetCookie(rawRes, buildClearOAuthStateCookieHeader(https));
+                req.oauthError = query.error === 'access_denied' ? 'cancelled' : 'google_failed';
+                return true;
+            }
+
+            const secret = getOAuthStateSecret(this.configService);
             const ok = verifyOAuthState(query.state, rawReq?.headers?.cookie, secret);
             appendSetCookie(rawRes, buildClearOAuthStateCookieHeader(https));
             if (!ok) {
-                throw new UnauthorizedException(
-                    'Falha na validação de segurança OAuth (state inválido ou expirado).',
-                );
+                req.oauthError = 'invalid_state';
+                return true;
             }
         }
 
-        const result = (await super.canActivate(context)) as boolean;
-        if (req.raw && req.raw.user) {
-            req.user = req.raw.user;
+        try {
+            const result = (await super.canActivate(context)) as boolean;
+            if (req.raw && req.raw.user) {
+                req.user = req.raw.user;
+            }
+            return result;
+        } catch (err: any) {
+            this.logger.warn(`Google OAuth callback failure: ${err?.message || 'unknown error'}`);
+            req.oauthError = 'google_failed';
+            return true;
         }
-        return result;
     }
 }

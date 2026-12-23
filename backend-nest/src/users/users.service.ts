@@ -551,10 +551,6 @@ export class UsersService implements OnModuleInit {
         return this.usersRepository.findOne({ where: { googleId } });
     }
 
-    async findOneByGithubId(githubId: string): Promise<UserEntity | undefined> {
-        return this.usersRepository.findOne({ where: { githubId } });
-    }
-
     async findOneById(id: string): Promise<UserEntity | undefined> {
         return this.usersRepository.findOne({ where: { id } });
     }
@@ -942,6 +938,15 @@ export class UsersService implements OnModuleInit {
                 );
             } catch (err: any) {
                 this.logger.warn(`Push deactivation warning on account delete (${userId}): ${err?.message || err}`);
+            }
+
+            try {
+                await this.usersRepository.manager.query(
+                    `DELETE FROM "user_passkeys" WHERE user_id = $1`,
+                    [userId],
+                );
+            } catch (err: any) {
+                this.logger.warn(`Passkey cleanup warning on account delete (${userId}): ${err?.message || err}`);
             }
         }
 

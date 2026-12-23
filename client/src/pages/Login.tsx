@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Link, Navigate, useLocation, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowRight, BrainCircuit, History, Lock, Mail } from 'lucide-react';
+import { ArrowRight, BrainCircuit, History, Lock, Mail, ShieldCheck } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
 import api from '../api';
@@ -10,6 +10,7 @@ import { AuthAside } from '../components/auth/AuthAside';
 import { OAuthButtons } from '../components/auth/OAuthButtons';
 import { CloudflareTurnstile } from '../components/auth/CloudflareTurnstile';
 import { LanguageSwitcher } from '../components/ui/LanguageSwitcher';
+import { Logo } from '../components/ui/Logo';
 import { Input } from '../components/ui/Input';
 import { PasswordInput } from '../components/ui/PasswordInput';
 import { Button } from '../components/ui/Button';
@@ -55,22 +56,83 @@ export const Login = () => {
 
     const safeReturnTo = sanitizeReturnTo(searchParams.get('returnTo'));
     const sessionExpired = searchParams.get('reason') === 'session_expired';
+    const oauthErrorParam = searchParams.get('oauthError');
+    const oauthErrorMessage = React.useMemo(() => {
+        if (!oauthErrorParam) return null;
+        switch (oauthErrorParam) {
+            case 'cancelled':
+                return isEn
+                    ? 'Google sign-in was cancelled. You can try again whenever you want.'
+                    : 'O login com Google foi cancelado. Pode tentar novamente quando quiser.';
+            case 'invalid_state':
+                return isEn
+                    ? 'Security verification expired during Google sign-in. Please try again.'
+                    : 'A verificação de segurança expirou durante o login com Google. Tente novamente.';
+            case 'account_blocked':
+                return isEn
+                    ? 'This account has been blocked. Please reset your password or contact support.'
+                    : 'Esta conta foi bloqueada. Redefina a sua senha ou contacte o suporte.';
+            case 'provider_unavailable':
+                return isEn
+                    ? 'Google sign-in is temporarily unavailable. Use email/password or a Passkey.'
+                    : 'O login com Google está temporariamente indisponível. Use e-mail/senha ou Passkey.';
+            case 'email_not_verified':
+                return isEn
+                    ? 'Your Google email address is not verified.'
+                    : 'O e-mail da sua conta Google não está verificado.';
+            default:
+                return isEn
+                    ? 'Unable to complete Google sign-in. Please try again.'
+                    : 'Não foi possível concluir o login com Google. Tente novamente.';
+        }
+    }, [isEn, oauthErrorParam]);
     const infoMessage = (location.state as { infoMessage?: string } | null)?.infoMessage || null;
 
     const [email, setEmail] = useState('');
     const [password, setPassword] = useState('');
     const [fieldErrors, setFieldErrors] = useState<FieldErrors>({});
-    const [error, setError] = useState<string | null>(null);
+    const [error, setError] = useState<string | null>(oauthErrorMessage);
     const [isLoading, setIsLoading] = useState(false);
     const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
     const [turnstileRequired, setTurnstileRequired] = useState(false);
     const [turnstileReset, setTurnstileReset] = useState(0);
     const cooldown = useCountdown();
 
+    React.useEffect(() => {
+        if (!oauthErrorParam) return;
+        setError(oauthErrorMessage);
+        const nextParams = new URLSearchParams(searchParams);
+        nextParams.delete('oauthError');
+        const nextSearch = nextParams.toString();
+        window.history.replaceState(
+            {},
+            document.title,
+            `${window.location.pathname}${nextSearch ? `?${nextSearch}` : ''}`,
+        );
+    }, [oauthErrorMessage, oauthErrorParam, searchParams]);
+
+    const handlePasskeySuccess = (data: any) => {
+        setError(null);
+        if (data?.twoFactorRequired && data?.twoFactorToken) {
+            const nextParams = new URLSearchParams();
+            nextParams.set('twoFactorToken', data.twoFactorToken);
+            if (safeReturnTo) nextParams.set('returnTo', safeReturnTo);
+            navigate(`/2fa?${nextParams.toString()}`);
+            return;
+        }
+        if (data?.token) {
+            login(data.token);
+            void identifyUserOnTracker();
+            trackConversion('login', { metadata: { method: 'passkey' } });
+            navigate(safeReturnTo || '/dashboard', { replace: true });
+        }
+    };
+
     if (legacyRedirect) return <Navigate to={legacyRedirect} replace />;
 
-    const registerBaseSearch = safeReturnTo ? `?returnTo=${encodeURIComponent(safeReturnTo)}` : '';
-    const registerSearch = mergeSessionUtmsIntoSearch(registerBaseSearch);
+    const baseAuthSearch = safeReturnTo ? `?returnTo=${encodeURIComponent(safeReturnTo)}` : '';
+    const registerSearch = mergeSessionUtmsIntoSearch(baseAuthSearch);
+    const loginSearch = mergeSessionUtmsIntoSearch(baseAuthSearch);
 
     const validate = (): FieldErrors => {
         const errors: FieldErrors = {};
@@ -166,8 +228,10 @@ export const Login = () => {
         <AuthLayout
             showHeader={false}
             alignTop
+            cardMaxWidthClass="max-w-[440px]"
             aside={
                 <AuthAside
+                    eyebrow={isEn ? 'Institutional Trading OS' : 'Plataforma Quantitativa & IA'}
                     title={
                         isEn ? (
                             <>
@@ -227,12 +291,31 @@ export const Login = () => {
             }
         >
             <AuthCard
-                afterLogo={<LanguageSwitcher variant="pill" />}
+                topBar={
+                    <div className="flex items-center justify-between gap-3">
+                        <Logo to="/" size="sm" />
+                        <LanguageSwitcher variant="pill" />
+                    </div>
+                }
+                tabs={[
+                    { label: isEn ? 'Sign in' : 'Entrar', to: `/login${loginSearch}`, active: true },
+                    { label: isEn ? 'Create account' : 'Criar conta', to: `/register${registerSearch}`, active: false },
+                ]}
                 title={isEn ? 'Welcome back' : 'Bem-vindo de volta'}
                 description={
                     isEn
-                        ? 'Sign in to launch AI trade diagnostics and historical strategy backtests.'
-                        : 'Insira suas credenciais para acessar o painel.'
+                        ? 'Access your workspace with Google, Passkey, or email.'
+                        : 'Acesse o seu painel com Google, Passkey ou e-mail e senha.'
+                }
+                securityNote={
+                    <>
+                        <ShieldCheck size={14} className="shrink-0 text-accent-fg" aria-hidden />
+                        <span>
+                            {isEn
+                                ? 'Protected with end-to-end encryption & WebAuthn'
+                                : 'Sessão protegida com encriptação & WebAuthn'}
+                        </span>
+                    </>
                 }
                 footer={
                     isEn ? (
@@ -252,7 +335,7 @@ export const Login = () => {
                     )
                 }
             >
-                <form onSubmit={handleSubmit} noValidate className="space-y-5">
+                <div className="space-y-4">
                     {infoMessage && !error && <Alert tone="info">{infoMessage}</Alert>}
                     {sessionExpired && !error && !infoMessage && (
                         <Alert tone="info">
@@ -261,33 +344,44 @@ export const Login = () => {
                                 : 'Sua sessão expirou por segurança. Faça login novamente para continuar de onde parou.'}
                         </Alert>
                     )}
+                    {error && <Alert tone="error">{error}</Alert>}
 
+                    <OAuthButtons
+                        placement="top"
+                        mode="login"
+                        emailHint={email}
+                        returnTo={safeReturnTo}
+                        onPasskeySuccess={handlePasskeySuccess}
+                        onAuthError={setError}
+                    />
+                </div>
+
+                <form onSubmit={handleSubmit} noValidate className="mt-5 space-y-4">
                     <Input
                         variant="field"
                         label={isEn ? 'Email' : 'E-mail'}
                         name="email"
                         type="email"
-                        autoComplete="email"
+                        autoComplete="email webauthn"
                         placeholder={isEn ? 'trader@torexjournal.com' : 'exemplo@torex.com'}
                         icon={<Mail size={18} />}
                         value={email}
-                        onChange={(e) => setEmail(e.target.value)}
+                        onChange={(e) => {
+                            setEmail(e.target.value);
+                            if (fieldErrors.email) setFieldErrors((fe) => ({ ...fe, email: undefined }));
+                        }}
                         error={fieldErrors.email}
                         autoFocus
                     />
 
-                    <div className="space-y-2">
-                        <PasswordInput
-                            label={isEn ? 'Password' : 'Senha'}
-                            name="password"
-                            autoComplete="current-password"
-                            placeholder="••••••••"
-                            icon={<Lock size={18} />}
-                            value={password}
-                            onChange={(e) => setPassword(e.target.value)}
-                            error={fieldErrors.password}
-                        />
-                        <div className="flex justify-end">
+                    <div className="space-y-1.5">
+                        <div className="flex items-center justify-between gap-2">
+                            <label
+                                htmlFor="login-password"
+                                className="text-xs font-semibold uppercase tracking-wider text-fg-muted"
+                            >
+                                {isEn ? 'Password' : 'Senha'}
+                            </label>
                             <Link
                                 to="/forgot-password"
                                 className="text-xs font-semibold text-accent-fg transition-colors hover:text-accent-hover"
@@ -295,6 +389,19 @@ export const Login = () => {
                                 {isEn ? 'Forgot password?' : 'Esqueceu a senha?'}
                             </Link>
                         </div>
+                        <PasswordInput
+                            id="login-password"
+                            name="password"
+                            autoComplete="current-password"
+                            placeholder="••••••••"
+                            icon={<Lock size={18} />}
+                            value={password}
+                            onChange={(e) => {
+                                setPassword(e.target.value);
+                                if (fieldErrors.password) setFieldErrors((fe) => ({ ...fe, password: undefined }));
+                            }}
+                            error={fieldErrors.password}
+                        />
                     </div>
 
                     <CloudflareTurnstile
@@ -303,8 +410,6 @@ export const Login = () => {
                         onTokenChange={setTurnstileToken}
                         onRequirementChange={setTurnstileRequired}
                     />
-
-                    {error && <Alert tone="error">{error}</Alert>}
 
                     <Button
                         type="submit"
@@ -320,12 +425,10 @@ export const Login = () => {
                                 ? `Wait ${cooldown.remaining}s`
                                 : `Aguarde ${cooldown.remaining}s`
                             : isEn
-                              ? 'Launch Workspace'
+                              ? 'Sign in with Email'
                               : 'Entrar na Plataforma'}
                     </Button>
                 </form>
-
-                <OAuthButtons className="mt-7" />
             </AuthCard>
         </AuthLayout>
     );

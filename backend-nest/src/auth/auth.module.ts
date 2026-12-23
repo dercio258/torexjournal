@@ -7,7 +7,8 @@ import { JwtModule } from '@nestjs/jwt';
 import { AuthController } from './auth.controller';
 import { JwtStrategy } from './jwt.strategy';
 import { GoogleStrategy } from './google.strategy';
-import { GithubStrategy } from './github.strategy';
+import { PasskeyService } from './passkey.service';
+import { UserPasskeyEntity } from './user-passkey.entity';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
 import { AccountEntity } from '../account/account.entity';
@@ -26,7 +27,13 @@ import { getJwtSecret } from '../common/security/security.config';
         UsersModule,
         AccountModule,
         PassportModule,
-        TypeOrmModule.forFeature([AccountEntity, AuditLogEntity, SessionEntity, UserDeviceEntity]),
+        TypeOrmModule.forFeature([
+            AccountEntity,
+            AuditLogEntity,
+            SessionEntity,
+            UserDeviceEntity,
+            UserPasskeyEntity,
+        ]),
         JwtModule.registerAsync({
             imports: [ConfigModule],
             useFactory: async (configService: ConfigService) => ({
@@ -41,8 +48,8 @@ import { getJwtSecret } from '../common/security/security.config';
         AnalyticsModule,
         ConfigModule,
     ],
-    providers: [AuthService, JwtStrategy, GoogleStrategy, GithubStrategy, AuditLogService],
+    providers: [AuthService, JwtStrategy, GoogleStrategy, AuditLogService, PasskeyService],
     controllers: [AuthController],
-    exports: [AuthService, AuditLogService],
+    exports: [AuthService, AuditLogService, PasskeyService],
 })
 export class AuthModule {}

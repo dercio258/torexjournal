@@ -15,6 +15,8 @@ interface AuthLayoutProps {
     showHeader?: boolean;
     /** Align the grid toward the top of the viewport instead of vertically centering it. */
     alignTop?: boolean;
+    /** Optional max-width utility for the auth card wrapper (default: 'max-w-md'). */
+    cardMaxWidthClass?: string;
 }
 
 /**
@@ -28,6 +30,7 @@ export const AuthLayout = ({
     asideSide = 'left',
     showHeader = true,
     alignTop = false,
+    cardMaxWidthClass = 'max-w-md',
 }: AuthLayoutProps) => (
     <div className="theme-dark relative isolate flex min-h-screen flex-col overflow-hidden bg-canvas font-sans text-fg">
         <CandlestickHeroBackground opacity="opacity-50 sm:opacity-65" />
@@ -65,7 +68,13 @@ export const AuthLayout = ({
                         {aside}
                     </aside>
                 )}
-                <div className={cn('mx-auto w-full max-w-md', aside && (asideSide === 'right' ? 'lg:order-1' : 'lg:order-2'))}>
+                <div
+                    className={cn(
+                        'mx-auto w-full',
+                        cardMaxWidthClass,
+                        aside && (asideSide === 'right' ? 'lg:order-1' : 'lg:order-2')
+                    )}
+                >
                     {children}
                 </div>
             </div>

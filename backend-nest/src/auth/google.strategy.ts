@@ -3,6 +3,36 @@ import { Strategy, VerifyCallback } from 'passport-google-oauth20';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 
+const PLACEHOLDER_VALUES = new Set([
+    'dummy_google_client_id',
+    'dummy_google_secret',
+    'change_me',
+    'your_client_id',
+    'your_client_secret',
+]);
+
+function readGoogleEnv(configService: ConfigService | undefined, keys: string[]): string {
+    for (const key of keys) {
+        const value = (configService?.get<string>(key) ?? process.env[key] ?? '').trim();
+        if (value) return value;
+    }
+    return '';
+}
+
+function isRealValue(value: string): boolean {
+    if (!value) return false;
+    const normalized = value.trim().toLowerCase();
+    if (PLACEHOLDER_VALUES.has(normalized)) return false;
+    if (normalized.startsWith('dummy_') || normalized.startsWith('change_me')) return false;
+    return true;
+}
+
+export function isGoogleOAuthConfigured(configService?: ConfigService): boolean {
+    const clientId = readGoogleEnv(configService, ['GOOGLE_CLIENT_ID', 'id_client_google']);
+    const clientSecret = readGoogleEnv(configService, ['GOOGLE_CLIENT_SECRET', 'secret_key_google']);
+    return isRealValue(clientId) && isRealValue(clientSecret);
+}
+
 @Injectable()
 export class GoogleStrategy extends PassportStrategy(Strategy, 'google') {
     constructor(private configService: ConfigService) {
@@ -13,12 +43,10 @@ export class GoogleStrategy extends PassportStrategy(Strategy, 'google') {
 
         super({
             clientID:
-                configService.get<string>('GOOGLE_CLIENT_ID') ||
-                configService.get<string>('id_client_google') ||
+                readGoogleEnv(configService, ['GOOGLE_CLIENT_ID', 'id_client_google']) ||
                 'dummy_google_client_id',
             clientSecret:
-                configService.get<string>('GOOGLE_CLIENT_SECRET') ||
-                configService.get<string>('secret_key_google') ||
+                readGoogleEnv(configService, ['GOOGLE_CLIENT_SECRET', 'secret_key_google']) ||
                 'dummy_google_secret',
             callbackURL: configService.get<string>('GOOGLE_CALLBACK_URL') || defaultCallback,
             scope: ['email', 'profile'],

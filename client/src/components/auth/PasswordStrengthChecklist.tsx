@@ -6,16 +6,28 @@ interface PasswordStrengthChecklistProps {
     password: string;
     evaluation: ClientPasswordEvaluation;
     locale: 'pt' | 'en';
+    expanded?: boolean;
 }
 
 export const PasswordStrengthChecklist: React.FC<PasswordStrengthChecklistProps> = ({
     password,
     evaluation,
     locale,
+    expanded = true,
 }) => {
     const isEn = locale === 'en';
     const hasValue = password.length > 0;
     const { score, checks } = evaluation;
+
+    if (!expanded && !hasValue) {
+        return (
+            <p className="mt-1.5 text-[11px] leading-snug text-fg-subtle">
+                {isEn
+                    ? 'Min. 8 chars with uppercase, lowercase, number & symbol.'
+                    : 'Mín. 8 caracteres com maiúscula, minúscula, número e símbolo.'}
+            </p>
+        );
+    }
 
     const strengthLabel = !hasValue
         ? ''

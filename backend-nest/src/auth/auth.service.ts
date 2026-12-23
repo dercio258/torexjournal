@@ -2367,6 +2367,9 @@ export class AuthService implements OnModuleInit {
                 if (!user.emailVerifiedAt) {
                     user.emailVerifiedAt = new Date();
                 }
+                if (!user.avatarUrl && profile.avatarUrl) {
+                    user.avatarUrl = profile.avatarUrl;
+                }
                 await this.usersService.update(user);
             } else {
                 isNewUser = true;
@@ -2403,6 +2406,9 @@ export class AuthService implements OnModuleInit {
                     metadata: { method: 'google' },
                 });
             }
+        } else if (!user.avatarUrl && profile.avatarUrl) {
+            user.avatarUrl = profile.avatarUrl;
+            await this.usersService.update(user);
         }
 
         if (user.isBlocked) {
@@ -2438,64 +2444,16 @@ export class AuthService implements OnModuleInit {
         };
     }
 
-    async validateGithubUser(
-        profile: any,
-        ip?: string,
-        userAgent?: string,
-        deviceContext?: DeviceRequestContext,
+    async completePasskeyLogin(
+        user: any,
+        options: {
+            ip?: string;
+            userAgent?: string;
+            deviceContext?: DeviceRequestContext;
+            userVerified?: boolean;
+        } = {},
     ) {
-        if (!profile?.email || profile?.emailVerified !== true) {
-            throw new UnauthorizedException('O e-mail da conta GitHub não está verificado.');
-        }
-
-        const normalizedEmail = this.normalizeEmail(profile.email);
-        let user = await this.usersService.findOneByGithubId(profile.githubId);
-        let isNewUser = false;
-
-        if (!user) {
-            user = await this.usersService.findOneByEmail(normalizedEmail);
-            if (user) {
-                user.githubId = profile.githubId;
-                if (!user.emailVerifiedAt) {
-                    user.emailVerifiedAt = new Date();
-                }
-                await this.usersService.update(user);
-            } else {
-                isNewUser = true;
-                user = await this.usersService.create({
-                    email: normalizedEmail,
-                    name: profile.name,
-                    githubId: profile.githubId,
-                    avatarUrl: profile.avatarUrl,
-                    apiToken: crypto.randomUUID().toUpperCase(),
-                    emailVerifiedAt: new Date(),
-                    lastLoginAt: new Date(),
-                    lastActiveAt: new Date(),
-                    lastActionType: 'signup',
-                    lastActionLabel: 'Criou conta via GitHub',
-                    lastActionPath: '/register',
-                });
-                await this.createDefaultAccount(user.id);
-                await this.emailProducer.enqueue(
-                    user.email,
-                    'WELCOME_EMAIL',
-                    {
-                        userName: user.name || undefined,
-                        locale: normalizeEmailLocale(user.preferredLocale),
-                    },
-                    {
-                        jobId: `welcome:${user.id}`,
-                        locale: normalizeEmailLocale(user.preferredLocale),
-                    },
-                );
-                void this.analyticsService?.recordAuthOrBillingConversion({
-                    eventName: 'signup',
-                    userId: user.id,
-                    email: user.email,
-                    metadata: { method: 'github' },
-                });
-            }
-        }
+        const { ip, userAgent, deviceContext, userVerified = false } = options;
 
         if (user.isBlocked) {
             throw new HttpException(
@@ -2509,24 +2467,60 @@ export class AuthService implements OnModuleInit {
             );
         }
 
-        if (user.twoFactorEnabled) {
-            const challenge = await this.buildTwoFactorChallenge(user, ip, userAgent);
-            return {
-                ...challenge,
-                token: null,
-                user: null,
-                requiresContact: false,
-            };
+        let updated = false;
+        if (!user.emailVerifiedAt) {
+            user.emailVerifiedAt = user.createdAt || new Date();
+            updated = true;
+        }
+        if (!user.apiToken) {
+            user.apiToken = crypto.randomUUID().toUpperCase();
+            updated = true;
         }
 
-        const authResponse = await this.generateAuthResponse(user, ip, userAgent, false, {
-            skipLoginAlert: isNewUser,
-            deviceContext,
-            authFlowMode: isNewUser ? 'register' : 'login',
+        const existingAccount = await this.accountRepository.findOne({
+            where: { userId: user.id },
         });
+        if (!existingAccount) {
+            await this.createDefaultAccount(user.id);
+        }
+
+        if (updated) {
+            await this.usersService.update(user);
+        }
+
+        if (user.twoFactorEnabled && !userVerified) {
+            return this.buildTwoFactorChallenge(user, ip, userAgent);
+        }
+
+        const authResponse = await this.generateAuthResponse(
+            user,
+            ip,
+            userAgent,
+            Boolean(userVerified),
+            {
+                deviceContext,
+                authFlowMode: 'login',
+            },
+        );
+
+        await this.auditLogService.log(
+            user.id,
+            'PASSKEY_LOGIN_SUCCESS',
+            { userVerified: Boolean(userVerified), ip, userAgent },
+            ip,
+            userAgent,
+        );
+
+        void this.analyticsService?.recordAuthOrBillingConversion({
+            eventName: 'login',
+            userId: user.id,
+            email: user.email,
+            metadata: { method: 'passkey' },
+        });
+
         return {
+            success: true,
             ...authResponse,
-            requiresContact: !user.whatsapp,
         };
     }
 

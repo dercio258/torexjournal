@@ -19,7 +19,16 @@ export const AuthCallback = () => {
         const code = searchParams.get('code');
         const legacyToken = searchParams.get('token');
         const requiresContact = searchParams.get('requiresContact') === 'true';
-        const returnTo = sanitizeReturnTo(searchParams.get('returnTo'));
+        let storedReturnTo: string | null = null;
+        try {
+            storedReturnTo = sessionStorage.getItem('torex_oauth_return_to');
+            if (storedReturnTo !== null) {
+                sessionStorage.removeItem('torex_oauth_return_to');
+            }
+        } catch {
+            storedReturnTo = null;
+        }
+        const returnTo = sanitizeReturnTo(searchParams.get('returnTo') || storedReturnTo);
 
         const redirectWithAuthError = () => {
             navigate('/login', {

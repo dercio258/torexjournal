@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowRight, Gift, Globe2, Lock, Mail, User } from 'lucide-react';
+import { ArrowRight, Gift, Globe2, Lock, Mail, ShieldCheck, User } from 'lucide-react';
+import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
 import api from '../api';
 import { AuthLayout } from '../layouts/AuthLayout';
@@ -10,6 +11,8 @@ import { OAuthButtons } from '../components/auth/OAuthButtons';
 import { CloudflareTurnstile } from '../components/auth/CloudflareTurnstile';
 import { PasswordStrengthChecklist } from '../components/auth/PasswordStrengthChecklist';
 import { CookieConsentBanner } from '../components/legal/CookieConsentBanner';
+import { LanguageSwitcher } from '../components/ui/LanguageSwitcher';
+import { Logo } from '../components/ui/Logo';
 import { Input } from '../components/ui/Input';
 import { PasswordInput } from '../components/ui/PasswordInput';
 import { PhoneInput } from '../components/ui/PhoneInput';
@@ -30,6 +33,7 @@ import {
 } from '../lib/attribution';
 import { savePendingVerification } from '../lib/pendingVerification';
 import { COOKIE_CONSENT_EVENT, hasConsentFor } from '../lib/cookieConsent';
+import { identifyUserOnTracker, trackConversion } from '../lib/tracking';
 import {
     CountryDial,
     findCountry,
@@ -43,6 +47,7 @@ type FieldErrors = Partial<Record<Field, string>>;
 const backendMessage = (err: unknown) => getApiMessage(err, '');
 
 export const Register = () => {
+    const { login } = useAuth();
     const { locale } = useLocale();
     const isEn = locale === 'en';
     const navigate = useNavigate();
@@ -78,12 +83,31 @@ export const Register = () => {
     const [turnstileToken, setTurnstileToken] = useState<string | null>(null);
     const [turnstileRequired, setTurnstileRequired] = useState(false);
     const [turnstileReset, setTurnstileReset] = useState(0);
+    const [passwordFocused, setPasswordFocused] = useState(false);
 
     const manualSelectionRef = useRef(false);
     const autoResolvedIsoRef = useRef<string | null>(null);
 
-    const loginBaseSearch = safeReturnTo ? `?returnTo=${encodeURIComponent(safeReturnTo)}` : '';
-    const loginSearch = mergeSessionUtmsIntoSearch(loginBaseSearch);
+    const baseAuthSearch = safeReturnTo ? `?returnTo=${encodeURIComponent(safeReturnTo)}` : '';
+    const loginSearch = mergeSessionUtmsIntoSearch(baseAuthSearch);
+    const registerSearch = mergeSessionUtmsIntoSearch(baseAuthSearch);
+
+    const handlePasskeySuccess = (data: any) => {
+        setError(null);
+        if (data?.twoFactorRequired && data?.twoFactorToken) {
+            const nextParams = new URLSearchParams();
+            nextParams.set('twoFactorToken', data.twoFactorToken);
+            if (safeReturnTo) nextParams.set('returnTo', safeReturnTo);
+            navigate(`/2fa?${nextParams.toString()}`);
+            return;
+        }
+        if (data?.token) {
+            login(data.token);
+            void identifyUserOnTracker();
+            trackConversion('login', { metadata: { method: 'passkey' } });
+            navigate(safeReturnTo || '/dashboard', { replace: true });
+        }
+    };
 
     const resolveGeoPrefixIfConsented = useCallback(async () => {
         const consented = hasConsentFor('preferences') || hasConsentFor('attribution');
@@ -271,9 +295,13 @@ export const Register = () => {
     return (
         <>
             <AuthLayout
+                showHeader={false}
+                alignTop
                 asideSide="right"
+                cardMaxWidthClass="max-w-[468px]"
                 aside={
                     <AuthAside
+                        eyebrow={isEn ? 'Start in 60 seconds' : 'Comece em menos de 1 minuto'}
                         title={
                             isEn ? (
                                 <>
@@ -309,12 +337,37 @@ export const Register = () => {
                 }
             >
                 <AuthCard
+                    topBar={
+                        <div className="flex items-center justify-between gap-3">
+                            <Logo to="/" size="sm" />
+                            <LanguageSwitcher variant="pill" />
+                        </div>
+                    }
+                    tabs={[
+                        { label: isEn ? 'Sign in' : 'Entrar', to: `/login${loginSearch}`, active: false },
+                        { label: isEn ? 'Create account' : 'Criar conta', to: `/register${registerSearch}`, active: true },
+                    ]}
+                    badge={
+                        <span className="inline-flex items-center rounded-full border border-accent/30 bg-accent/10 px-2.5 py-0.5 text-[11px] font-semibold text-accent-fg">
+                            {isEn ? 'Step 1 of 2 · Email verification' : 'Etapa 1 de 2 · Verificação de e-mail'}
+                        </span>
+                    }
                     title={isEn ? 'Create your workspace' : 'Crie sua conta'}
                     showLegalNote={false}
                     description={
                         isEn
-                            ? 'Step 1 of 2 · Fill in your details, then verify your email.'
-                            : 'Etapa 1 de 2 · Preencha os seus dados e confirme na página de verificação.'
+                            ? 'Continue with Google, Passkey, or fill in your details below.'
+                            : 'Continue com Google, Passkey ou preencha os seus dados abaixo.'
+                    }
+                    securityNote={
+                        <>
+                            <ShieldCheck size={14} className="shrink-0 text-accent-fg" aria-hidden />
+                            <span>
+                                {isEn
+                                    ? 'Secure 2-step verification · Zero spam'
+                                    : 'Verificação segura em 2 etapas · Zero spam'}
+                            </span>
+                        </>
                     }
                     footer={
                         isEn ? (
@@ -334,7 +387,20 @@ export const Register = () => {
                         )
                     }
                 >
-                    <form onSubmit={handleSubmit} noValidate className="space-y-4">
+                    <div className="space-y-4">
+                        {error && <Alert tone="error">{error}</Alert>}
+
+                        <OAuthButtons
+                            placement="top"
+                            mode="register"
+                            emailHint={form.email}
+                            returnTo={safeReturnTo}
+                            onPasskeySuccess={handlePasskeySuccess}
+                            onAuthError={setError}
+                        />
+                    </div>
+
+                    <form onSubmit={handleSubmit} noValidate className="mt-5 space-y-3.5">
                         <Input
                             variant="field"
                             name="name"
@@ -426,12 +492,14 @@ export const Register = () => {
                                 icon={<Lock size={18} />}
                                 value={form.password}
                                 onChange={update('password')}
+                                onFocus={() => setPasswordFocused(true)}
                                 error={fieldErrors.password}
                             />
                             <PasswordStrengthChecklist
                                 password={form.password}
                                 evaluation={passwordEvaluation}
                                 locale={isEn ? 'en' : 'pt'}
+                                expanded={passwordFocused || form.password.length > 0}
                             />
                         </div>
 
@@ -479,8 +547,6 @@ export const Register = () => {
                             onRequirementChange={setTurnstileRequired}
                         />
 
-                        {error && <Alert tone="error">{error}</Alert>}
-
                         <Button
                             type="submit"
                             variant="brand"
@@ -492,8 +558,6 @@ export const Register = () => {
                             {isEn ? 'Continue to Verification' : 'Continuar para Verificação'}
                         </Button>
                     </form>
-
-                    <OAuthButtons className="mt-7" />
                 </AuthCard>
             </AuthLayout>
 

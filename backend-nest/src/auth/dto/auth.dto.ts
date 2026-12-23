@@ -520,3 +520,33 @@ export class ConfirmAccountDeletionDto {
     @MaxLength(300)
     reason?: string;
 }
+
+export class PasskeyRegisterVerifyDto {
+    @IsObject()
+    response: Record<string, any>;
+
+    @IsOptional()
+    @Transform(trimString)
+    @IsString()
+    @MaxLength(120)
+    name?: string;
+}
+
+export class PasskeyLoginOptionsDto {
+    @IsOptional()
+    @Transform(trimLowerEmail)
+    @IsEmail({}, { message: 'Informe um e-mail válido.' })
+    @MaxLength(254)
+    email?: string;
+}
+
+export class PasskeyLoginVerifyDto {
+    @Transform(trimString)
+    @IsString()
+    @MinLength(16)
+    @MaxLength(256)
+    challengeId: string;
+
+    @IsObject()
+    response: Record<string, any>;
+}

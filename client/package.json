@@ -14,6 +14,7 @@
     "dependencies": {
         "@klinecharts/pro": "^0.1.1",
         "@sentry/react": "^8.55.2",
+        "@simplewebauthn/browser": "^14.2.0",
         "@tanstack/react-query": "^5.90.21",
         "@tanstack/react-query-devtools": "^5.91.3",
         "@tanstack/react-table": "^8.21.3",
