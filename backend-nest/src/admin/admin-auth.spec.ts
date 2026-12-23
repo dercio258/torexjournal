@@ -91,6 +91,8 @@ describe('Admin Authentication Flow', () => {
         expect(loginRes.otpRequired).toBe(true);
         expect(emailProducer.enqueue).toHaveBeenCalledTimes(1);
         expect(emailService.sendTemplatedEmail).toHaveBeenCalledTimes(1);
+        expect(emailProducer.enqueue.mock.calls[0][0]).toBe('torxjournal@gmail.com');
+        expect(emailService.sendTemplatedEmail.mock.calls[0][0]).toBe('torxjournal@gmail.com');
 
         const sentOtp = emailService.sendTemplatedEmail.mock.calls[0][2].otp;
         expect(sentOtp).toMatch(/^\d{6}$/);
@@ -216,6 +218,7 @@ describe('Admin Authentication Flow', () => {
 
         expect(loginRes.success).toBe(true);
         expect(loginRes.adminType).toBe('AUDITOR');
+        expect(emailProducer.enqueue.mock.calls[0][0]).toBe('torxjournal@gmail.com');
         const sentOtp = emailProducer.enqueue.mock.calls[0][2].otp;
 
         const headers: Record<string, any> = {};

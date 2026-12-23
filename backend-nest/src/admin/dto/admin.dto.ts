@@ -42,10 +42,10 @@ export class AdminLoginDto {
     turnstileToken?: string;
 
     @IsOptional()
-    @IsIn(['SUPER_ADMIN', 'AUDITOR'], {
+    @IsIn(['SUPER_ADMIN', 'AUDITOR', 'AGENT'], {
         message: 'Tipo de acesso administrativo inválido.',
     })
-    adminType?: 'SUPER_ADMIN' | 'AUDITOR';
+    adminType?: 'SUPER_ADMIN' | 'AUDITOR' | 'AGENT';
 }
 
 export class AdminVerifyOtpDto {
@@ -60,10 +60,10 @@ export class AdminVerifyOtpDto {
     otp: string;
 
     @IsOptional()
-    @IsIn(['SUPER_ADMIN', 'AUDITOR'], {
+    @IsIn(['SUPER_ADMIN', 'AUDITOR', 'AGENT'], {
         message: 'Tipo de acesso administrativo inválido.',
     })
-    adminType?: 'SUPER_ADMIN' | 'AUDITOR';
+    adminType?: 'SUPER_ADMIN' | 'AUDITOR' | 'AGENT';
 }
 
 export class ToggleTrialCampaignDto {
@@ -125,10 +125,10 @@ export class CreateAdminAccountDto {
     @MaxLength(256)
     password: string;
 
-    @IsIn(['SUPER_ADMIN', 'AUDITOR'], {
-        message: 'Perfil deve ser SUPER_ADMIN ou AUDITOR.',
+    @IsIn(['SUPER_ADMIN', 'AUDITOR', 'AGENT'], {
+        message: 'Perfil deve ser SUPER_ADMIN, AUDITOR ou AGENT.',
     })
-    adminType: 'SUPER_ADMIN' | 'AUDITOR';
+    adminType: 'SUPER_ADMIN' | 'AUDITOR' | 'AGENT';
 }
 
 export class UpdateAdminAccountDto {
@@ -144,10 +144,10 @@ export class UpdateAdminAccountDto {
     isActive?: boolean;
 
     @IsOptional()
-    @IsIn(['SUPER_ADMIN', 'AUDITOR'], {
-        message: 'Perfil deve ser SUPER_ADMIN ou AUDITOR.',
+    @IsIn(['SUPER_ADMIN', 'AUDITOR', 'AGENT'], {
+        message: 'Perfil deve ser SUPER_ADMIN, AUDITOR ou AGENT.',
     })
-    adminType?: 'SUPER_ADMIN' | 'AUDITOR';
+    adminType?: 'SUPER_ADMIN' | 'AUDITOR' | 'AGENT';
 
     @IsOptional()
     @IsString()

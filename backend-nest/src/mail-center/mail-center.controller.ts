@@ -104,6 +104,14 @@ export class MailCenterController {
         return updated;
     }
 
+    @Post('sync-all')
+    async syncAllAccessible(@Req() req: any) {
+        const accounts = await this.mailAccountsService.getAccessibleAccounts(
+            this.actorFromReq(req),
+        );
+        return this.imapSyncService.syncAccessibleAccounts(accounts.map((a) => a.id));
+    }
+
     @Post('accounts/:id/sync')
     async syncAccount(@Param('id') id: string, @Req() req: any) {
         const account = await this.mailAccountsService.assertAccountAccess(

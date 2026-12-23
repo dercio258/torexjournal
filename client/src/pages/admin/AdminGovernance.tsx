@@ -274,6 +274,7 @@ export const AdminGovernance = () => {
                             className="rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
                         >
                             <option value="AUDITOR">Auditor (Leitura)</option>
+                            <option value="AGENT">Atendente (E-mails)</option>
                             <option value="SUPER_ADMIN">Super Admin (Total)</option>
                         </select>
                         <Button
@@ -313,6 +314,8 @@ export const AdminGovernance = () => {
                                         <td className="px-4 py-2.5">
                                             {acc.adminType === 'SUPER_ADMIN' ? (
                                                 <AdminBadge tone="accent">Super Admin</AdminBadge>
+                                            ) : acc.adminType === 'AGENT' ? (
+                                                <AdminBadge tone="info">Atendente</AdminBadge>
                                             ) : (
                                                 <AdminBadge tone="warning">
                                                     <span className="inline-flex items-center gap-1">

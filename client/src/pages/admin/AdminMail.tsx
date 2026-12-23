@@ -1,6 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { io } from 'socket.io-client';
-import { RefreshCw } from 'lucide-react';
+import { AlertTriangle, RefreshCw } from 'lucide-react';
 import api from '../../api';
 import { Button } from '../../components/ui/Button';
 import { getAdminSession } from '../../lib/adminAuth';
@@ -31,6 +31,7 @@ export const AdminMail = () => {
 
     const [section, setSection] = useState<MailViewSection>('SHARED_INBOX');
     const [selectedAccountId, setSelectedAccountId] = useState<string | null>(null);
+    const didAutoSelectPersonalBox = useRef(false);
 
     const [overview, setOverview] = useState<MailOverview | null>(null);
     const [accounts, setAccounts] = useState<MailAccount[]>([]);
@@ -76,14 +77,29 @@ export const AdminMail = () => {
     const loadAccounts = useCallback(async () => {
         try {
             const { data } = await api.get('/admin/mail/accounts');
-            setAccounts(Array.isArray(data) ? data : []);
+            const list: MailAccount[] = Array.isArray(data) ? data : [];
+            setAccounts(list);
+            if (!didAutoSelectPersonalBox.current && adminSession?.email) {
+                didAutoSelectPersonalBox.current = true;
+                const myEmail = adminSession.email.trim().toLowerCase();
+                const ownBox = list.find(
+                    (a) =>
+                        a.category === 'TEAM' &&
+                        (a.ownerAdminEmail?.toLowerCase() === myEmail ||
+                            a.address.toLowerCase() === myEmail),
+                );
+                if (ownBox) {
+                    setSection('MY_BOXES');
+                    setSelectedAccountId(ownBox.id);
+                }
+            }
         } catch (err: any) {
             setBanner({
                 tone: 'danger',
                 message: err?.response?.data?.message || 'Erro ao carregar caixas de e-mail.',
             });
         }
-    }, []);
+    }, [adminSession?.email]);
 
     const loadQuickReplies = useCallback(async () => {
         try {
@@ -189,18 +205,36 @@ export const AdminMail = () => {
     }, [loadOverview, loadThreads]);
 
     const handleSyncImap = async () => {
-        if (!selectedAccountId) return;
         setSyncingImap(true);
         try {
-            const { data } = await api.post(`/admin/mail/accounts/${selectedAccountId}/sync`, {});
-            if (data?.error) {
-                setBanner({ tone: 'warning', message: `IMAP: ${data.error}` });
+            if (selectedAccountId) {
+                const { data } = await api.post(`/admin/mail/accounts/${selectedAccountId}/sync`, {});
+                if (data?.error) {
+                    setBanner({ tone: 'warning', message: `IMAP: ${data.error}` });
+                } else {
+                    setBanner({
+                        tone: 'success',
+                        message: `Sincronização IMAP concluída (${data?.synced ?? 0} nova(s) mensagem(ns)).`,
+                    });
+                }
             } else {
-                setBanner({
-                    tone: 'success',
-                    message: `Sincronização IMAP concluída (${data?.synced ?? 0} novas mensagens).`,
-                });
+                const { data } = await api.post('/admin/mail/sync-all', {});
+                const errs = Array.isArray(data?.results)
+                    ? data.results.filter((r: any) => Boolean(r.error))
+                    : [];
+                if (errs.length > 0) {
+                    setBanner({
+                        tone: 'warning',
+                        message: `Sync IMAP concluído (${data?.totalSynced ?? 0} nova(s)). ${errs.length} caixa(s) com erro: ${errs.map((e: any) => `${e.address}: ${e.error}`).join(' | ')}`,
+                    });
+                } else {
+                    setBanner({
+                        tone: 'success',
+                        message: `Todas as caixas IMAP sincronizadas (${data?.totalSynced ?? 0} nova(s) mensagem(ns)).`,
+                    });
+                }
             }
+            void loadAccounts();
             void loadThreads();
             void loadOverview();
         } catch (err: any) {
@@ -212,6 +246,23 @@ export const AdminMail = () => {
             setSyncingImap(false);
         }
     };
+
+    const syncDiagnostics = useMemo(() => {
+        const scoped = selectedAccountId
+            ? accounts.filter((a) => a.id === selectedAccountId && a.canReceiveImap)
+            : accounts.filter(
+                  (a) =>
+                      a.canReceiveImap &&
+                      (section === 'MY_BOXES'
+                          ? a.category === 'TEAM'
+                          : section === 'SHARED_INBOX'
+                            ? a.category === 'SHARED_INBOX'
+                            : false),
+              );
+        const missingCreds = scoped.filter((a) => !a.hasImapCredentials);
+        const withErrors = scoped.filter((a) => Boolean(a.lastSyncError));
+        return { missingCreds, withErrors };
+    }, [accounts, selectedAccountId, section]);
 
     const handleUpdateThread = async (patch: {
         status?: MailThreadStatus;
@@ -263,12 +314,24 @@ export const AdminMail = () => {
                         <Button
                             variant="outline"
                             size="sm"
+                            disabled={syncingImap}
+                            onClick={() => void handleSyncImap()}
+                            icon={
+                                <RefreshCw
+                                    className={`h-3.5 w-3.5 ${syncingImap ? 'animate-spin' : ''}`}
+                                />
+                            }
+                        >
+                            {syncingImap ? 'A sincronizar...' : 'Sincronizar IMAP'}
+                        </Button>
+                        <Button
+                            variant="outline"
+                            size="sm"
                             onClick={() => {
                                 void loadOverview();
                                 void loadAccounts();
                                 if (isInboxSection) void loadThreads();
                             }}
-                            icon={<RefreshCw className="h-3.5 w-3.5" />}
                         >
                             Atualizar
                         </Button>
@@ -283,6 +346,37 @@ export const AdminMail = () => {
                     onDismiss={() => setBanner(null)}
                 />
             )}
+
+            {isInboxSection &&
+                (syncDiagnostics.withErrors.length > 0 || syncDiagnostics.missingCreds.length > 0) && (
+                    <div className="space-y-2">
+                        {syncDiagnostics.withErrors.map((acc) => (
+                            <div
+                                key={`err-${acc.id}`}
+                                className="flex items-start gap-2.5 rounded-xl border border-rose-500/35 bg-rose-500/10 px-4 py-2.5 text-xs text-rose-800 dark:text-rose-200"
+                            >
+                                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-rose-600" />
+                                <div>
+                                    <strong className="font-mono">{acc.address}</strong>: falha ao sincronizar IMAP ({acc.imapHost}:{acc.imapPort}) —{' '}
+                                    <span>{acc.lastSyncError}</span>
+                                </div>
+                            </div>
+                        ))}
+                        {syncDiagnostics.missingCreds.length > 0 && (
+                            <div className="flex items-start gap-2.5 rounded-xl border border-amber-500/35 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-900 dark:text-amber-200">
+                                <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5 text-amber-600" />
+                                <div>
+                                    Credenciais IMAP não configuradas para:{' '}
+                                    <strong className="font-mono">
+                                        {syncDiagnostics.missingCreds.map((a) => a.address).join(', ')}
+                                    </strong>
+                                    . Defina <code className="font-mono">MAIL_PASS_*</code> no <code className="font-mono">.env</code> do servidor da aplicação ou cadastre em{' '}
+                                    <strong>Caixas, IMAP/SMTP & RBAC</strong>.
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                )}
 
             <div className="rounded-2xl border border-line/15 bg-surface shadow-[0_1px_2px_rgba(0,0,0,0.04)] overflow-hidden flex flex-col lg:flex-row min-h-[680px]">
                 <MailSidebar
@@ -317,7 +411,7 @@ export const AdminMail = () => {
                         assignedFilter={assignedFilter}
                         search={search}
                         unreadOnly={unreadOnly}
-                        showSyncButton={Boolean(selectedAccountId)}
+                        showSyncButton={true}
                         onFolderChange={setFolder}
                         onStatusFilterChange={setStatusFilter}
                         onAssignedFilterChange={setAssignedFilter}

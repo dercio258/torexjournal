@@ -5583,6 +5583,11 @@ export class SubscriptionService implements OnModuleInit {
                 process.env.ADMIN_NOTIFICATION_EMAILS,
         );
         addRawList(
+            this.configService.get<string>('ADMIN_OTP_EMAIL') ??
+                process.env.ADMIN_OTP_EMAIL ??
+                'torxjournal@gmail.com',
+        );
+        addRawList(
             this.configService.get<string>('ADMIN_EMAIL') ?? process.env.ADMIN_EMAIL,
         );
 

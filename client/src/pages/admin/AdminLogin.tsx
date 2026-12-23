@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { Card } from '../../components/ui/Card';
 import { Button } from '../../components/ui/Button';
-import { ShieldCheck, Calendar, Key, ArrowLeft, Sun, Moon, Eye } from 'lucide-react';
+import { ShieldCheck, Calendar, Key, ArrowLeft, Sun, Moon, Eye, Mail } from 'lucide-react';
 import { useTheme } from '../../context/ThemeContext';
 import api from '../../api';
 import { AdminRoleType, isValidAdminToken } from '../../lib/adminAuth';
@@ -59,7 +59,12 @@ export const AdminLogin = () => {
                     setSuccessMessage(res.data.message || 'Código de verificação enviado ao e-mail cadastrado.');
                 } else {
                     localStorage.setItem('adminToken', res.data.token);
-                    navigate('/admin/dashboard', { replace: true });
+                    navigate(
+                        res.data?.user?.adminType === 'AGENT' || adminType === 'AGENT'
+                            ? '/admin/mail'
+                            : '/admin/dashboard',
+                        { replace: true },
+                    );
                 }
             }
         } catch (err: any) {
@@ -85,7 +90,12 @@ export const AdminLogin = () => {
 
             if (res.data.success && res.data.token) {
                 localStorage.setItem('adminToken', res.data.token);
-                navigate('/admin/dashboard', { replace: true });
+                navigate(
+                    res.data?.user?.adminType === 'AGENT' || adminType === 'AGENT'
+                        ? '/admin/mail'
+                        : '/admin/dashboard',
+                    { replace: true },
+                );
             } else {
                 setError('Verificação falhou. Token não recebido.');
             }
@@ -139,25 +149,46 @@ export const AdminLogin = () => {
                                     <label className="block text-xs font-semibold uppercase tracking-wider text-fg-muted mb-1.5">
                                         Tipo de Acesso
                                     </label>
-                                    <div className="grid grid-cols-2 gap-2.5">
+                                    <div className="grid grid-cols-3 gap-2">
                                         <button
                                             type="button"
                                             onClick={() => {
                                                 setAdminType('SUPER_ADMIN');
                                                 setError('');
                                             }}
-                                            className={`flex flex-col items-start rounded-xl border px-3.5 py-2.5 text-left transition-all ${
+                                            className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-all ${
                                                 adminType === 'SUPER_ADMIN'
                                                     ? 'border-accent bg-accent/10 text-fg shadow-xs'
                                                     : 'border-line bg-canvas text-fg-muted hover:border-line-strong hover:text-fg'
                                             }`}
                                         >
-                                            <div className="flex items-center gap-1.5 text-xs font-bold">
+                                            <div className="flex items-center gap-1 text-xs font-bold">
                                                 <ShieldCheck className="h-3.5 w-3.5 text-accent-fg shrink-0" />
-                                                Super Admin
+                                                Admin
                                             </div>
-                                            <span className="mt-0.5 text-[11px] text-fg-subtle leading-tight">
-                                                Leitura, edição e gestão total
+                                            <span className="mt-0.5 text-[10px] text-fg-subtle leading-tight">
+                                                Gestão total
+                                            </span>
+                                        </button>
+
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setAdminType('AGENT');
+                                                setError('');
+                                            }}
+                                            className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-all ${
+                                                adminType === 'AGENT'
+                                                    ? 'border-emerald-500/60 bg-emerald-500/10 text-fg shadow-xs'
+                                                    : 'border-line bg-canvas text-fg-muted hover:border-line-strong hover:text-fg'
+                                            }`}
+                                        >
+                                            <div className="flex items-center gap-1 text-xs font-bold">
+                                                <Mail className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                                                Atendente
+                                            </div>
+                                            <span className="mt-0.5 text-[10px] text-fg-subtle leading-tight">
+                                                Central E-mails
                                             </span>
                                         </button>
 
@@ -167,18 +198,18 @@ export const AdminLogin = () => {
                                                 setAdminType('AUDITOR');
                                                 setError('');
                                             }}
-                                            className={`flex flex-col items-start rounded-xl border px-3.5 py-2.5 text-left transition-all ${
+                                            className={`flex flex-col items-start rounded-xl border px-3 py-2.5 text-left transition-all ${
                                                 adminType === 'AUDITOR'
                                                     ? 'border-amber-500/60 bg-amber-500/10 text-fg shadow-xs'
                                                     : 'border-line bg-canvas text-fg-muted hover:border-line-strong hover:text-fg'
                                             }`}
                                         >
-                                            <div className="flex items-center gap-1.5 text-xs font-bold">
+                                            <div className="flex items-center gap-1 text-xs font-bold">
                                                 <Eye className="h-3.5 w-3.5 text-amber-500 shrink-0" />
                                                 Auditor
                                             </div>
-                                            <span className="mt-0.5 text-[11px] text-fg-subtle leading-tight">
-                                                Auditoria geral · Somente leitura
+                                            <span className="mt-0.5 text-[10px] text-fg-subtle leading-tight">
+                                                Leitura
                                             </span>
                                         </button>
                                     </div>

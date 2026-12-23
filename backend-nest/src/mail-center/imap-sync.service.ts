@@ -1,4 +1,4 @@
-import { Injectable, Logger, Optional } from '@nestjs/common';
+import { Injectable, Logger, OnModuleInit, Optional } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Cron, CronExpression } from '@nestjs/schedule';
@@ -48,7 +48,7 @@ function extractAddressesFromMailparserField(field: any): string[] {
 }
 
 @Injectable()
-export class ImapSyncService {
+export class ImapSyncService implements OnModuleInit {
     private readonly logger = new Logger(ImapSyncService.name);
     private isCronRunning = false;
 
@@ -71,14 +71,52 @@ export class ImapSyncService {
         @Optional() private readonly eventEmitter?: EventEmitter2,
     ) {}
 
+    private formatImapError(err: any): string {
+        const parts = [err?.responseText, err?.code, err?.message]
+            .map((p) => (p ? String(p).trim() : ''))
+            .filter(Boolean);
+        return (Array.from(new Set(parts)).join(' — ') || 'Erro IMAP desconhecido').slice(0, 500);
+    }
+
     private isSyncEnabled(): boolean {
         if (process.env.MT5_DEDICATED_SERVER === 'true') return false;
-        const flag = String(
-            this.configService.get<string>('MAIL_IMAP_SYNC_ENABLED') ?? 'false',
-        )
-            .trim()
-            .toLowerCase();
-        return flag === 'true' || flag === '1';
+        if (process.env.NODE_ENV === 'test') return false;
+        const raw = this.configService.get<string>('MAIL_IMAP_SYNC_ENABLED');
+        if (raw === undefined || raw === null || String(raw).trim() === '') {
+            return true;
+        }
+        const flag = String(raw).trim().toLowerCase();
+        return flag !== 'false' && flag !== '0' && flag !== 'no';
+    }
+
+    async onModuleInit(): Promise<void> {
+        if (process.env.MT5_DEDICATED_SERVER === 'true' || process.env.NODE_ENV === 'test') {
+            return;
+        }
+        const enabled = this.isSyncEnabled();
+        if (!enabled) {
+            this.logger.warn(
+                'IMAP sync está explicitamente desativado via MAIL_IMAP_SYNC_ENABLED=false.',
+            );
+            return;
+        }
+        try {
+            const accounts = await this.mailAccountsService.listAllActiveImapAccounts();
+            const withCreds = accounts.filter(
+                (a) => Boolean(this.mailAccountsService.resolveImapCredentials(a).pass),
+            );
+            this.logger.log(
+                `IMAP Sync ativo: ${withCreds.length}/${accounts.length} caixas IMAP com credenciais configuradas.`,
+            );
+            if (withCreds.length > 0) {
+                const timer = setTimeout(() => {
+                    void this.scheduledSyncAllAccounts().catch(() => {});
+                }, 10_000);
+                timer.unref?.();
+            }
+        } catch (err: any) {
+            this.logger.warn(`Aviso no bootstrap IMAP Sync: ${err?.message || err}`);
+        }
     }
 
     @Cron(CronExpression.EVERY_MINUTE)
@@ -92,13 +130,34 @@ export class ImapSyncService {
                 if (!creds.pass) continue;
                 await this.syncAccount(acc).catch((err) => {
                     this.logger.warn(
-                        `IMAP sync failed for ${acc.address}: ${err?.message || err}`,
+                        `IMAP sync failed for ${acc.address}: ${this.formatImapError(err)}`,
                     );
                 });
             }
         } finally {
             this.isCronRunning = false;
         }
+    }
+
+    async syncAccessibleAccounts(accountIds: string[]): Promise<{
+        totalSynced: number;
+        results: Array<{ address: string; synced: number; error?: string }>;
+    }> {
+        const results: Array<{ address: string; synced: number; error?: string }> = [];
+        let totalSynced = 0;
+        const allowed = new Set(accountIds);
+        const accounts = await this.mailAccountsService.listAllActiveImapAccounts();
+        for (const acc of accounts) {
+            if (!allowed.has(acc.id)) continue;
+            const res = await this.syncAccount(acc);
+            totalSynced += res.synced;
+            results.push({
+                address: acc.address,
+                synced: res.synced,
+                ...(res.error ? { error: res.error } : {}),
+            });
+        }
+        return { totalSynced, results };
     }
 
     async testConnection(account: MailAccountEntity): Promise<{ ok: boolean; detail: string; messages?: number }> {
@@ -115,6 +174,9 @@ export class ImapSyncService {
             secure: creds.secure,
             auth: { user: creds.user, pass: creds.pass },
             logger: false,
+            connectionTimeout: 15_000,
+            greetingTimeout: 15_000,
+            socketTimeout: 30_000,
             tls: {
                 rejectUnauthorized: process.env.IMAP_TLS_REJECT_UNAUTHORIZED !== 'false',
             },
@@ -136,9 +198,11 @@ export class ImapSyncService {
             } catch {
                 // ignore
             }
+            const detail = this.formatImapError(err);
+            this.logger.warn(`IMAP test failed for ${account.address} (${creds.host}:${creds.port}): ${detail}`);
             return {
                 ok: false,
-                detail: err?.message || 'Falha ao conectar via IMAP.',
+                detail,
             };
         }
     }
@@ -176,6 +240,9 @@ export class ImapSyncService {
                 secure: creds.secure,
                 auth: { user: creds.user, pass: creds.pass! },
                 logger: false,
+                connectionTimeout: 15_000,
+                greetingTimeout: 15_000,
+                socketTimeout: 30_000,
                 tls: {
                     rejectUnauthorized: process.env.IMAP_TLS_REJECT_UNAUTHORIZED !== 'false',
                 },
@@ -192,37 +259,43 @@ export class ImapSyncService {
                         client.mailbox && typeof client.mailbox === 'object'
                             ? String(client.mailbox.uidValidity || '')
                             : '';
+                    const existsCount =
+                        client.mailbox && typeof client.mailbox === 'object'
+                            ? Number(client.mailbox.exists || 0)
+                            : 0;
                     if (account.uidValidity && currentValidity && account.uidValidity !== currentValidity) {
                         highestUid = 0;
                     }
 
-                    const searchRange = highestUid > 0 ? `${highestUid + 1}:*` : '1:*';
-                    const fetched: Array<{ uid: number; source: Buffer; flags: Set<string> }> = [];
+                    if (existsCount > 0) {
+                        const searchRange = highestUid > 0 ? `${highestUid + 1}:*` : '1:*';
+                        const fetched: Array<{ uid: number; source: Buffer; flags: Set<string> }> = [];
 
-                    for await (const msg of client.fetch(
-                        searchRange,
-                        { uid: true, flags: true, source: true },
-                        { uid: true },
-                    )) {
-                        if (msg.uid <= highestUid) continue;
-                        if (msg.source) {
-                            fetched.push({
-                                uid: msg.uid,
-                                source: msg.source,
-                                flags: msg.flags || new Set<string>(),
-                            });
+                        for await (const msg of client.fetch(
+                            searchRange,
+                            { uid: true, flags: true, source: true },
+                            { uid: true },
+                        )) {
+                            if (msg.uid <= highestUid) continue;
+                            if (msg.source) {
+                                fetched.push({
+                                    uid: msg.uid,
+                                    source: msg.source,
+                                    flags: msg.flags || new Set<string>(),
+                                });
+                            }
+                            if (fetched.length >= 50) break;
                         }
-                        if (fetched.length >= 50) break;
-                    }
 
-                    fetched.sort((a, b) => a.uid - b.uid);
+                        fetched.sort((a, b) => a.uid - b.uid);
 
-                    for (const rawItem of fetched) {
-                        await this.ingestRawImapMessage(account, rawItem.uid, rawItem.source, rawItem.flags);
-                        if (rawItem.uid > highestUid) {
-                            highestUid = rawItem.uid;
+                        for (const rawItem of fetched) {
+                            await this.ingestRawImapMessage(account, rawItem.uid, rawItem.source, rawItem.flags);
+                            if (rawItem.uid > highestUid) {
+                                highestUid = rawItem.uid;
+                            }
+                            synced += 1;
                         }
-                        synced += 1;
                     }
 
                     account.lastSyncedUid = highestUid;
@@ -235,9 +308,15 @@ export class ImapSyncService {
                 }
 
                 await client.logout().catch(() => {});
+                if (synced > 0) {
+                    this.logger.log(`IMAP sync ${account.address}: ${synced} nova(s) mensagem(ns) (lastUid=${highestUid}).`);
+                }
                 return { synced, lastSyncedUid: highestUid };
             } catch (err: any) {
-                const msg = String(err?.message || err).slice(0, 500);
+                const msg = this.formatImapError(err);
+                this.logger.warn(
+                    `IMAP sync erro em ${account.address} (${creds.host}:${creds.port}): ${msg}`,
+                );
                 account.lastSyncError = msg;
                 await this.accountRepo.save(account).catch(() => {});
                 try {

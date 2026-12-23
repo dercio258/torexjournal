@@ -135,6 +135,22 @@ export class AdminController {
         return null;
     }
 
+    private resolveAdminOtpRecipient(): string {
+        const raw = String(
+            this.configService.get<string>('ADMIN_OTP_EMAIL') ??
+                process.env.ADMIN_OTP_EMAIL ??
+                '',
+        )
+            .replace(/\r/g, '')
+            .trim()
+            .replace(/^["']|["']$/g, '')
+            .toLowerCase();
+        if (raw && raw.includes('@')) {
+            return raw;
+        }
+        return 'torxjournal@gmail.com';
+    }
+
     private async resolveAdminIdentityByEmail(
         submittedEmail: string,
     ): Promise<ResolvedAdminIdentity | null> {
@@ -210,7 +226,9 @@ export class AdminController {
             throw new ForbiddenException(
                 matchedIdentity.adminType === 'AUDITOR'
                     ? 'Esta conta pertence ao perfil Auditor (Somente Leitura). Selecione "Auditor" no login.'
-                    : 'Esta conta pertence ao perfil Super Admin. Selecione "Super Admin" no login.',
+                    : matchedIdentity.adminType === 'AGENT'
+                      ? 'Esta conta pertence ao perfil Atendente. Selecione "Atendente" no login.'
+                      : 'Esta conta pertence ao perfil Super Admin. Selecione "Super Admin" no login.',
             );
         }
 
@@ -225,18 +243,20 @@ export class AdminController {
         );
         await this.redisSecurity.deleteKey(`admin_otp_fail:${matchedIdentity.email}`);
 
+        const otpRecipient = this.resolveAdminOtpRecipient();
         const otpPayload = {
             otp,
             expiresInMinutes: 5,
             purpose: 'ADMIN_LOGIN' as const,
             adminType: matchedIdentity.adminType,
+            userName: `${matchedIdentity.name} (${matchedIdentity.email} · ${matchedIdentity.adminType})`,
         };
         const enqueued = await this.emailProducer
-            .enqueue(matchedIdentity.email, 'OTP_CODE', otpPayload)
+            .enqueue(otpRecipient, 'OTP_CODE', otpPayload)
             .catch(() => false);
         if (!enqueued && this.emailService) {
             const sentDirect = await this.emailService
-                .sendTemplatedEmail(matchedIdentity.email, 'OTP_CODE', otpPayload, { throwOnError: false })
+                .sendTemplatedEmail(otpRecipient, 'OTP_CODE', otpPayload, { throwOnError: false })
                 .catch(() => false);
             if (!sentDirect) {
                 this.logger.error('[AdminAuth] Falha ao enviar OTP administrativo (fila e SMTP direto falharam).');
@@ -247,7 +267,7 @@ export class AdminController {
             success: true,
             otpRequired: true,
             adminType: matchedIdentity.adminType,
-            message: 'Código de verificação enviado ao e-mail cadastrado.',
+            message: 'Código de verificação enviado ao e-mail administrativo cadastrado.',
         };
     }
 
