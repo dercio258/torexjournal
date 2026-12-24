@@ -25,6 +25,7 @@ import { JwtAuthGuard } from './jwt-auth.guard';
 import { GoogleOauthGuard } from './google-oauth.guard';
 import { isGoogleOAuthConfigured } from './google.strategy';
 import { PasskeyService } from './passkey.service';
+import { AdminGoogleAuthService } from '../admin/admin-google-auth.service';
 import { Throttle } from '@nestjs/throttler';
 import { PlanPermissionService, PlanTier } from '../payment/plan-permission.service';
 import { SubscriptionService } from '../payment/subscription.service';
@@ -81,6 +82,7 @@ export class AuthController {
         private readonly configService: ConfigService,
         private readonly turnstileService: TurnstileService,
         @Optional() private readonly passkeyService?: PasskeyService,
+        @Optional() private readonly adminGoogleAuthService?: AdminGoogleAuthService,
     ) { }
 
     private getDeviceContext(req: any) {
@@ -781,6 +783,19 @@ export class AuthController {
     @UseGuards(GoogleOauthGuard)
     @Get('google/callback')
     async googleAuthRedirect(@Request() req, @Res() res: FastifyReply) {
+        if (req?.isAdminOAuthCallback) {
+            if (!this.adminGoogleAuthService) {
+                return res
+                    .code(302)
+                    .header(
+                        'Location',
+                        `${this.resolveFrontendBaseUrl()}/admin/login?oauthError=provider_unavailable`,
+                    )
+                    .send();
+            }
+            return this.adminGoogleAuthService.handleGoogleCallback(req, res);
+        }
+
         if (req?.oauthError || !req?.user) {
             return this.redirectOAuthError(res, req?.oauthError || 'google_failed');
         }

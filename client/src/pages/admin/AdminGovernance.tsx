@@ -105,7 +105,7 @@ export const AdminGovernance = () => {
             await api.post('/admin/accounts', {
                 name: newName,
                 email: newEmail,
-                password: newPassword,
+                ...(newPassword.trim() ? { password: newPassword.trim() } : {}),
                 adminType: newRole,
             });
             setBanner({
@@ -263,8 +263,7 @@ export const AdminGovernance = () => {
                             type="password"
                             value={newPassword}
                             onChange={(e) => setNewPassword(e.target.value)}
-                            placeholder="Senha inicial (mín. 10 chars)"
-                            required
+                            placeholder="Opcional — login via Google"
                             minLength={10}
                             className="rounded-lg border border-line bg-canvas px-3 py-2 text-xs text-fg focus:outline-none focus:border-accent"
                         />

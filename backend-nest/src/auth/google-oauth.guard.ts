@@ -110,6 +110,10 @@ export class GoogleOauthGuard extends AuthGuard('google') {
         }
 
         if (isCallback) {
+            if (typeof query.state === 'string' && query.state.trim().startsWith('adm.')) {
+                req.isAdminOAuthCallback = true;
+                return true;
+            }
             const https = isRequestHttps(req);
             if (query.error) {
                 appendSetCookie(reply || rawRes, buildClearOAuthStateCookieHeader(https));

@@ -160,7 +160,7 @@ export class AdminAuthGuard implements CanActivate {
             const envAccounts = readConfiguredEnvAdminAccounts(this.configService);
             let resolvedAdminType: AdminRoleType | null = null;
 
-            if (envAccounts.superAdmin && tokenEmail === envAccounts.superAdmin.email) {
+            if (envAccounts.superAdmins.some((a) => a.email === tokenEmail)) {
                 resolvedAdminType = 'SUPER_ADMIN';
             } else if (envAccounts.auditors.some((a) => a.email === tokenEmail)) {
                 resolvedAdminType = 'AUDITOR';

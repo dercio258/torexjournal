@@ -9,6 +9,7 @@ import {
 import { ConfigService } from '@nestjs/config';
 import { InjectRepository } from '@nestjs/typeorm';
 import * as bcrypt from 'bcryptjs';
+import { randomBytes } from 'crypto';
 import { DataSource, Repository } from 'typeorm';
 import { AdminAccountEntity, AdminRoleType } from './entities/admin-account.entity';
 
@@ -53,6 +54,7 @@ export function normalizeAdminEnvValue(raw?: string | null): string {
 
 export function readConfiguredEnvAdminAccounts(configService: ConfigService): {
     superAdmin: EnvAdminAccountCredential | null;
+    superAdmins: EnvAdminAccountCredential[];
     auditors: EnvAdminAccountCredential[];
     all: EnvAdminAccountCredential[];
 } {
@@ -66,6 +68,9 @@ export function readConfiguredEnvAdminAccounts(configService: ConfigService): {
             process.env.ADMIN_PASSWORD ??
             '',
     );
+    const extraGoogleEmailsRaw = normalizeAdminEnvValue(
+        configService.get<string>('ADMIN_GOOGLE_EMAILS') ?? process.env.ADMIN_GOOGLE_EMAILS ?? '',
+    ).toLowerCase();
 
     const auditorEmailRaw = normalizeAdminEnvValue(
         configService.get<string>('ADMIN_AUDITOR_EMAIL') ?? process.env.ADMIN_AUDITOR_EMAIL ?? '',
@@ -78,15 +83,32 @@ export function readConfiguredEnvAdminAccounts(configService: ConfigService): {
             '',
     );
 
-    const superAdmin: EnvAdminAccountCredential | null = superEmail
-        ? {
-              email: superEmail,
-              password: superPass,
-              name: 'Super Admin Principal',
-              adminType: 'SUPER_ADMIN',
-              source: 'env',
-          }
-        : null;
+    const superAdmins: EnvAdminAccountCredential[] = [];
+    const seenSuper = new Set<string>();
+    if (superEmail) {
+        seenSuper.add(superEmail);
+        superAdmins.push({
+            email: superEmail,
+            password: superPass,
+            name: 'Super Admin Principal',
+            adminType: 'SUPER_ADMIN',
+            source: 'env',
+        });
+    }
+    if (extraGoogleEmailsRaw) {
+        for (const email of extraGoogleEmailsRaw.split(',').map((e) => e.trim().toLowerCase()).filter(Boolean)) {
+            if (seenSuper.has(email)) continue;
+            seenSuper.add(email);
+            superAdmins.push({
+                email,
+                password: '',
+                name: 'Super Admin (Google)',
+                adminType: 'SUPER_ADMIN',
+                source: 'env',
+            });
+        }
+    }
+    const superAdmin = superAdmins[0] || null;
 
     const auditors: EnvAdminAccountCredential[] = [];
     if (auditorEmailRaw) {
@@ -95,7 +117,7 @@ export function readConfiguredEnvAdminAccounts(configService: ConfigService): {
             .map((e) => e.trim().toLowerCase())
             .filter(Boolean);
         for (const email of emailList) {
-            if (superAdmin && email === superAdmin.email) continue;
+            if (seenSuper.has(email)) continue;
             auditors.push({
                 email,
                 password: auditorPass,
@@ -106,12 +128,9 @@ export function readConfiguredEnvAdminAccounts(configService: ConfigService): {
         }
     }
 
-    const all: EnvAdminAccountCredential[] = [
-        ...(superAdmin ? [superAdmin] : []),
-        ...auditors,
-    ];
+    const all: EnvAdminAccountCredential[] = [...superAdmins, ...auditors];
 
-    return { superAdmin, auditors, all };
+    return { superAdmin, superAdmins, auditors, all };
 }
 
 @Injectable()
@@ -233,7 +252,7 @@ export class AdminAccountsService implements OnModuleInit {
                 email: item.email,
                 name: item.name,
                 adminType: item.adminType,
-                isActive: Boolean(item.password),
+                isActive: true,
                 source: 'env',
                 createdBy: '.env',
                 lastLoginAt: null,
@@ -251,7 +270,7 @@ export class AdminAccountsService implements OnModuleInit {
     async createAccount(input: {
         name: string;
         email: string;
-        password: string;
+        password?: string;
         adminType: AdminRoleType;
         createdBy?: string;
     }): Promise<SanitizedAdminAccount> {
@@ -277,7 +296,11 @@ export class AdminAccountsService implements OnModuleInit {
             throw new ConflictException('Já existe uma conta administrativa registada com este e-mail.');
         }
 
-        const passwordHash = await bcrypt.hash(input.password, 12);
+        const rawPassword =
+            typeof input.password === 'string' && input.password.trim().length > 0
+                ? input.password
+                : randomBytes(32).toString('hex');
+        const passwordHash = await bcrypt.hash(rawPassword, 12);
         const entity = this.repo.create({
             email: cleanEmail,
             name: cleanName,

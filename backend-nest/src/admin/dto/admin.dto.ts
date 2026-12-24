@@ -66,6 +66,19 @@ export class AdminVerifyOtpDto {
     adminType?: 'SUPER_ADMIN' | 'AUDITOR' | 'AGENT';
 }
 
+export class AdminVerifyChallengeDto {
+    @Transform(trimString)
+    @IsString()
+    @MinLength(16)
+    @MaxLength(256)
+    challengeId: string;
+
+    @Transform(trimString)
+    @IsString()
+    @Matches(/^\d{6}$/, { message: 'O código OTP deve conter 6 dígitos.' })
+    otp: string;
+}
+
 export class ToggleTrialCampaignDto {
     @IsBoolean()
     enabled: boolean;
@@ -120,10 +133,11 @@ export class CreateAdminAccountDto {
     @MaxLength(180)
     email: string;
 
+    @IsOptional()
     @IsString()
     @MinLength(10, { message: 'A senha deve ter pelo menos 10 caracteres.' })
     @MaxLength(256)
-    password: string;
+    password?: string;
 
     @IsIn(['SUPER_ADMIN', 'AUDITOR', 'AGENT'], {
         message: 'Perfil deve ser SUPER_ADMIN, AUDITOR ou AGENT.',

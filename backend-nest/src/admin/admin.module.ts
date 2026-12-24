@@ -13,6 +13,7 @@ import { AdminFinanceService } from './admin-finance.service';
 import { AdminCrmService } from './admin-crm.service';
 import { AdminCompanyService } from './admin-company.service';
 import { AdminAccountsService } from './admin-accounts.service';
+import { AdminGoogleAuthService } from './admin-google-auth.service';
 import { AdminMailService } from './admin-mail.service';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { UsersModule } from '../users/users.module';
@@ -113,8 +114,9 @@ import { BroadcastNotificationEntity } from '../notifications/broadcast-notifica
         AdminCrmService,
         AdminCompanyService,
         AdminAccountsService,
+        AdminGoogleAuthService,
         AdminMailService,
     ],
-    exports: [AdminAccountsService, AdminMailService, AdminAuditService],
+    exports: [AdminAccountsService, AdminGoogleAuthService, AdminMailService, AdminAuditService],
 })
 export class AdminModule {}

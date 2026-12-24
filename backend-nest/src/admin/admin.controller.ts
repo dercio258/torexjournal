@@ -66,6 +66,7 @@ import { RedisSecurityService } from '../common/security/redis-security.service'
 import { TurnstileService } from '../common/security/turnstile.service';
 import {
     AdminLoginDto,
+    AdminVerifyChallengeDto,
     AdminVerifyOtpDto,
     ToggleTrialCampaignDto,
     AdjustUserSubscriptionDto,
@@ -77,6 +78,7 @@ import {
     readConfiguredEnvAdminAccounts,
     ResolvedAdminIdentity,
 } from './admin-accounts.service';
+import { AdminGoogleAuthService } from './admin-google-auth.service';
 import type { AdminRoleType } from './entities/admin-account.entity';
 
 @Controller('admin')
@@ -111,6 +113,7 @@ export class AdminController {
         @Optional() private adminAccountsService?: AdminAccountsService,
         @Optional() @InjectQueue('push-queue') private pushQueue?: Queue,
         @Optional() @InjectQueue('mt5-data') private mt5Queue?: Queue,
+        @Optional() private adminGoogleAuthService?: AdminGoogleAuthService,
     ) {}
 
     private async resolveLoginIdentity(
@@ -167,7 +170,7 @@ export class AdminController {
     ): Promise<ResolvedAdminIdentity | null> {
         const envAccounts = readConfiguredEnvAdminAccounts(this.configService).all;
         for (const acc of envAccounts) {
-            if (acc.password && timingSafeEqualStr(submittedEmail, acc.email)) {
+            if (timingSafeEqualStr(submittedEmail, acc.email)) {
                 return {
                     id: null,
                     email: acc.email,
@@ -194,9 +197,61 @@ export class AdminController {
     }
 
     // --- Auth ---
+    @Get('auth/google')
+    async adminGoogleStart(@Req() req: any, @Res() res: FastifyReply) {
+        if (!this.adminGoogleAuthService) {
+            throw new BadRequestException('Autenticação Google administrativa indisponível.');
+        }
+        return this.adminGoogleAuthService.startGoogleLogin(req, res);
+    }
+
+    @Get('auth/google/callback')
+    async adminGoogleCallback(@Req() req: any, @Res() res: FastifyReply) {
+        if (!this.adminGoogleAuthService) {
+            throw new BadRequestException('Autenticação Google administrativa indisponível.');
+        }
+        return this.adminGoogleAuthService.handleGoogleCallback(req, res);
+    }
+
+    @Throttle({ default: { limit: 15, ttl: 60000 } })
+    @Get('auth/google/challenge/:challengeId')
+    async adminGoogleChallengeInfo(@Param('challengeId') challengeId: string) {
+        if (!this.adminGoogleAuthService) {
+            throw new BadRequestException('Autenticação Google administrativa indisponível.');
+        }
+        return this.adminGoogleAuthService.getChallengeInfo(challengeId);
+    }
+
+    @Throttle({ default: { limit: 5, ttl: 60000 } })
+    @Post('auth/verify-challenge')
+    async adminVerifyChallenge(
+        @Body() body: AdminVerifyChallengeDto,
+        @Req() req: any,
+        @Res({ passthrough: true }) res: FastifyReply,
+    ) {
+        if (!this.adminGoogleAuthService) {
+            throw new BadRequestException('Autenticação Google administrativa indisponível.');
+        }
+        return this.adminGoogleAuthService.verifyChallengeOtp(body.challengeId, body.otp, req, res);
+    }
+
     @Throttle({ default: { limit: 5, ttl: 60000 } })
     @Post('auth/login')
     async login(@Body() body: AdminLoginDto, @Req() req: any) {
+        const allowPasswordLogin =
+            String(
+                this.configService.get<string>('ADMIN_PASSWORD_LOGIN_ENABLED') ??
+                    process.env.ADMIN_PASSWORD_LOGIN_ENABLED ??
+                    'false',
+            )
+                .trim()
+                .toLowerCase() === 'true';
+        if (!allowPasswordLogin) {
+            throw new ForbiddenException(
+                'O login administrativo é exclusivo via Google. Utilize o botão "Continuar com Google".',
+            );
+        }
+
         const clientIp = extractTrustedClientIp(req);
         if (this.turnstileService) {
             await this.turnstileService.verifyOrThrow(

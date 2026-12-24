@@ -94,7 +94,7 @@ export class MailGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
             const envAccounts = readConfiguredEnvAdminAccounts(this.configService);
             let adminType: string | null = null;
-            if (envAccounts.superAdmin && email === envAccounts.superAdmin.email) {
+            if (envAccounts.superAdmins.some((a) => a.email === email)) {
                 adminType = 'SUPER_ADMIN';
             } else if (envAccounts.auditors.some((a) => a.email === email)) {
                 adminType = 'AUDITOR';

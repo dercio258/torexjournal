@@ -18,6 +18,7 @@ import { NotificationsModule } from '../notifications/notifications.module';
 import { AnalyticsModule } from '../analytics/analytics.module';
 import { AuditLogEntity } from './audit-log.entity';
 import { AuditLogService } from './audit-log.service';
+import { AdminModule } from '../admin/admin.module';
 import { SessionEntity } from './session.entity';
 import { UserDeviceEntity } from './user-device.entity';
 import { getJwtSecret } from '../common/security/security.config';
@@ -46,6 +47,7 @@ import { getJwtSecret } from '../common/security/security.config';
         PaymentModule,
         NotificationsModule,
         AnalyticsModule,
+        AdminModule,
         ConfigModule,
     ],
     providers: [AuthService, JwtStrategy, GoogleStrategy, AuditLogService, PasskeyService],

@@ -182,6 +182,31 @@ export function getOAuthStateSecret(configService?: ConfigService): string {
     return getDomainSecret(configService, ['OAUTH_STATE_SECRET'], 'oauth-state');
 }
 
+/**
+ * Dedicated HMAC secret for Backoffice Admin Google OAuth state validation.
+ * Derived exclusively from ADMIN_JWT_SECRET when ADMIN_OAUTH_STATE_SECRET is unset.
+ */
+export function getAdminOAuthStateSecret(configService?: ConfigService): string {
+    const userSecret = getJwtSecret(configService);
+    const userOAuthSecret = getOAuthStateSecret(configService);
+    const adminSecret = getAdminJwtSecret(configService);
+    const raw = readEnv(configService, 'ADMIN_OAUTH_STATE_SECRET');
+    const isProd = isProdEnv(configService);
+
+    if (raw && !WEAK_SECRET_PLACEHOLDERS.has(raw)) {
+        if (timingSafeEqualStr(raw, userSecret) || timingSafeEqualStr(raw, userOAuthSecret)) {
+            if (isProd) {
+                throw new Error(
+                    'CRITICAL SECURITY ERROR: ADMIN_OAUTH_STATE_SECRET deve ser diferente de JWT_SECRET/USER_JWT_SECRET e OAUTH_STATE_SECRET.',
+                );
+            }
+            return deriveDomainSecret('admin-oauth-state-v1', `${adminSecret}:admin-oauth-isolated`);
+        }
+        return raw;
+    }
+    return deriveDomainSecret('admin-oauth-state-v1', adminSecret);
+}
+
 export function getAnalyticsHmacSecret(configService?: ConfigService): string {
     return getDomainSecret(configService, ['ANALYTICS_HMAC_SECRET'], 'analytics-hmac');
 }
