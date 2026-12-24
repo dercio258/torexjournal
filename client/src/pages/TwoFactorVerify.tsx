@@ -1,6 +1,6 @@
 import React, { useRef, useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowRight, RefreshCw, ShieldCheck } from 'lucide-react';
+import { ArrowRight, Mail, RefreshCw, ShieldCheck, Smartphone } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
 import api from '../api';
@@ -17,9 +17,13 @@ const CODE_LENGTH = 6;
 const RESEND_COOLDOWN_S = 300;
 const emptyCode = () => Array<string>(CODE_LENGTH).fill('');
 
-/** Reads the `email` claim from the temporary 2FA JWT (display only — never trusted). */
-const decodeJwtEmail = (token: string | null): string | null => {
-    if (!token) return null;
+type TwoFactorMethod = 'TOTP' | 'EMAIL';
+
+/** Reads display-only claims from the temporary 2FA JWT (never trusted for authorization). */
+const decodeJwtClaims = (
+    token: string | null,
+): { email: string | null; twoFactorType: TwoFactorMethod | null } => {
+    if (!token) return { email: null, twoFactorType: null };
     try {
         const base64 = token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/');
         const json = decodeURIComponent(
@@ -28,9 +32,14 @@ const decodeJwtEmail = (token: string | null): string | null => {
                 .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
                 .join('')
         );
-        return JSON.parse(json).email || null;
+        const parsed = JSON.parse(json);
+        const rawType = String(parsed?.twoFactorType || '').toUpperCase();
+        return {
+            email: parsed?.email || null,
+            twoFactorType: rawType === 'TOTP' ? 'TOTP' : rawType === 'EMAIL' ? 'EMAIL' : null,
+        };
     } catch {
-        return null;
+        return { email: null, twoFactorType: null };
     }
 };
 
@@ -42,7 +51,15 @@ export const TwoFactorVerify = () => {
     const [params] = useSearchParams();
     const twoFactorToken = params.get('twoFactorToken');
     const safeReturnTo = sanitizeReturnTo(params.get('returnTo'));
-    const email = decodeJwtEmail(twoFactorToken);
+    const claims = decodeJwtClaims(twoFactorToken);
+    const paramMethod = String(params.get('method') || '').toUpperCase();
+    const initialMethod: TwoFactorMethod =
+        claims.twoFactorType ||
+        (paramMethod === 'TOTP' ? 'TOTP' : 'EMAIL');
+
+    const [method, setMethod] = useState<TwoFactorMethod>(initialMethod);
+    const [emailFallbackSent, setEmailFallbackSent] = useState(false);
+    const email = claims.email;
 
     const [code, setCode] = useState<string[]>(emptyCode);
     const [isLoading, setIsLoading] = useState(false);
@@ -114,10 +131,12 @@ export const TwoFactorVerify = () => {
         try {
             const res = await api.post('/auth/resend-2fa', { twoFactorToken });
             if (res.data.success) {
+                setMethod('EMAIL');
+                setEmailFallbackSent(true);
                 setSuccess(
                     isEn
-                        ? 'A new verification code was sent to your email.'
-                        : 'Um novo código de verificação foi enviado para o seu e-mail.'
+                        ? 'A verification code was sent to your email.'
+                        : 'Um código de verificação foi enviado para o seu e-mail.'
                 );
                 resend.start(RESEND_COOLDOWN_S);
                 resetCode();
@@ -134,6 +153,7 @@ export const TwoFactorVerify = () => {
 
     const isComplete = code.every(Boolean);
     const locked = !twoFactorToken || verified;
+    const isTotpView = method === 'TOTP' && !emailFallbackSent;
 
     return (
         <AuthLayout>
@@ -144,12 +164,39 @@ export const TwoFactorVerify = () => {
                 }}
                 icon={
                     <AuthIcon>
-                        <ShieldCheck size={22} aria-hidden />
+                        {isTotpView ? (
+                            <Smartphone size={22} aria-hidden />
+                        ) : method === 'EMAIL' ? (
+                            <Mail size={22} aria-hidden />
+                        ) : (
+                            <ShieldCheck size={22} aria-hidden />
+                        )}
                     </AuthIcon>
+                }
+                badge={
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-accent/30 bg-accent/10 px-2.5 py-0.5 text-[11px] font-semibold text-accent-fg">
+                        {isTotpView
+                            ? isEn
+                                ? 'Google Authenticator (TOTP)'
+                                : 'Google Authenticator (TOTP)'
+                            : isEn
+                              ? 'Email OTP'
+                              : 'OTP por E-mail'}
+                    </span>
                 }
                 title={isEn ? 'Two-Factor Verification' : 'Verificação em duas etapas'}
                 description={
-                    isEn ? (
+                    isTotpView ? (
+                        isEn ? (
+                            <>
+                                Open your <b className="font-semibold text-accent-fg">Google Authenticator</b> (or compatible app) and enter the {CODE_LENGTH}-digit code.
+                            </>
+                        ) : (
+                            <>
+                                Abra o seu <b className="font-semibold text-accent-fg">Google Authenticator</b> (ou app compatível) e insira o código de {CODE_LENGTH} dígitos.
+                            </>
+                        )
+                    ) : isEn ? (
                         <>
                             Enter the {CODE_LENGTH}-digit security code sent to{' '}
                             <b className="font-semibold text-accent-fg">{email ?? 'your registered email'}</b>.
@@ -196,7 +243,7 @@ export const TwoFactorVerify = () => {
                     </Button>
                 </form>
 
-                <div className="mt-8 border-t border-line pt-5 text-center">
+                <div className="mt-7 border-t border-line pt-5 text-center space-y-2">
                     <Button
                         type="button"
                         variant="link"
@@ -209,10 +256,31 @@ export const TwoFactorVerify = () => {
                             ? isEn
                                 ? `Resend code in ${resend.remaining}s`
                                 : `Reenviar código em ${resend.remaining}s`
-                            : isEn
-                              ? "Didn't receive a code? Resend via email"
-                              : 'Não recebeu o código? Reenviar por e-mail'}
+                            : isTotpView
+                              ? isEn
+                                  ? 'No access to app? Send emergency code via email'
+                                  : 'Sem acesso ao app? Enviar código de emergência por e-mail'
+                              : isEn
+                                ? "Didn't receive a code? Resend via email"
+                                : 'Não recebeu o código? Reenviar por e-mail'}
                     </Button>
+                    {emailFallbackSent && claims.twoFactorType === 'TOTP' && (
+                        <div>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setEmailFallbackSent(false);
+                                    setMethod('TOTP');
+                                    setSuccess(null);
+                                    setError(null);
+                                    resetCode();
+                                }}
+                                className="text-[11px] font-medium text-fg-subtle hover:text-fg"
+                            >
+                                {isEn ? 'Use Google Authenticator instead' : 'Usar código do Google Authenticator'}
+                            </button>
+                        </div>
+                    )}
                 </div>
             </AuthCard>
         </AuthLayout>

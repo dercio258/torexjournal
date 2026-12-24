@@ -106,7 +106,72 @@ function getDomainSecret(
 }
 
 export function getTwoFactorJwtSecret(configService?: ConfigService): string {
-    return getDomainSecret(configService, ['TWO_FACTOR_JWT_SECRET'], 'two-factor-jwt');
+    const userSecret = getJwtSecret(configService);
+    const adminSecret = getAdminJwtSecret(configService);
+    const raw = readEnv(configService, 'TWO_FACTOR_JWT_SECRET');
+    const isProd = isProdEnv(configService);
+
+    if (raw && !WEAK_SECRET_PLACEHOLDERS.has(raw)) {
+        if (timingSafeEqualStr(raw, userSecret) || timingSafeEqualStr(raw, adminSecret)) {
+            if (isProd) {
+                throw new Error(
+                    'CRITICAL SECURITY ERROR: TWO_FACTOR_JWT_SECRET deve ser diferente de JWT_SECRET/USER_JWT_SECRET e ADMIN_JWT_SECRET.',
+                );
+            }
+            return deriveDomainSecret('two-factor-jwt-isolated', `${raw}:2fa`);
+        }
+        return raw;
+    }
+    return deriveDomainSecret('two-factor-jwt', userSecret);
+}
+
+/**
+ * Dedicated HMAC secret for regular user OTPs (login 2FA, setup, disable, email verify, reset, delete).
+ * Strictly isolated from admin OTPs and admin JWT secret.
+ */
+export function getUserOtpSecret(configService?: ConfigService): string {
+    const userSecret = getJwtSecret(configService);
+    const adminSecret = getAdminJwtSecret(configService);
+    const raw = readEnv(configService, 'USER_OTP_SECRET');
+    const isProd = isProdEnv(configService);
+
+    if (raw && !WEAK_SECRET_PLACEHOLDERS.has(raw)) {
+        if (timingSafeEqualStr(raw, adminSecret)) {
+            if (isProd) {
+                throw new Error(
+                    'CRITICAL SECURITY ERROR: USER_OTP_SECRET não pode ser igual a ADMIN_JWT_SECRET.',
+                );
+            }
+            return deriveDomainSecret('user-otp-hmac-v1', `${raw}:user-isolated`);
+        }
+        return raw;
+    }
+    return deriveDomainSecret('user-otp-hmac-v1', userSecret);
+}
+
+/**
+ * Dedicated HMAC secret for backoffice admin login OTPs.
+ * Derived exclusively from ADMIN_JWT_SECRET when ADMIN_OTP_SECRET is unset (NEVER from USER_JWT_SECRET).
+ */
+export function getAdminOtpSecret(configService?: ConfigService): string {
+    const userSecret = getJwtSecret(configService);
+    const userOtpSecret = getUserOtpSecret(configService);
+    const adminSecret = getAdminJwtSecret(configService);
+    const raw = readEnv(configService, 'ADMIN_OTP_SECRET');
+    const isProd = isProdEnv(configService);
+
+    if (raw && !WEAK_SECRET_PLACEHOLDERS.has(raw)) {
+        if (timingSafeEqualStr(raw, userSecret) || timingSafeEqualStr(raw, userOtpSecret)) {
+            if (isProd) {
+                throw new Error(
+                    'CRITICAL SECURITY ERROR: ADMIN_OTP_SECRET deve ser diferente de JWT_SECRET/USER_JWT_SECRET e USER_OTP_SECRET.',
+                );
+            }
+            return deriveDomainSecret('admin-otp-hmac-v1', `${adminSecret}:admin-isolated`);
+        }
+        return raw;
+    }
+    return deriveDomainSecret('admin-otp-hmac-v1', adminSecret);
 }
 
 export function getPasswordResetSecret(configService?: ConfigService): string {
@@ -216,6 +281,19 @@ export function buildSessionCacheKey(rawToken: string): string {
     return `user_session:sha256:${digest}`;
 }
 
+export function buildAdminSessionCacheKey(rawToken: string): string {
+    const digest = createHash('sha256').update(String(rawToken || ''), 'utf8').digest('hex');
+    return `admin_session:sha256:${digest}`;
+}
+
+export function buildUserJwtRevokedKey(jti: string): string {
+    return `user:jwt_revoked:${String(jti || '').trim()}`;
+}
+
+export function buildAdminJwtRevokedKey(jti: string): string {
+    return `admin:jwt_revoked:${String(jti || '').trim()}`;
+}
+
 export function getAiQuorumHmacSalt(configService?: ConfigService): string {
     return getDomainSecret(configService, ['AI_QUORUM_HMAC_SALT'], 'ai-quorum-salt');
 }
@@ -224,8 +302,17 @@ export function getAiQuorumHmacSalt(configService?: ConfigService): string {
  * Boot-time check for segregated domain secrets.
  */
 export function validateDomainSecretsOnBoot(configService?: ConfigService): void {
-    getJwtSecret(configService);
-    getAdminJwtSecret(configService);
+    const userJwt = getJwtSecret(configService);
+    const adminJwt = getAdminJwtSecret(configService);
+    const userOtp = getUserOtpSecret(configService);
+    const adminOtp = getAdminOtpSecret(configService);
+    getTwoFactorJwtSecret(configService);
+
+    if (isProdEnv(configService) && (timingSafeEqualStr(userJwt, adminJwt) || timingSafeEqualStr(userOtp, adminOtp))) {
+        throw new Error(
+            'CRITICAL SECURITY ERROR: Chaves de sessão e OTP de usuário e admin devem ser distintas em produção.',
+        );
+    }
 
     if (isProdEnv(configService)) {
         const missingDedicatedKeys = [

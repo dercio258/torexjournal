@@ -12,6 +12,7 @@ import { Server, Socket } from 'socket.io';
 import { extractSocketTokenFromHandshake } from '../common/security/cookie-security.util';
 import { RedisSecurityService } from '../common/security/redis-security.service';
 import {
+    buildAdminJwtRevokedKey,
     getAdminJwtSecret,
     isCorsOriginAllowed,
 } from '../common/security/security.config';
@@ -78,7 +79,15 @@ export class MailGateway implements OnGatewayConnection, OnGatewayDisconnect {
             const payload = await this.jwtService.verifyAsync(token, { secret });
             const email = String(payload?.email || '').trim().toLowerCase();
 
-            if (!email || payload.role !== 'admin' || !payload.isAdmin || payload.otpVerified !== true) {
+            if (
+                !email ||
+                payload.role !== 'admin' ||
+                !payload.isAdmin ||
+                payload.otpVerified !== true ||
+                payload.isTwoFactorPending === true ||
+                (payload.tokenDomain && payload.tokenDomain !== 'admin') ||
+                (payload.aud && payload.aud !== 'torex:admin')
+            ) {
                 client.disconnect(true);
                 return;
             }
@@ -100,7 +109,7 @@ export class MailGateway implements OnGatewayConnection, OnGatewayDisconnect {
 
             if (payload?.jti && this.redisSecurity) {
                 const revoked = await this.redisSecurity
-                    .getValue(`jwt_revoked:${payload.jti}`)
+                    .getValue(buildAdminJwtRevokedKey(payload.jti))
                     .catch(() => null);
                 if (revoked) {
                     client.disconnect(true);

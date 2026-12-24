@@ -661,15 +661,28 @@ export class AuthController {
         return result;
     }
 
+    private resolveFrontendBaseUrl(): string {
+        const configured = (
+            this.configService.get<string>('FRONTEND_URL') ||
+            this.configService.get<string>('BASE_URL') ||
+            ''
+        )
+            .trim()
+            .replace(/\/+$/, '');
+        if (configured) return configured;
+
+        const isProd =
+            String(
+                this.configService.get<string>('NODE_ENV') ?? process.env.NODE_ENV ?? '',
+            ).toLowerCase() === 'production';
+        return isProd ? 'https://torexjournal.com' : 'http://localhost:5173';
+    }
+
     private redirectOAuthError(res: FastifyReply, errorCode: string) {
-        const frontendUrl = this.configService.get<string>('FRONTEND_URL');
-        if (!frontendUrl) {
-            this.logger.error('FRONTEND_URL not configured in .env! Redirection will likely fail.');
-            return res.status(500).send('Redirection error: FRONTEND_URL missing');
-        }
-        const redirectUrl = new URL(`${frontendUrl.replace(/\/+$/, '')}/login`);
+        const frontendUrl = this.resolveFrontendBaseUrl();
+        const redirectUrl = new URL(`${frontendUrl}/login`);
         redirectUrl.searchParams.set('oauthError', errorCode);
-        return res.redirect(redirectUrl.toString());
+        return res.code(302).header('Location', redirectUrl.toString()).send();
     }
 
     @Get('providers')
@@ -772,11 +785,7 @@ export class AuthController {
             return this.redirectOAuthError(res, req?.oauthError || 'google_failed');
         }
 
-        const frontendUrl = this.configService.get<string>('FRONTEND_URL');
-        if (!frontendUrl) {
-            this.logger.error('FRONTEND_URL not configured in .env! Redirection will likely fail.');
-            return res.status(500).send('Redirection error: FRONTEND_URL missing');
-        }
+        const frontendUrl = this.resolveFrontendBaseUrl();
 
         try {
             const ip = extractTrustedClientIp(req);
@@ -800,9 +809,9 @@ export class AuthController {
                 requiresContact: Boolean(result.requiresContact),
             });
 
-            const redirectUrl = new URL(`${frontendUrl.replace(/\/+$/, '')}/auth/callback`);
+            const redirectUrl = new URL(`${frontendUrl}/auth/callback`);
             redirectUrl.searchParams.append('code', code);
-            return res.redirect(redirectUrl.toString());
+            return res.code(302).header('Location', redirectUrl.toString()).send();
         } catch (err: any) {
             const status = typeof err?.getStatus === 'function' ? err.getStatus() : err?.status;
             const msg = String(err?.message || '').toLowerCase();

@@ -26,7 +26,18 @@ import {
     extractAdminToken,
     setAdminSessionCookie,
 } from '../common/security/cookie-security.util';
-import { extractTrustedClientIp, getAdminJwtSecret, timingSafeEqualStr } from '../common/security/security.config';
+import {
+    buildAdminJwtRevokedKey,
+    extractTrustedClientIp,
+    getAdminJwtSecret,
+    getAdminOtpSecret,
+    timingSafeEqualStr,
+} from '../common/security/security.config';
+import {
+    buildAdminOtpKey,
+    hashDomainOtp,
+    verifyDomainOtp,
+} from '../common/security/otp-security.util';
 import { ConfigService } from '@nestjs/config';
 import { UsersService } from '../users/users.service';
 import { SubscriptionService } from '../payment/subscription.service';
@@ -235,13 +246,21 @@ export class AdminController {
         await this.redisSecurity.deleteKey(attemptKey);
 
         const otp = randomInt(100000, 1000000).toString();
-        await this.redisSecurity.setValue(`admin_otp:${matchedIdentity.email}`, otp, 300000); // 5 mins
+        const adminOtpKey = buildAdminOtpKey('ADMIN_LOGIN', matchedIdentity.email);
+        const adminOtpHash = hashDomainOtp({
+            domain: 'admin',
+            purpose: 'ADMIN_LOGIN',
+            subject: matchedIdentity.email,
+            otp,
+            secret: getAdminOtpSecret(this.configService),
+        });
+        await this.redisSecurity.setValue(adminOtpKey, adminOtpHash, 300000); // 5 mins
         await this.redisSecurity.setValue(
-            `admin_otp_role:${matchedIdentity.email}`,
+            `admin:otp:role:${matchedIdentity.email}`,
             matchedIdentity.adminType,
             300000,
         );
-        await this.redisSecurity.deleteKey(`admin_otp_fail:${matchedIdentity.email}`);
+        await this.redisSecurity.deleteKey(`admin:otp:fail:${matchedIdentity.email}`);
 
         const otpRecipient = this.resolveAdminOtpRecipient();
         const otpPayload = {
@@ -286,29 +305,41 @@ export class AdminController {
             throw new UnauthorizedException('E-mail inválido');
         }
 
+        const adminOtpKey = buildAdminOtpKey('ADMIN_LOGIN', identity.email);
+        const adminOtpRoleKey = `admin:otp:role:${identity.email}`;
+        const otpFailKey = `admin:otp:fail:${identity.email}`;
+
         const expectedRole =
-            ((await this.redisSecurity.getValue(`admin_otp_role:${identity.email}`)) as AdminRoleType | null) ||
+            ((await this.redisSecurity.getValue(adminOtpRoleKey)) as AdminRoleType | null) ||
             identity.adminType;
 
         if (body.adminType && body.adminType !== expectedRole) {
             throw new ForbiddenException('Perfil administrativo não corresponde à conta autenticada.');
         }
 
-        const otpFailKey = `admin_otp_fail:${identity.email}`;
         const currentFails = Number((await this.redisSecurity.getValue(otpFailKey)) || '0');
         if (currentFails >= 5) {
-            await this.redisSecurity.deleteKey(`admin_otp:${identity.email}`);
-            await this.redisSecurity.deleteKey(`admin_otp_role:${identity.email}`);
+            await this.redisSecurity.deleteKey(adminOtpKey);
+            await this.redisSecurity.deleteKey(adminOtpRoleKey);
             throw new UnauthorizedException('Código invalidado por excesso de tentativas. Faça login novamente.');
         }
 
-        const storedOtp = await this.redisSecurity.getValue(`admin_otp:${identity.email}`);
+        const adminOtpSecret = getAdminOtpSecret(this.configService);
+        const storedOtp = await this.redisSecurity.getValue(adminOtpKey);
         const submittedOtp = String(body.otp || '').trim();
-        if (!storedOtp || !timingSafeEqualStr(storedOtp, submittedOtp)) {
+        const otpValid = verifyDomainOtp({
+            storedValue: storedOtp,
+            domain: 'admin',
+            purpose: 'ADMIN_LOGIN',
+            subject: identity.email,
+            candidateOtp: submittedOtp,
+            secret: adminOtpSecret,
+        });
+        if (!otpValid) {
             const { count } = await this.redisSecurity.incrementWithWindow(otpFailKey, 300000);
             if (count >= 5) {
-                await this.redisSecurity.deleteKey(`admin_otp:${identity.email}`);
-                await this.redisSecurity.deleteKey(`admin_otp_role:${identity.email}`);
+                await this.redisSecurity.deleteKey(adminOtpKey);
+                await this.redisSecurity.deleteKey(adminOtpRoleKey);
             }
             this.logger.warn(
                 `[AdminAuth] Verify OTP falhou (storedPresent=${Boolean(storedOtp)}, fails=${count}/5)`,
@@ -317,12 +348,22 @@ export class AdminController {
         }
 
         // Consume OTP atomically (single-use)
-        const consumed = await this.redisSecurity.consumeOnce(`admin_otp:${identity.email}`);
-        if (!consumed) {
+        const consumed = await this.redisSecurity.consumeOnce(adminOtpKey);
+        if (
+            !consumed ||
+            !verifyDomainOtp({
+                storedValue: consumed,
+                domain: 'admin',
+                purpose: 'ADMIN_LOGIN',
+                subject: identity.email,
+                candidateOtp: submittedOtp,
+                secret: adminOtpSecret,
+            })
+        ) {
             throw new UnauthorizedException('Código já utilizado ou expirado');
         }
         await this.redisSecurity.deleteKey(otpFailKey);
-        await this.redisSecurity.deleteKey(`admin_otp_role:${identity.email}`);
+        await this.redisSecurity.deleteKey(adminOtpRoleKey);
 
         if (identity.id) {
             void this.adminAccountsService?.markLastLogin(identity.id);
@@ -338,6 +379,8 @@ export class AdminController {
                 isAdmin: true,
                 adminType: identity.adminType,
                 otpVerified: true,
+                tokenDomain: 'admin',
+                aud: 'torex:admin',
                 jti,
             },
             { secret, expiresIn: '12h' },
@@ -475,12 +518,16 @@ export class AdminController {
         const token = extractAdminToken(req);
         const jti = req?.admin?.jti;
         if (jti) {
-            await this.redisSecurity.setValue(`jwt_revoked:${jti}`, '1', 12 * 60 * 60 * 1000);
+            await this.redisSecurity.setValue(buildAdminJwtRevokedKey(jti), '1', 12 * 60 * 60 * 1000);
         } else if (token) {
             try {
                 const decoded: any = this.jwtService.decode(token);
                 if (decoded?.jti) {
-                    await this.redisSecurity.setValue(`jwt_revoked:${decoded.jti}`, '1', 12 * 60 * 60 * 1000);
+                    await this.redisSecurity.setValue(
+                        buildAdminJwtRevokedKey(decoded.jti),
+                        '1',
+                        12 * 60 * 60 * 1000,
+                    );
                 }
             } catch {
                 // ignore

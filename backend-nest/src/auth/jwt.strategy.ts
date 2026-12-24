@@ -7,7 +7,11 @@ import { Repository } from 'typeorm';
 import { SessionEntity } from './session.entity';
 import { CACHE_MANAGER } from '@nestjs/cache-manager';
 import { Cache } from 'cache-manager';
-import { buildSessionCacheKey, getJwtSecret } from '../common/security/security.config';
+import {
+    buildSessionCacheKey,
+    buildUserJwtRevokedKey,
+    getJwtSecret,
+} from '../common/security/security.config';
 import { extractUserAccessToken } from '../common/security/cookie-security.util';
 import { RedisSecurityService } from '../common/security/redis-security.service';
 
@@ -31,8 +35,14 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
     }
 
     async validate(req: any, payload: any) {
-        if (payload?.isTwoFactorPending) {
-            throw new UnauthorizedException('Token temporário de 2FA não autorizado nesta rota');
+        if (
+            payload?.isTwoFactorPending ||
+            payload?.isAdmin === true ||
+            payload?.role === 'admin' ||
+            (payload?.tokenDomain && payload.tokenDomain !== 'user') ||
+            (payload?.aud && payload.aud !== 'torex:user')
+        ) {
+            throw new UnauthorizedException('Token não autorizado para sessões de utilizador');
         }
         const token = extractUserAccessToken(req);
         if (!token) {
@@ -42,7 +52,7 @@ export class JwtStrategy extends PassportStrategy(Strategy) {
         // Check explicit JTI revocation list (instant invalidation on logout / password reset / theft)
         if (payload?.jti && this.redisSecurity) {
             const revoked = await this.redisSecurity
-                .getValue(`jwt_revoked:${payload.jti}`)
+                .getValue(buildUserJwtRevokedKey(payload.jti))
                 .catch(() => null);
             if (revoked) {
                 throw new UnauthorizedException('Sessão revogada. Inicie sessão novamente.');

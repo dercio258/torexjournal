@@ -116,6 +116,7 @@ export const Login = () => {
         if (data?.twoFactorRequired && data?.twoFactorToken) {
             const nextParams = new URLSearchParams();
             nextParams.set('twoFactorToken', data.twoFactorToken);
+            if (data.twoFactorType) nextParams.set('method', String(data.twoFactorType));
             if (safeReturnTo) nextParams.set('returnTo', safeReturnTo);
             navigate(`/2fa?${nextParams.toString()}`);
             return;
@@ -202,6 +203,7 @@ export const Login = () => {
             if (res.data.twoFactorRequired) {
                 const nextParams = new URLSearchParams();
                 nextParams.set('twoFactorToken', res.data.twoFactorToken);
+                if (res.data.twoFactorType) nextParams.set('method', String(res.data.twoFactorType));
                 if (safeReturnTo) nextParams.set('returnTo', safeReturnTo);
                 navigate(`/2fa?${nextParams.toString()}`);
             } else {

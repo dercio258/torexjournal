@@ -97,6 +97,7 @@ export const Register = () => {
         if (data?.twoFactorRequired && data?.twoFactorToken) {
             const nextParams = new URLSearchParams();
             nextParams.set('twoFactorToken', data.twoFactorToken);
+            if (data.twoFactorType) nextParams.set('method', String(data.twoFactorType));
             if (safeReturnTo) nextParams.set('returnTo', safeReturnTo);
             navigate(`/2fa?${nextParams.toString()}`);
             return;

@@ -20,7 +20,13 @@ function appendSetCookie(res: any, cookieValue: string) {
               : [cookieValue];
         res.setHeader('Set-Cookie', next);
     } else if (typeof res.header === 'function') {
-        res.header('Set-Cookie', cookieValue);
+        const prev = typeof res.getHeader === 'function' ? res.getHeader('set-cookie') : undefined;
+        const next = Array.isArray(prev)
+            ? [...prev.map(String), cookieValue]
+            : prev
+              ? [String(prev), cookieValue]
+              : [cookieValue];
+        res.header('Set-Cookie', next);
     }
 }
 
@@ -49,7 +55,13 @@ export class GoogleOauthGuard extends AuthGuard('google') {
 
     getRequest(context: ExecutionContext) {
         const req = context.switchToHttp().getRequest();
-        return req.raw || req;
+        const rawReq = req.raw || req;
+        // Fastify's raw IncomingMessage does not expose `.query` or `.body`, which passport-oauth2 requires.
+        rawReq.query = getQueryParams(req);
+        if (rawReq.body === undefined && req.body !== undefined) {
+            rawReq.body = req.body;
+        }
+        return rawReq;
     }
 
     getResponse(context: ExecutionContext) {
@@ -80,6 +92,7 @@ export class GoogleOauthGuard extends AuthGuard('google') {
     async canActivate(context: ExecutionContext): Promise<boolean> {
         const req = context.switchToHttp().getRequest();
         const rawReq = req.raw || req;
+        const reply = context.switchToHttp().getResponse();
         const rawRes = this.getResponse(context);
         const cleanPath = String(rawReq?.url || '').split('?')[0];
         const query = getQueryParams(req);
@@ -90,7 +103,7 @@ export class GoogleOauthGuard extends AuthGuard('google') {
         if (!isGoogleOAuthConfigured(this.configService)) {
             if (isCallback) {
                 const https = isRequestHttps(req);
-                appendSetCookie(rawRes, buildClearOAuthStateCookieHeader(https));
+                appendSetCookie(reply || rawRes, buildClearOAuthStateCookieHeader(https));
             }
             req.oauthError = 'provider_unavailable';
             return true;
@@ -99,18 +112,21 @@ export class GoogleOauthGuard extends AuthGuard('google') {
         if (isCallback) {
             const https = isRequestHttps(req);
             if (query.error) {
-                appendSetCookie(rawRes, buildClearOAuthStateCookieHeader(https));
+                appendSetCookie(reply || rawRes, buildClearOAuthStateCookieHeader(https));
                 req.oauthError = query.error === 'access_denied' ? 'cancelled' : 'google_failed';
                 return true;
             }
 
             const secret = getOAuthStateSecret(this.configService);
             const ok = verifyOAuthState(query.state, rawReq?.headers?.cookie, secret);
-            appendSetCookie(rawRes, buildClearOAuthStateCookieHeader(https));
+            appendSetCookie(reply || rawRes, buildClearOAuthStateCookieHeader(https));
             if (!ok) {
                 req.oauthError = 'invalid_state';
                 return true;
             }
+        } else if (typeof reply?.hijack === 'function') {
+            // passport-oauth2 writes the 302 redirect directly to res.raw on the start route.
+            reply.hijack();
         }
 
         try {

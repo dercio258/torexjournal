@@ -68,7 +68,11 @@ export const AuthCallback = () => {
                 .then((res) => {
                     const data = res.data;
                     if (data?.twoFactorRequired && data?.twoFactorToken) {
-                        navigate(`/2fa?twoFactorToken=${encodeURIComponent(data.twoFactorToken)}`, { replace: true });
+                        const q = new URLSearchParams();
+                        q.set('twoFactorToken', data.twoFactorToken);
+                        if (data.twoFactorType) q.set('method', String(data.twoFactorType));
+                        if (returnTo) q.set('returnTo', returnTo);
+                        navigate(`/2fa?${q.toString()}`, { replace: true });
                         return;
                     }
                     if (data?.token) {

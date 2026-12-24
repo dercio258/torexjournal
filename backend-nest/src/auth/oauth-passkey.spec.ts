@@ -175,6 +175,82 @@ describe('Google OAuth Hardening, GitHub Removal & Passkey (WebAuthn)', () => {
             expect(allowed).toBe(true);
             expect(req.oauthError).toBe('invalid_state');
         });
+
+        it('GoogleOauthGuard.getRequest copies Fastify query and body onto raw IncomingMessage', () => {
+            const guard = new GoogleOauthGuard(createConfig({}));
+            const rawReq: any = { url: '/api/auth/google/callback?code=g-code&state=g-state', headers: {} };
+            const fastifyReq: any = {
+                raw: rawReq,
+                url: rawReq.url,
+                query: { code: 'g-code', state: 'g-state' },
+                body: { extra: true },
+            };
+            const returned = guard.getRequest(createExecutionContext(fastifyReq, {}));
+            expect(returned).toBe(rawReq);
+            expect(returned.query).toEqual({ code: 'g-code', state: 'g-state' });
+            expect(returned.body).toEqual({ extra: true });
+        });
+
+        it('AuthController.googleAuthRedirect sends explicit HTTP 302 with Location header on success and error', async () => {
+            const authService: any = {
+                validateGoogleUser: jest.fn(async () => ({
+                    token: 'jwt-123',
+                    refreshToken: 'rt-123',
+                    requiresContact: false,
+                })),
+                createOAuthExchangeCode: jest.fn(async () => 'exchange-code-abc'),
+            };
+            const config = createConfig({
+                FRONTEND_URL: 'https://torexjournal.com',
+            });
+            const controller = new AuthController(
+                authService,
+                {} as any,
+                {} as any,
+                {} as any,
+                {} as any,
+                config,
+                {} as any,
+            );
+
+            const makeReply = () => {
+                const reply: any = {
+                    code: jest.fn().mockReturnThis(),
+                    header: jest.fn().mockReturnThis(),
+                    send: jest.fn().mockReturnThis(),
+                    redirect: jest.fn().mockReturnThis(),
+                };
+                return reply;
+            };
+
+            const okReply = makeReply();
+            await controller.googleAuthRedirect(
+                {
+                    user: { googleId: 'g-1', email: 'ok@torexjournal.com', emailVerified: true },
+                    headers: { 'user-agent': 'Jest' },
+                    ip: '127.0.0.1',
+                },
+                okReply,
+            );
+            expect(okReply.code).toHaveBeenCalledWith(302);
+            expect(okReply.header).toHaveBeenCalledWith(
+                'Location',
+                'https://torexjournal.com/auth/callback?code=exchange-code-abc',
+            );
+            expect(okReply.send).toHaveBeenCalled();
+
+            const errReply = makeReply();
+            await controller.googleAuthRedirect(
+                { oauthError: 'invalid_state', headers: {} },
+                errReply,
+            );
+            expect(errReply.code).toHaveBeenCalledWith(302);
+            expect(errReply.header).toHaveBeenCalledWith(
+                'Location',
+                'https://torexjournal.com/login?oauthError=invalid_state',
+            );
+            expect(errReply.send).toHaveBeenCalled();
+        });
     });
 
     describe('AuthService.validateGoogleUser', () => {

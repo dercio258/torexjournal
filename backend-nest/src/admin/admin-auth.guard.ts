@@ -12,6 +12,7 @@ import { ConfigService } from '@nestjs/config';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import {
+    buildAdminJwtRevokedKey,
     extractTrustedClientIp,
     getAdminJwtSecret,
 } from '../common/security/security.config';
@@ -141,7 +142,14 @@ export class AdminAuthGuard implements CanActivate {
             const payload = await this.jwtService.verifyAsync(token, { secret });
             const tokenEmail = String(payload?.email || '').trim().toLowerCase();
 
-            if (!tokenEmail || payload.role !== 'admin' || !payload.isAdmin) {
+            if (
+                !tokenEmail ||
+                payload.role !== 'admin' ||
+                !payload.isAdmin ||
+                payload.isTwoFactorPending === true ||
+                (payload.tokenDomain && payload.tokenDomain !== 'admin') ||
+                (payload.aud && payload.aud !== 'torex:admin')
+            ) {
                 throw new UnauthorizedException('Acesso não autorizado para administradores');
             }
 
@@ -192,7 +200,7 @@ export class AdminAuthGuard implements CanActivate {
 
             if (payload?.jti && this.redisSecurity) {
                 const revoked = await this.redisSecurity
-                    .getValue(`jwt_revoked:${payload.jti}`)
+                    .getValue(buildAdminJwtRevokedKey(payload.jti))
                     .catch(() => null);
                 if (revoked) {
                     throw new UnauthorizedException('Sessão de administrador revogada');

@@ -11,6 +11,10 @@ import {
     X,
     Eye,
     EyeOff,
+    Mail,
+    Smartphone,
+    Copy,
+    Check,
 } from 'lucide-react';
 import { Card } from '../components/ui/Card';
 import { AiMemoryCard } from '../components/ai/AiMemoryCard';
@@ -39,6 +43,8 @@ interface UserProfile {
     is_connected: boolean;
     role?: string;
     twoFactorEnabled: boolean;
+    twoFactorMethod?: 'NONE' | 'EMAIL' | 'TOTP';
+    hasPassword?: boolean;
     dailyLossLimit?: number;
     notificationPreferences?: Record<string, boolean>;
 }
@@ -61,6 +67,8 @@ export const Configuration = () => {
                   whatsapp: authUser.whatsapp || '',
                   is_connected: Boolean(authUser.is_connected),
                   twoFactorEnabled: Boolean(authUser.twoFactorEnabled),
+                  twoFactorMethod: authUser.twoFactorMethod || (authUser.twoFactorEnabled ? 'EMAIL' : 'NONE'),
+                  hasPassword: authUser.hasPassword,
                   notificationPreferences: authUser.notificationPreferences || {},
               }
             : null
@@ -68,13 +76,26 @@ export const Configuration = () => {
     const [isLoading, setIsLoading] = useState(() => !authUser);
 
     const [show2FASetup, setShow2FASetup] = useState(false);
+    const [show2FAMethodPicker, setShow2FAMethodPicker] = useState(false);
+    const [setup2faMethod, setSetup2faMethod] = useState<'TOTP' | 'EMAIL'>('TOTP');
     const [qrCode, setQrCode] = useState('');
+    const [totpManualSecret, setTotpManualSecret] = useState('');
+    const [copiedTotpSecret, setCopiedTotpSecret] = useState(false);
+    const [email2faMasked, setEmail2faMasked] = useState('');
+    const [email2faCooldown, setEmail2faCooldown] = useState(0);
+    const [isSendingEmail2fa, setIsSendingEmail2fa] = useState(false);
     const [otpCode, setOtpCode] = useState('');
     const [show2FADisable, setShow2FADisable] = useState(false);
     const [disable2faCode, setDisable2faCode] = useState('');
     const [disable2faPassword, setDisable2faPassword] = useState('');
     const [isDisabling2fa, setIsDisabling2fa] = useState(false);
     const [isVerifying2fa, setIsVerifying2fa] = useState(false);
+
+    useEffect(() => {
+        if (email2faCooldown <= 0) return;
+        const timer = window.setTimeout(() => setEmail2faCooldown((c) => c - 1), 1000);
+        return () => window.clearTimeout(timer);
+    }, [email2faCooldown]);
 
     // Avatar upload / replace / delete states
     const fileInputRef = useRef<HTMLInputElement>(null);
@@ -315,21 +336,69 @@ export const Configuration = () => {
         }
     };
 
+    const handleStartTotpSetup = async () => {
+        setShow2FADisable(false);
+        setShow2FAMethodPicker(false);
+        setOtpCode('');
+        try {
+            const res = await api.post('/auth/2fa/setup');
+            setQrCode(res.data?.qrCodeDataUrl || '');
+            setTotpManualSecret(res.data?.secret || '');
+            setSetup2faMethod('TOTP');
+            setShow2FASetup(true);
+        } catch (err) {
+            console.error('Error starting 2FA setup:', err);
+            notifyError(
+                getApiMessage(
+                    err,
+                    isEn ? 'Error starting Google Authenticator setup.' : 'Erro ao iniciar configuração do Google Authenticator.',
+                    locale,
+                ),
+            );
+        }
+    };
+
+    const handleSendEmail2faCode = async (purpose: 'ENABLE' | 'DISABLE') => {
+        setIsSendingEmail2fa(true);
+        try {
+            const res = await api.post('/auth/2fa/email/send-code', { purpose });
+            setEmail2faMasked(res.data?.maskedEmail || user?.email || '');
+            setEmail2faCooldown(45);
+            if (purpose === 'ENABLE') {
+                setShow2FADisable(false);
+                setShow2FAMethodPicker(false);
+                setOtpCode('');
+                setSetup2faMethod('EMAIL');
+                setShow2FASetup(true);
+            }
+            notifySuccess(
+                isEn
+                    ? `Verification code sent to ${res.data?.maskedEmail || 'your email'}.`
+                    : `Código de verificação enviado para ${res.data?.maskedEmail || 'o seu e-mail'}.`,
+            );
+        } catch (err) {
+            notifyError(
+                getApiMessage(
+                    err,
+                    isEn ? 'Error sending email verification code.' : 'Erro ao enviar código por e-mail.',
+                    locale,
+                ),
+            );
+        } finally {
+            setIsSendingEmail2fa(false);
+        }
+    };
+
     const handleToggle2FA = async () => {
         if (!user) return;
 
         if (!user.twoFactorEnabled) {
             setShow2FADisable(false);
-            try {
-                const res = await api.post('/auth/2fa/setup');
-                setQrCode(res.data.qrCodeDataUrl);
-                setShow2FASetup(true);
-            } catch (err) {
-                console.error('Error starting 2FA setup:', err);
-                notifyError(isEn ? 'Error starting 2FA setup.' : 'Erro ao iniciar configuração de 2FA.');
-            }
+            setShow2FASetup(false);
+            setShow2FAMethodPicker((prev) => !prev);
         } else {
             setShow2FASetup(false);
+            setShow2FAMethodPicker(false);
             setShow2FADisable((prev) => !prev);
         }
     };
@@ -337,11 +406,16 @@ export const Configuration = () => {
     const handleConfirmDisable2FA = async () => {
         if (!user) return;
         const cleanCode = disable2faCode.trim();
-        if (!cleanCode && !disable2faPassword) {
+        const needsPassword = user.hasPassword !== false && authUser?.hasPassword !== false;
+        if (!cleanCode || (needsPassword && !disable2faPassword)) {
             notifyError(
                 isEn
-                    ? 'Enter your 6-digit 2FA code or current password to disable 2FA.'
-                    : 'Informe o código 2FA de 6 dígitos ou sua senha atual para desativar.'
+                    ? needsPassword
+                        ? 'Enter your 6-digit 2FA code AND current password to disable 2FA.'
+                        : 'Enter your 6-digit 2FA code to disable 2FA.'
+                    : needsPassword
+                      ? 'Informe o código 2FA de 6 dígitos E a sua senha atual para desativar.'
+                      : 'Informe o código 2FA de 6 dígitos para desativar.',
             );
             return;
         }
@@ -349,11 +423,12 @@ export const Configuration = () => {
         try {
             await api.put('/auth/2fa', {
                 enabled: false,
-                code: cleanCode || undefined,
+                code: cleanCode,
                 password: disable2faPassword || undefined,
             });
-            setUser({ ...user, twoFactorEnabled: false });
-            updateUser({ twoFactorEnabled: false } as any);
+            setUser({ ...user, twoFactorEnabled: false, twoFactorMethod: 'NONE' });
+            updateUser({ twoFactorEnabled: false, twoFactorMethod: 'NONE' } as any);
+            await refreshProfile();
             setShow2FADisable(false);
             setDisable2faCode('');
             setDisable2faPassword('');
@@ -361,8 +436,11 @@ export const Configuration = () => {
         } catch (err: any) {
             console.error('Error disabling 2FA:', err);
             notifyError(
-                err?.response?.data?.message ||
-                    (isEn ? 'Invalid code or password.' : 'Código ou senha inválidos para desativar 2FA.')
+                getApiMessage(
+                    err,
+                    isEn ? 'Invalid code or password.' : 'Código ou senha inválidos para desativar 2FA.',
+                    locale,
+                ),
             );
         } finally {
             setIsDisabling2fa(false);
@@ -371,17 +449,34 @@ export const Configuration = () => {
 
     const handleVerifySetup = async () => {
         if (isVerifying2fa) return;
+        const cleanCode = otpCode.trim();
+        if (cleanCode.length !== 6) return;
         setIsVerifying2fa(true);
         try {
-            const res = await api.post('/auth/2fa/verify-setup', { token: otpCode });
+            const res =
+                setup2faMethod === 'EMAIL'
+                    ? await api.post('/auth/2fa/email/verify-setup', { code: cleanCode })
+                    : await api.post('/auth/2fa/verify-setup', { token: cleanCode });
             if (res.data?.token) {
                 login(res.data.token);
             }
-            setUser((prev) => (prev ? { ...prev, twoFactorEnabled: true } : null));
-            updateUser({ twoFactorEnabled: true } as any);
+            setUser((prev) =>
+                prev ? { ...prev, twoFactorEnabled: true, twoFactorMethod: setup2faMethod } : null,
+            );
+            updateUser({ twoFactorEnabled: true, twoFactorMethod: setup2faMethod } as any);
+            await refreshProfile();
             setShow2FASetup(false);
+            setShow2FAMethodPicker(false);
             setOtpCode('');
-            notifySuccess(isEn ? '2FA enabled successfully!' : '2FA ativado com sucesso!');
+            notifySuccess(
+                setup2faMethod === 'EMAIL'
+                    ? isEn
+                        ? 'Email OTP 2FA enabled successfully!'
+                        : '2FA por E-mail (OTP) ativado com sucesso!'
+                    : isEn
+                      ? 'Google Authenticator (TOTP) 2FA enabled successfully!'
+                      : '2FA via Google Authenticator (TOTP) ativado com sucesso!',
+            );
         } catch (err) {
             console.error('Error verifying 2FA setup:', err);
             notifyError(
@@ -882,18 +977,38 @@ export const Configuration = () => {
 
                         <div className="flex items-center justify-between gap-3 p-3.5 rounded-xl bg-canvas-subtle border border-line-subtle">
                             <div>
-                                <p className="text-xs sm:text-sm font-bold text-fg">
-                                    {isEn ? '2FA Authentication' : 'Autenticação 2FA'}
-                                </p>
+                                <div className="flex flex-wrap items-center gap-2">
+                                    <p className="text-xs sm:text-sm font-bold text-fg">
+                                        {isEn ? '2FA Authentication' : 'Autenticação 2FA'}
+                                    </p>
+                                    <span
+                                        className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${
+                                            user?.twoFactorEnabled
+                                                ? 'bg-accent/10 text-accent-fg border-accent/25'
+                                                : 'bg-surface text-fg-subtle border-line'
+                                        }`}
+                                    >
+                                        {user?.twoFactorEnabled
+                                            ? (authUser?.twoFactorMethod || user?.twoFactorMethod) === 'TOTP'
+                                                ? 'Google Auth (TOTP)'
+                                                : isEn
+                                                  ? 'Email OTP'
+                                                  : 'OTP por E-mail'
+                                            : isEn
+                                              ? 'Disabled'
+                                              : 'Desativado'}
+                                    </span>
+                                </div>
                                 <p className="text-[11px] text-fg-muted mt-0.5">
                                     {isEn
-                                        ? 'Protect your account with TOTP authenticator codes.'
-                                        : 'Proteja sua conta com código autenticador TOTP.'}
+                                        ? 'Choose between Google Authenticator (TOTP) or Email OTP.'
+                                        : 'Escolha entre Google Authenticator (TOTP) ou OTP por E-mail.'}
                                 </p>
                             </div>
                             <button
                                 type="button"
                                 onClick={handleToggle2FA}
+                                aria-label={isEn ? 'Toggle 2FA' : 'Alternar 2FA'}
                                 className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none ${
                                     user?.twoFactorEnabled ? 'bg-accent' : 'bg-surface-3'
                                 }`}
@@ -914,28 +1029,122 @@ export const Configuration = () => {
                             }`}
                         >
                             {user?.twoFactorEnabled
-                                ? isEn
-                                    ? 'Your account is protected with Google Authenticator or a compatible app.'
-                                    : 'Sua conta está protegida com Google Authenticator ou similar.'
+                                ? (authUser?.twoFactorMethod || user?.twoFactorMethod) === 'TOTP'
+                                    ? isEn
+                                        ? 'Protected with Google Authenticator (TOTP). Emergency email OTP remains available if you lose access.'
+                                        : 'Protegida com Google Authenticator (TOTP). O código de emergência por e-mail continua disponível caso perca acesso.'
+                                    : isEn
+                                      ? 'Protected with 6-digit OTP codes sent to your email on each login.'
+                                      : 'Protegida com códigos OTP de 6 dígitos enviados para o seu e-mail a cada login.'
                                 : isEn
-                                  ? 'Enable two-factor authentication to strengthen account security.'
-                                  : 'Ative a autenticação de dois fatores para aumentar a segurança da sua conta.'}
+                                  ? 'Enable two-factor authentication (Google Authenticator or Email OTP) to strengthen account security.'
+                                  : 'Ative o 2FA (Google Authenticator ou OTP por E-mail) para reforçar a segurança da sua conta.'}
                         </div>
+
+                        {user?.twoFactorEnabled && !show2FASetup && !show2FADisable && (
+                            <button
+                                type="button"
+                                onClick={() => setShow2FAMethodPicker((prev) => !prev)}
+                                className="w-full h-8 rounded-lg border border-line bg-canvas-subtle text-[11px] font-semibold text-fg-muted hover:text-fg hover:border-accent/40 transition-colors"
+                            >
+                                {isEn ? 'Switch 2FA Method (Google Auth / Email OTP)' : 'Trocar modelo de 2FA (Google Auth / OTP E-mail)'}
+                            </button>
+                        )}
+
+                        {show2FAMethodPicker && !show2FASetup && (
+                            <div className="p-3.5 bg-canvas-subtle rounded-xl border border-line space-y-2.5">
+                                <p className="text-[11px] font-bold uppercase tracking-wider text-fg">
+                                    {isEn ? 'Choose 2FA Method' : 'Escolha o modelo de 2FA'}
+                                </p>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                                    <button
+                                        type="button"
+                                        onClick={() => void handleStartTotpSetup()}
+                                        className="flex items-start gap-2.5 p-3 rounded-xl border border-line bg-surface hover:border-accent/50 text-left transition-colors"
+                                    >
+                                        <Smartphone className="w-4 h-4 text-accent-fg shrink-0 mt-0.5" />
+                                        <div>
+                                            <p className="text-xs font-bold text-fg">Google Authenticator</p>
+                                            <p className="text-[10px] text-fg-muted mt-0.5">
+                                                {isEn ? 'App TOTP (offline, fastest)' : 'App TOTP (offline e mais rápido)'}
+                                            </p>
+                                        </div>
+                                    </button>
+                                    <button
+                                        type="button"
+                                        disabled={isSendingEmail2fa}
+                                        onClick={() => void handleSendEmail2faCode('ENABLE')}
+                                        className="flex items-start gap-2.5 p-3 rounded-xl border border-line bg-surface hover:border-accent/50 text-left transition-colors disabled:opacity-50"
+                                    >
+                                        <Mail className="w-4 h-4 text-accent-fg shrink-0 mt-0.5" />
+                                        <div>
+                                            <p className="text-xs font-bold text-fg">
+                                                {isEn ? 'Email OTP' : 'OTP por E-mail'}
+                                            </p>
+                                            <p className="text-[10px] text-fg-muted mt-0.5">
+                                                {isSendingEmail2fa
+                                                    ? isEn
+                                                        ? 'Sending code...'
+                                                        : 'A enviar código...'
+                                                    : isEn
+                                                      ? '6-digit code via email'
+                                                      : 'Código de 6 dígitos no e-mail'}
+                                            </p>
+                                        </div>
+                                    </button>
+                                </div>
+                            </div>
+                        )}
 
                         {show2FASetup && (
                             <div className="p-3.5 bg-canvas-subtle rounded-xl border border-line space-y-3">
                                 <p className="text-xs font-bold text-fg uppercase">
-                                    {isEn ? 'Set Up 2FA' : 'Configurar 2FA'}
-                                </p>
-                                <p className="text-[11px] text-fg-muted">
-                                    {isEn
-                                        ? 'Scan the QR code below using your authenticator app.'
-                                        : 'Escaneie o QR Code abaixo no seu aplicativo autenticador.'}
+                                    {setup2faMethod === 'EMAIL'
+                                        ? isEn
+                                            ? 'Set Up Email OTP 2FA'
+                                            : 'Configurar 2FA por E-mail (OTP)'
+                                        : isEn
+                                          ? 'Set Up Google Authenticator (TOTP)'
+                                          : 'Configurar Google Authenticator (TOTP)'}
                                 </p>
 
-                                <div className="flex justify-center p-2 bg-white rounded-lg w-fit mx-auto">
-                                    <img src={qrCode} alt="2FA QR Code" className="w-28 h-28" />
-                                </div>
+                                {setup2faMethod === 'TOTP' ? (
+                                    <>
+                                        <p className="text-[11px] text-fg-muted">
+                                            {isEn
+                                                ? 'Scan the QR code below using Google Authenticator or a compatible app.'
+                                                : 'Escaneie o QR Code abaixo no Google Authenticator ou app compatível.'}
+                                        </p>
+                                        <div className="flex justify-center p-2 bg-white rounded-lg w-fit mx-auto">
+                                            <img src={qrCode} alt="2FA QR Code" className="w-28 h-28" />
+                                        </div>
+                                        {totpManualSecret && (
+                                            <div className="flex items-center justify-between gap-2 rounded-lg border border-line bg-surface px-2.5 py-1.5">
+                                                <code className="truncate font-mono text-[10px] text-fg-muted">
+                                                    {totpManualSecret}
+                                                </code>
+                                                <button
+                                                    type="button"
+                                                    onClick={() => {
+                                                        void navigator.clipboard?.writeText(totpManualSecret);
+                                                        setCopiedTotpSecret(true);
+                                                        window.setTimeout(() => setCopiedTotpSecret(false), 2000);
+                                                    }}
+                                                    className="inline-flex shrink-0 items-center gap-1 text-[10px] font-semibold text-accent-fg hover:underline"
+                                                >
+                                                    {copiedTotpSecret ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+                                                    {copiedTotpSecret ? (isEn ? 'Copied' : 'Copiado') : isEn ? 'Copy' : 'Copiar'}
+                                                </button>
+                                            </div>
+                                        )}
+                                    </>
+                                ) : (
+                                    <p className="text-[11px] text-fg-muted">
+                                        {isEn
+                                            ? `Enter the 6-digit code sent to ${email2faMasked || 'your email'}.`
+                                            : `Insira o código de 6 dígitos enviado para ${email2faMasked || 'o seu e-mail'}.`}
+                                    </p>
+                                )}
 
                                 <div className="space-y-2">
                                     <label className="text-[10px] uppercase font-bold text-fg-subtle block">
@@ -944,14 +1153,16 @@ export const Configuration = () => {
                                     <div className="flex gap-2">
                                         <input
                                             value={otpCode}
-                                            onChange={(e) => setOtpCode(e.target.value)}
+                                            inputMode="numeric"
+                                            maxLength={6}
+                                            onChange={(e) => setOtpCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
                                             placeholder="000000"
                                             className="flex-1 h-9 bg-surface border border-line rounded-lg px-3 text-xs font-mono text-fg focus:outline-none focus:border-accent/60"
                                         />
                                         <button
                                             type="button"
                                             onClick={handleVerifySetup}
-                                            disabled={isVerifying2fa || !otpCode.trim()}
+                                            disabled={isVerifying2fa || otpCode.trim().length !== 6}
                                             className="h-9 px-3.5 bg-accent hover:opacity-95 disabled:opacity-50 text-accent-on text-xs font-semibold rounded-lg transition-opacity cursor-pointer"
                                         >
                                             {isVerifying2fa
@@ -963,41 +1174,80 @@ export const Configuration = () => {
                                                   : 'Verificar'}
                                         </button>
                                     </div>
-                                    <button
-                                        type="button"
-                                        onClick={() => setShow2FASetup(false)}
-                                        className="w-full py-1.5 text-[11px] text-fg-subtle hover:text-fg"
-                                    >
-                                        {isEn ? 'Cancel' : 'Cancelar'}
-                                    </button>
+                                    <div className="flex items-center justify-between gap-2 pt-1">
+                                        {setup2faMethod === 'EMAIL' ? (
+                                            <button
+                                                type="button"
+                                                disabled={isSendingEmail2fa || email2faCooldown > 0}
+                                                onClick={() => void handleSendEmail2faCode('ENABLE')}
+                                                className="text-[11px] font-semibold text-accent-fg hover:underline disabled:opacity-50"
+                                            >
+                                                {email2faCooldown > 0
+                                                    ? `${email2faCooldown}s`
+                                                    : isEn
+                                                      ? 'Resend email code'
+                                                      : 'Reenviar código'}
+                                            </button>
+                                        ) : (
+                                            <span />
+                                        )}
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setShow2FASetup(false);
+                                                setOtpCode('');
+                                            }}
+                                            className="py-1 text-[11px] text-fg-subtle hover:text-fg"
+                                        >
+                                            {isEn ? 'Cancel' : 'Cancelar'}
+                                        </button>
+                                    </div>
                                 </div>
                             </div>
                         )}
 
                         {show2FADisable && user?.twoFactorEnabled && (
                             <div className="p-3.5 bg-canvas-subtle rounded-xl border border-danger/30 space-y-3">
-                                <p className="text-xs font-bold text-fg uppercase">
-                                    {isEn ? 'Confirm 2FA Deactivation' : 'Confirmar Desativação do 2FA'}
-                                </p>
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <p className="text-xs font-bold text-fg uppercase">
+                                        {isEn ? 'Confirm 2FA Deactivation' : 'Confirmar Desativação do 2FA'}
+                                    </p>
+                                    <button
+                                        type="button"
+                                        disabled={isSendingEmail2fa || email2faCooldown > 0}
+                                        onClick={() => void handleSendEmail2faCode('DISABLE')}
+                                        className="text-[11px] font-semibold text-accent-fg hover:underline disabled:opacity-50"
+                                    >
+                                        {email2faCooldown > 0
+                                            ? `${isEn ? 'Resend in' : 'Reenviar em'} ${email2faCooldown}s`
+                                            : isEn
+                                              ? 'Send OTP to email'
+                                              : 'Enviar OTP por e-mail'}
+                                    </button>
+                                </div>
                                 <p className="text-[11px] text-fg-muted">
                                     {isEn
-                                        ? 'Enter your 6-digit authenticator code or current account password.'
-                                        : 'Informe o código de 6 dígitos do autenticador ou sua senha atual.'}
+                                        ? 'Enter your 6-digit code (Google Authenticator or email OTP) and current password.'
+                                        : 'Informe o código de 6 dígitos (Google Authenticator ou OTP por e-mail) e a sua senha atual.'}
                                 </p>
                                 <div className="space-y-2">
                                     <input
                                         value={disable2faCode}
+                                        inputMode="numeric"
+                                        maxLength={6}
                                         onChange={(e) => setDisable2faCode(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                                        placeholder={isEn ? '6-digit code (optional if password)' : 'Código de 6 dígitos'}
+                                        placeholder={isEn ? '6-digit code' : 'Código de 6 dígitos'}
                                         className="w-full h-9 bg-surface border border-line rounded-lg px-3 text-xs font-mono text-fg focus:outline-none focus:border-accent/60"
                                     />
-                                    <input
-                                        type="password"
-                                        value={disable2faPassword}
-                                        onChange={(e) => setDisable2faPassword(e.target.value)}
-                                        placeholder={isEn ? 'Current password (or leave empty if code)' : 'Senha atual (opcional se código)'}
-                                        className="w-full h-9 bg-surface border border-line rounded-lg px-3 text-xs text-fg focus:outline-none focus:border-accent/60"
-                                    />
+                                    {(user.hasPassword !== false && authUser?.hasPassword !== false) && (
+                                        <input
+                                            type="password"
+                                            value={disable2faPassword}
+                                            onChange={(e) => setDisable2faPassword(e.target.value)}
+                                            placeholder={isEn ? 'Current password' : 'Senha atual'}
+                                            className="w-full h-9 bg-surface border border-line rounded-lg px-3 text-xs text-fg focus:outline-none focus:border-accent/60"
+                                        />
+                                    )}
                                     <div className="flex gap-2">
                                         <button
                                             type="button"

@@ -45,12 +45,19 @@ import { DeviceTrustLevel, UserDeviceEntity } from './user-device.entity';
 import { RedisSecurityService } from '../common/security/redis-security.service';
 import {
     buildSessionCacheKey,
+    buildUserJwtRevokedKey,
     getJwtSecret,
     getPasswordResetSecret,
     getTwoFactorEncryptionKeyring,
     getTwoFactorJwtSecret,
+    getUserOtpSecret,
     timingSafeEqualStr,
 } from '../common/security/security.config';
+import {
+    buildUserOtpKey,
+    hashDomainOtp,
+    verifyDomainOtp,
+} from '../common/security/otp-security.util';
 import {
     resolveCountryFromHeadersOrTimezone,
     validateAndNormalizeContact,
@@ -253,7 +260,13 @@ export class AuthService implements OnModuleInit {
                 verificationId,
                 userId,
                 email: normalizedEmail,
-                codeHash: this.sha256(otp),
+                codeHash: hashDomainOtp({
+                    domain: 'user',
+                    purpose: 'EMAIL_VERIFY',
+                    subject: userId,
+                    otp,
+                    secret: getUserOtpSecret(this.configService),
+                }),
                 createdAt: Date.now(),
             }),
             15 * 60 * 1000,
@@ -589,9 +602,27 @@ export class AuthService implements OnModuleInit {
         );
 
         const temporaryToken = this.jwtService.sign(
-            { id: user.id, email: user.email, isTwoFactorPending: true },
+            {
+                id: user.id,
+                email: user.email,
+                isTwoFactorPending: true,
+                twoFactorType,
+                tokenDomain: 'user_2fa',
+                aud: 'torex:user-2fa',
+            },
             { secret: getTwoFactorJwtSecret(this.configService), expiresIn: '5m' },
         );
+
+        // Google Authenticator (TOTP): do NOT auto-send email OTP on login.
+        // Users can still request an emergency email fallback explicitly via /auth/resend-2fa.
+        if (twoFactorType === 'TOTP') {
+            return {
+                success: true,
+                twoFactorRequired: true,
+                twoFactorType,
+                twoFactorToken: temporaryToken,
+            };
+        }
 
         const isLimitActive = await this.redisSecurity.getValue(requestLimitKey);
         if (isLimitActive) {
@@ -606,7 +637,15 @@ export class AuthService implements OnModuleInit {
         }
 
         const otp = this.generateOtp();
-        await this.redisSecurity.setValue(`2FA:${user.id}`, otp, 300000); // 5 mins
+        const loginOtpKey = buildUserOtpKey('LOGIN_2FA', user.id);
+        const loginOtpHash = hashDomainOtp({
+            domain: 'user',
+            purpose: 'LOGIN_2FA',
+            subject: user.id,
+            otp,
+            secret: getUserOtpSecret(this.configService),
+        });
+        await this.redisSecurity.setValue(loginOtpKey, loginOtpHash, 300000); // 5 mins
         await this.redisSecurity.setValue(requestLimitKey, '1', 300000);
 
         if (user.email) {
@@ -878,6 +917,8 @@ export class AuthService implements OnModuleInit {
             id: user.id,
             jti,
             isTwoFactorVerified,
+            tokenDomain: 'user',
+            aud: 'torex:user',
             deviceId: device.deviceId || undefined,
         };
         const accessToken = this.jwtService.sign(payload, {
@@ -1017,7 +1058,11 @@ export class AuthService implements OnModuleInit {
             if (decoded?.jti) {
                 const expMs = typeof decoded.exp === 'number' ? decoded.exp * 1000 : Date.now() + 24 * 60 * 60 * 1000;
                 const ttlMs = Math.max(60_000, expMs - Date.now());
-                await this.redisSecurity.setValue(`jwt_revoked:${decoded.jti}`, '1', ttlMs);
+                await this.redisSecurity.setValue(
+                    buildUserJwtRevokedKey(decoded.jti),
+                    '1',
+                    ttlMs,
+                );
             }
         } catch {
             // ignore malformed token decode
@@ -1387,7 +1432,15 @@ export class AuthService implements OnModuleInit {
         }
 
         const otp = this.generateOtp();
-        await this.redisSecurity.setValue(`OTP:${normalizedEmail}`, otp, 600000); // 10 minutes
+        const regLegacyKey = buildUserOtpKey('REGISTER_LEGACY', normalizedEmail);
+        const regLegacyHash = hashDomainOtp({
+            domain: 'user',
+            purpose: 'REGISTER_LEGACY',
+            subject: normalizedEmail,
+            otp,
+            secret: getUserOtpSecret(this.configService),
+        });
+        await this.redisSecurity.setValue(regLegacyKey, regLegacyHash, 600000); // 10 minutes
         await this.redisSecurity.setValue(cooldownKey, '1', 60000);
         await this.redisSecurity.deleteKey(`otp_reg_fail:${normalizedEmail}`);
 
@@ -1437,7 +1490,16 @@ export class AuthService implements OnModuleInit {
 
         await this.redisSecurity.setValue(
             `pwd_reset:${normalizedEmail}`,
-            JSON.stringify({ codeHash: this.sha256(code), resetId }),
+            JSON.stringify({
+                codeHash: hashDomainOtp({
+                    domain: 'user',
+                    purpose: 'PASSWORD_RESET',
+                    subject: normalizedEmail,
+                    otp: code,
+                    secret: getUserOtpSecret(this.configService),
+                }),
+                resetId,
+            }),
             15 * 60 * 1000,
         );
         await this.redisSecurity.deleteKey(`forgot_password_attempts:${normalizedEmail}`);
@@ -1538,7 +1600,17 @@ export class AuthService implements OnModuleInit {
                 throw new BadRequestException('Código de recuperação inválido ou expirado');
             }
 
-            if (!timingSafeEqualStr(stored.codeHash, this.sha256(code))) {
+            if (
+                !verifyDomainOtp({
+                    storedValue: stored.codeHash,
+                    domain: 'user',
+                    purpose: 'PASSWORD_RESET',
+                    subject: email,
+                    candidateOtp: code,
+                    secret: getUserOtpSecret(this.configService),
+                    allowLegacySha256: true,
+                })
+            ) {
                 const { count: attempts } = await this.redisSecurity.incrementWithWindow(attemptKey, 300000);
                 if (attempts >= 6) {
                     await this.redisSecurity.deleteKey(`pwd_reset:${email}`);
@@ -1872,7 +1944,18 @@ export class AuthService implements OnModuleInit {
                 );
             }
 
-            if (!pending.codeHash || !timingSafeEqualStr(pending.codeHash, this.sha256(normalizedOtp))) {
+            if (
+                !pending.codeHash ||
+                !verifyDomainOtp({
+                    storedValue: pending.codeHash,
+                    domain: 'user',
+                    purpose: 'EMAIL_VERIFY',
+                    subject: userId,
+                    candidateOtp: normalizedOtp,
+                    secret: getUserOtpSecret(this.configService),
+                    allowLegacySha256: true,
+                })
+            ) {
                 const { count } = await this.redisSecurity.incrementWithWindow(failKey, 900_000);
                 if (count >= 5) {
                     await this.redisSecurity.deleteKey(acctVerifyKey);
@@ -2175,21 +2258,32 @@ export class AuthService implements OnModuleInit {
             preferredLocale,
         );
 
+        const regLegacyKey = buildUserOtpKey('REGISTER_LEGACY', email);
         const failKey = `otp_reg_fail:${email}`;
         const currentFails = Number((await this.redisSecurity.getValue(failKey)) || '0');
         if (currentFails >= 5) {
-            await this.redisSecurity.deleteKey(`OTP:${email}`);
+            await this.redisSecurity.deleteKey(regLegacyKey);
             throw new HttpException(
                 'Código invalidado por excesso de tentativas. Solicite um novo código.',
                 HttpStatus.TOO_MANY_REQUESTS,
             );
         }
 
-        const storedOtp = await this.redisSecurity.getValue(`OTP:${email}`);
-        if (!storedOtp || !timingSafeEqualStr(storedOtp, otp)) {
+        const userOtpSecret = getUserOtpSecret(this.configService);
+        const storedOtp = await this.redisSecurity.getValue(regLegacyKey);
+        if (
+            !verifyDomainOtp({
+                storedValue: storedOtp,
+                domain: 'user',
+                purpose: 'REGISTER_LEGACY',
+                subject: email,
+                candidateOtp: otp,
+                secret: userOtpSecret,
+            })
+        ) {
             const { count } = await this.redisSecurity.incrementWithWindow(failKey, 600000);
             if (count >= 5) {
-                await this.redisSecurity.deleteKey(`OTP:${email}`);
+                await this.redisSecurity.deleteKey(regLegacyKey);
             }
             throw new BadRequestException('Invalid or expired OTP');
         }
@@ -2200,8 +2294,18 @@ export class AuthService implements OnModuleInit {
         }
 
         // Consume OTP atomically to prevent concurrent duplicate registration with the same code
-        const consumed = await this.redisSecurity.consumeOnce(`OTP:${email}`);
-        if (!consumed) {
+        const consumed = await this.redisSecurity.consumeOnce(regLegacyKey);
+        if (
+            !consumed ||
+            !verifyDomainOtp({
+                storedValue: consumed,
+                domain: 'user',
+                purpose: 'REGISTER_LEGACY',
+                subject: email,
+                candidateOtp: otp,
+                secret: userOtpSecret,
+            })
+        ) {
             throw new BadRequestException('Invalid or expired OTP');
         }
         await this.redisSecurity.deleteKey(failKey);
@@ -2654,7 +2758,13 @@ export class AuthService implements OnModuleInit {
             throw new UnauthorizedException('Token de verificação 2FA expirado ou inválido');
         }
 
-        if (!payload || !payload.id || !payload.isTwoFactorPending) {
+        if (
+            !payload ||
+            !payload.id ||
+            !payload.isTwoFactorPending ||
+            (payload.tokenDomain && payload.tokenDomain !== 'user_2fa') ||
+            (payload.aud && payload.aud !== 'torex:user-2fa')
+        ) {
             throw new UnauthorizedException('Token de verificação 2FA inválido');
         }
 
@@ -2684,11 +2794,27 @@ export class AuthService implements OnModuleInit {
         }
 
         const normalizedOtp = String(otp || '').trim();
-        const storedOtp = await this.redisSecurity.getValue(`2FA:${userId}`);
-        let isCachedOtpValid = Boolean(storedOtp && timingSafeEqualStr(storedOtp, normalizedOtp));
+        const loginOtpKey = buildUserOtpKey('LOGIN_2FA', userId);
+        const userOtpSecret = getUserOtpSecret(this.configService);
+        const storedOtp = await this.redisSecurity.getValue(loginOtpKey);
+        let isCachedOtpValid = verifyDomainOtp({
+            storedValue: storedOtp,
+            domain: 'user',
+            purpose: 'LOGIN_2FA',
+            subject: userId,
+            candidateOtp: normalizedOtp,
+            secret: userOtpSecret,
+        });
         if (isCachedOtpValid) {
-            const consumed = await this.redisSecurity.consumeOnce(`2FA:${userId}`);
-            isCachedOtpValid = Boolean(consumed && timingSafeEqualStr(consumed, normalizedOtp));
+            const consumed = await this.redisSecurity.consumeOnce(loginOtpKey);
+            isCachedOtpValid = verifyDomainOtp({
+                storedValue: consumed,
+                domain: 'user',
+                purpose: 'LOGIN_2FA',
+                subject: userId,
+                candidateOtp: normalizedOtp,
+                secret: userOtpSecret,
+            });
         }
 
         let isTotpValid = false;
@@ -2701,7 +2827,7 @@ export class AuthService implements OnModuleInit {
         }
 
         if (isCachedOtpValid || isTotpValid) {
-            await this.redisSecurity.deleteKey(`2FA:${userId}`);
+            await this.redisSecurity.deleteKey(loginOtpKey);
             await this.redisSecurity.deleteKey(`2fa_failures:${userId}`);
             await this.redisSecurity.deleteKey(lockoutKey);
             await this.redisSecurity.deleteKey(`2fa_multiplier:${userId}`);
@@ -2770,7 +2896,13 @@ export class AuthService implements OnModuleInit {
             throw new UnauthorizedException('Token de verificação 2FA expirado ou inválido');
         }
 
-        if (!payload || !payload.id || !payload.isTwoFactorPending) {
+        if (
+            !payload ||
+            !payload.id ||
+            !payload.isTwoFactorPending ||
+            (payload.tokenDomain && payload.tokenDomain !== 'user_2fa') ||
+            (payload.aud && payload.aud !== 'torex:user-2fa')
+        ) {
             throw new UnauthorizedException('Token de verificação 2FA inválido');
         }
 
@@ -2802,7 +2934,15 @@ export class AuthService implements OnModuleInit {
         }
 
         const otp = this.generateOtp();
-        await this.redisSecurity.setValue(`2FA:${user.id}`, otp, 300000);
+        const loginOtpKey = buildUserOtpKey('LOGIN_2FA', user.id);
+        const loginOtpHash = hashDomainOtp({
+            domain: 'user',
+            purpose: 'LOGIN_2FA',
+            subject: user.id,
+            otp,
+            secret: getUserOtpSecret(this.configService),
+        });
+        await this.redisSecurity.setValue(loginOtpKey, loginOtpHash, 300000);
         await this.redisSecurity.setValue(requestLimitKey, '1', 300000);
 
         const resend2faLocale = normalizeEmailLocale(user.preferredLocale);
@@ -2996,10 +3136,28 @@ export class AuthService implements OnModuleInit {
                     }).valid;
                 }
                 if (!codeValid) {
-                    const storedOtp = await this.redisSecurity.getValue(`2FA:${userId}`);
-                    if (storedOtp && timingSafeEqualStr(storedOtp, cleanCode)) {
-                        const consumed = await this.redisSecurity.consumeOnce(`2FA:${userId}`);
-                        codeValid = Boolean(consumed && timingSafeEqualStr(consumed, cleanCode));
+                    const disableOtpKey = buildUserOtpKey('2FA_DISABLE', userId);
+                    const userOtpSecret = getUserOtpSecret(this.configService);
+                    const storedOtp = await this.redisSecurity.getValue(disableOtpKey);
+                    if (
+                        verifyDomainOtp({
+                            storedValue: storedOtp,
+                            domain: 'user',
+                            purpose: '2FA_DISABLE',
+                            subject: userId,
+                            candidateOtp: cleanCode,
+                            secret: userOtpSecret,
+                        })
+                    ) {
+                        const consumed = await this.redisSecurity.consumeOnce(disableOtpKey);
+                        codeValid = verifyDomainOtp({
+                            storedValue: consumed,
+                            domain: 'user',
+                            purpose: '2FA_DISABLE',
+                            subject: userId,
+                            candidateOtp: cleanCode,
+                            secret: userOtpSecret,
+                        });
                     }
                 }
             }
@@ -3286,8 +3444,16 @@ export class AuthService implements OnModuleInit {
         }
 
         const otp = this.generateOtp();
-        const redisKey = purpose === 'ENABLE' ? `2FA_EMAIL_SETUP:${userId}` : `2FA:${userId}`;
-        await this.redisSecurity.setValue(redisKey, otp, 600_000); // 10 minutes
+        const otpPurpose = purpose === 'ENABLE' ? '2FA_ENABLE' : '2FA_DISABLE';
+        const redisKey = buildUserOtpKey(otpPurpose, userId);
+        const otpHash = hashDomainOtp({
+            domain: 'user',
+            purpose: otpPurpose,
+            subject: userId,
+            otp,
+            secret: getUserOtpSecret(this.configService),
+        });
+        await this.redisSecurity.setValue(redisKey, otpHash, 600_000); // 10 minutes
         await this.redisSecurity.setValue(cooldownKey, '1', 45_000); // 45s cooldown
 
         const locale = normalizeEmailLocale(user.preferredLocale);
@@ -3333,11 +3499,27 @@ export class AuthService implements OnModuleInit {
         }
 
         const cleanCode = String(code || '').trim();
-        const storedOtp = await this.redisSecurity.getValue(`2FA_EMAIL_SETUP:${userId}`);
-        let valid = Boolean(storedOtp && timingSafeEqualStr(storedOtp, cleanCode));
+        const enableOtpKey = buildUserOtpKey('2FA_ENABLE', userId);
+        const userOtpSecret = getUserOtpSecret(this.configService);
+        const storedOtp = await this.redisSecurity.getValue(enableOtpKey);
+        let valid = verifyDomainOtp({
+            storedValue: storedOtp,
+            domain: 'user',
+            purpose: '2FA_ENABLE',
+            subject: userId,
+            candidateOtp: cleanCode,
+            secret: userOtpSecret,
+        });
         if (valid) {
-            const consumed = await this.redisSecurity.consumeOnce(`2FA_EMAIL_SETUP:${userId}`);
-            valid = Boolean(consumed && timingSafeEqualStr(consumed, cleanCode));
+            const consumed = await this.redisSecurity.consumeOnce(enableOtpKey);
+            valid = verifyDomainOtp({
+                storedValue: consumed,
+                domain: 'user',
+                purpose: '2FA_ENABLE',
+                subject: userId,
+                candidateOtp: cleanCode,
+                secret: userOtpSecret,
+            });
         }
 
         if (!valid) {
@@ -3397,7 +3579,15 @@ export class AuthService implements OnModuleInit {
         }
 
         const otp = this.generateOtp();
-        await this.redisSecurity.setValue(`account_delete_otp:${userId}`, otp, 600_000);
+        const deleteOtpKey = buildUserOtpKey('ACCOUNT_DELETE', userId);
+        const deleteOtpHash = hashDomainOtp({
+            domain: 'user',
+            purpose: 'ACCOUNT_DELETE',
+            subject: userId,
+            otp,
+            secret: getUserOtpSecret(this.configService),
+        });
+        await this.redisSecurity.setValue(deleteOtpKey, deleteOtpHash, 600_000);
         await this.redisSecurity.setValue(cooldownKey, '1', 45_000);
         if (reason && reason.trim()) {
             await this.redisSecurity.setValue(
@@ -3479,11 +3669,27 @@ export class AuthService implements OnModuleInit {
         }
 
         const cleanOtp = String(input?.otp || '').trim();
-        const storedOtp = await this.redisSecurity.getValue(`account_delete_otp:${userId}`);
-        let validOtp = Boolean(storedOtp && timingSafeEqualStr(storedOtp, cleanOtp));
+        const deleteOtpKey = buildUserOtpKey('ACCOUNT_DELETE', userId);
+        const userOtpSecret = getUserOtpSecret(this.configService);
+        const storedOtp = await this.redisSecurity.getValue(deleteOtpKey);
+        let validOtp = verifyDomainOtp({
+            storedValue: storedOtp,
+            domain: 'user',
+            purpose: 'ACCOUNT_DELETE',
+            subject: userId,
+            candidateOtp: cleanOtp,
+            secret: userOtpSecret,
+        });
         if (validOtp) {
-            const consumed = await this.redisSecurity.consumeOnce(`account_delete_otp:${userId}`);
-            validOtp = Boolean(consumed && timingSafeEqualStr(consumed, cleanOtp));
+            const consumed = await this.redisSecurity.consumeOnce(deleteOtpKey);
+            validOtp = verifyDomainOtp({
+                storedValue: consumed,
+                domain: 'user',
+                purpose: 'ACCOUNT_DELETE',
+                subject: userId,
+                candidateOtp: cleanOtp,
+                secret: userOtpSecret,
+            });
         }
         if (!validOtp) {
             throw new BadRequestException('Código de confirmação inválido ou expirado.');

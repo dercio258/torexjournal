@@ -25,7 +25,12 @@ import { AccountEntity } from '../account/account.entity';
 import { UserEntity } from '../users/user.entity';
 import { SessionEntity } from '../auth/session.entity';
 import { TelemetryService } from '../common/observability/telemetry.service';
-import { buildSessionCacheKey, getJwtSecret, isCorsOriginAllowed } from '../common/security/security.config';
+import {
+    buildSessionCacheKey,
+    buildUserJwtRevokedKey,
+    getJwtSecret,
+    isCorsOriginAllowed,
+} from '../common/security/security.config';
 import { PlanPermissionService, PlanTier } from '../payment/plan-permission.service';
 import { RedisSecurityService } from '../common/security/redis-security.service';
 
@@ -154,13 +159,20 @@ export class Mt5Gateway implements OnGatewayInit, OnGatewayConnection, OnGateway
             secret: getJwtSecret(this.configService),
         });
         const userId = payload?.id || payload?.sub;
-        if (!userId || payload?.isTwoFactorPending) {
-            throw new Error('Token pendente ou sem utilizador válido');
+        if (
+            !userId ||
+            payload?.isTwoFactorPending ||
+            payload?.isAdmin === true ||
+            payload?.role === 'admin' ||
+            (payload?.tokenDomain && payload.tokenDomain !== 'user') ||
+            (payload?.aud && payload.aud !== 'torex:user')
+        ) {
+            throw new Error('Token pendente ou não autorizado para sessão de utilizador');
         }
 
         if (payload?.jti && this.redisSecurity) {
             const revoked = await this.redisSecurity
-                .getValue(`jwt_revoked:${String(payload.jti)}`)
+                .getValue(buildUserJwtRevokedKey(String(payload.jti)))
                 .catch(() => null);
             if (revoked) {
                 throw new Error('Sessão expirada ou revogada');
