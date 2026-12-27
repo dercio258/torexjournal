@@ -725,4 +725,75 @@ export class NotificationsCronService {
             },
         );
     }
+
+    /**
+     * 15 a 31 de Dezembro às 14:00 UTC: notifica automaticamente (1x por ano) traders
+     * com pelo menos 10 operações fechadas em 3+ dias ativos e ativo válido que o Torex Wrapped do ano está pronto.
+     */
+    @Cron('0 14 15-31 12 *')
+    async notifyYearEndTradingWrapped() {
+        if (process.env.MT5_DEDICATED_SERVER === 'true') return;
+        await this.redisSecurity.withLock(
+            'cron:year_end_wrapped',
+            20 * 60 * 1000,
+            async () => {
+                const year = new Date().getUTCFullYear();
+                const startUtc = new Date(Date.UTC(year, 0, 1, 0, 0, 0, 0));
+                const endUtc = new Date(Date.UTC(year + 1, 0, 1, 0, 0, 0, 0));
+                const ttlMs = 45 * 24 * 60 * 60 * 1000;
+
+                try {
+                    const rows: Array<{ user_id: string; trades_count: number | string }> =
+                        await this.tradeRepo.query(
+                            `SELECT a.user_id AS user_id, COUNT(t.id)::int AS trades_count
+                             FROM trades t
+                             INNER JOIN accounts a ON a.id = t.account_id
+                             WHERE t.status = 'CLOSED'
+                               AND t.close_time >= $1
+                               AND t.close_time < $2
+                               AND t.symbol IS NOT NULL
+                               AND TRIM(t.symbol) <> ''
+                               AND a.is_archived = false
+                               AND a.user_id IS NOT NULL
+                             GROUP BY a.user_id
+                             HAVING COUNT(t.id) >= 10
+                                AND COUNT(DISTINCT DATE(t.close_time)) >= 3`,
+                            [startUtc, endUtc],
+                        );
+
+                    let notified = 0;
+                    for (const row of rows) {
+                        const userId = String(row.user_id || '').trim();
+                        if (!userId) continue;
+                        const dedupeKey = `wrapped:notified:${year}:${userId}`;
+                        const already = await this.redisSecurity.getValue(dedupeKey).catch(() => null);
+                        if (already) continue;
+
+                        const tradesCount = Number(row.trades_count || 0);
+                        await this.alertsService.create(userId, {
+                            type: AlertType.PERFORMANCE,
+                            severity: AlertSeverity.INFO,
+                            title: `Seu Torex Wrapped ${year} está pronto`,
+                            description: `Consolidamos suas ${tradesCount} operações de ${year} em cartões visuais prontos para rever e compartilhar.`,
+                            metadata: {
+                                route: '/wrapped',
+                                year,
+                                tradesCount,
+                            },
+                        });
+                        await this.redisSecurity
+                            .setValue(dedupeKey, '1', ttlMs)
+                            .catch(() => {});
+                        notified += 1;
+                    }
+
+                    this.logger.log(
+                        `Year-end Trading Wrapped sweep complete: year=${year}, eligible=${rows.length}, notified=${notified}`,
+                    );
+                } catch (error) {
+                    this.logger.error('Failed to run notifyYearEndTradingWrapped cron', error);
+                }
+            },
+        );
+    }
 }

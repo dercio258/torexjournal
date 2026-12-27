@@ -8,6 +8,7 @@ import { PlanGuard, RequirePlan } from '../payment/plan.guard';
 import { PlanTier } from '../payment/plan-permission.service';
 import { SessionService } from './session.service';
 import { WeeklyReportService } from './weekly-report.service';
+import { TradingWrappedService } from './trading-wrapped.service';
 import { sanitizeJournalPayload } from '../common/security/input-sanitizer.util';
 import { CloudflareR2StorageService } from '../common/security/cloudflare-r2-storage.service';
 import { DigitalSignatureService } from '../common/security/digital-signature.service';
@@ -23,6 +24,7 @@ export class DashboardController {
         @Optional() private readonly weeklyReportService?: WeeklyReportService,
         @Optional() private readonly r2Storage?: CloudflareR2StorageService,
         @Optional() private readonly digitalSignature?: DigitalSignatureService,
+        @Optional() private readonly tradingWrappedService?: TradingWrappedService,
     ) { }
 
     private resolveAccountId(req: any, queryAccountId?: string): string | undefined {
@@ -595,6 +597,47 @@ export class DashboardController {
     async deleteBacktestHypothesis(@Req() req, @Param('id') id: string) {
         const userId = req.user.id || req.user.userId;
         return this.dashboardService.deleteBacktestHypothesisById(userId, id);
+    }
+
+    @Get('wrapped/status')
+    async getWrappedStatus(
+        @Req() req,
+        @Query('accountId') queryAccountId?: string,
+        @Query('tz') tz?: string,
+    ) {
+        if (!this.tradingWrappedService) {
+            throw new BadRequestException('Trading Wrapped indisponível.');
+        }
+        const userId = req.user.id || req.user.userId;
+        const accountId = this.resolveAccountId(req, queryAccountId);
+        return this.tradingWrappedService.getWrappedStatus(userId, accountId, new Date(), tz);
+    }
+
+    @Get('wrapped')
+    async getTradingWrapped(
+        @Req() req,
+        @Query('year') yearStr?: string,
+        @Query('accountId') queryAccountId?: string,
+        @Query('locale') localeParam?: string,
+        @Query('tz') tz?: string,
+    ) {
+        if (!this.tradingWrappedService) {
+            throw new BadRequestException('Trading Wrapped indisponível.');
+        }
+        const userId = req.user.id || req.user.userId;
+        const accountId = this.resolveAccountId(req, queryAccountId);
+        const parsedYear = yearStr ? parseInt(yearStr, 10) : undefined;
+        const year =
+            parsedYear && Number.isInteger(parsedYear) && parsedYear >= 2000 && parsedYear <= 2100
+                ? parsedYear
+                : undefined;
+        const locale: 'pt' | 'en' = String(localeParam || '').toLowerCase() === 'en' ? 'en' : 'pt';
+        return this.tradingWrappedService.getTradingWrapped(userId, {
+            year,
+            accountId,
+            locale,
+            tz,
+        });
     }
 }
 

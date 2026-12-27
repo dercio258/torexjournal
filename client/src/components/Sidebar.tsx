@@ -16,6 +16,7 @@ import {
     Sparkles,
     Crown,
     GraduationCap,
+    Award,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLocale } from '../context/LocaleContext';
@@ -112,6 +113,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               { to: '/trades', icon: <CandlestickChart size={15} />, label: 'Trades' },
               { to: '/journal', icon: <BookOpen size={15} />, label: 'Journal' },
               { to: '/reports', icon: <TrendingUp size={15} />, label: 'Reports' },
+              { to: '/wrapped', icon: <Award size={15} />, label: 'Wrapped' },
               { to: '/backtesting', icon: <FlaskConical size={15} />, label: 'Backtesting', basicTestBadge: true },
               { to: '/calendar', icon: <CalendarDays size={15} />, label: 'Economic Calendar', requiresPremium: true },
               { to: '/leaderboard', icon: <Trophy size={15} />, label: 'Leaderboard' },
@@ -123,6 +125,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               { to: '/trades', icon: <CandlestickChart size={15} />, label: 'Trades' },
               { to: '/journal', icon: <BookOpen size={15} />, label: 'Diário' },
               { to: '/reports', icon: <TrendingUp size={15} />, label: 'Relatórios' },
+              { to: '/wrapped', icon: <Award size={15} />, label: 'Wrapped' },
               { to: '/backtesting', icon: <FlaskConical size={15} />, label: 'Backtesting', basicTestBadge: true },
               { to: '/calendar', icon: <CalendarDays size={15} />, label: 'Calendário Econ.', requiresPremium: true },
               { to: '/leaderboard', icon: <Trophy size={15} />, label: 'Leaderboard' },

@@ -108,6 +108,7 @@ const NetworkLessonPlayer = lazy(() =>
     import('./pages/NetworkLessonPlayer').then(m => ({ default: m.NetworkLessonPlayer }))
 );
 const Reports = lazy(() => import('./pages/Reports').then(m => ({ default: m.Reports })));
+const TradingWrapped = lazy(() => import('./pages/TradingWrapped').then(m => ({ default: m.TradingWrapped })));
 const Leaderboard = lazy(() => import('./pages/Leaderboard').then(m => ({ default: m.Leaderboard })));
 
 // Lazy Add-Trades Module
@@ -633,6 +634,8 @@ function App() {
                                 <Route path="/calendar" element={<EconomicCalendar />} />
                                 <Route path="/notifications" element={<Notifications />} />
                                 <Route path="/reports" element={<Reports />} />
+                                <Route path="/wrapped" element={<TradingWrapped />} />
+                                <Route path="/wrapped/:year" element={<TradingWrapped />} />
                                 <Route path="/trades" element={<Trades />} />
                                 <Route path="/trades/:id" element={<TradeDetails />} />
                                 {/* Backtesting: hub pages share a layout; the replay terminal is full-width */}
@@ -737,7 +740,11 @@ function PwaRuntimeBridge() {
 
 function DevtoolsMount() {
     const { pathname } = useLocation();
-    if (!ReactQueryDevtoolsLazy || pathname.startsWith('/backtesting/replay')) {
+    if (
+        !ReactQueryDevtoolsLazy ||
+        pathname.startsWith('/backtesting/replay') ||
+        pathname.startsWith('/wrapped')
+    ) {
         return null;
     }
     return (

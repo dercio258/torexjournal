@@ -27,6 +27,7 @@ import { EmailModule } from '../email/email.module';
 import { NotificationsModule } from '../notifications/notifications.module';
 import { WeeklyReportService } from './weekly-report.service';
 import { RiskManagementService } from './risk-management.service';
+import { TradingWrappedService } from './trading-wrapped.service';
 import { PaymentModule } from '../payment/payment.module';
 
 @Module({
@@ -57,7 +58,8 @@ import { PaymentModule } from '../payment/payment.module';
         SessionService,
         WeeklyReportService,
         RiskManagementService,
+        TradingWrappedService,
     ],
-    exports: [DashboardService, JournalService, SessionService],
+    exports: [DashboardService, JournalService, SessionService, TradingWrappedService],
 })
 export class DashboardModule {}

@@ -19,6 +19,7 @@ export const MainLayout = () => {
     const isBacktestPage = location.pathname.includes('/replay/');
     const isTorexAiPage = location.pathname.startsWith('/torex-ai');
     const isJournalPage = location.pathname.startsWith('/journal');
+    const isWrappedPage = location.pathname.startsWith('/wrapped');
     const showOnboarding = !isLoading && user && user.onboardingCompleted === false;
     const [isPlansModalOpen, setIsPlansModalOpen] = useState(false);
     const [isGuideOpen, setIsGuideOpen] = useState(false);
@@ -31,6 +32,7 @@ export const MainLayout = () => {
         }
     });
     const [isBacktestFullscreen, setIsBacktestFullscreen] = useState(false);
+    const isFullscreenMode = isBacktestFullscreen || isWrappedPage;
 
     const toggleDesktopCollapse = () => {
         setIsDesktopCollapsed(prev => {
@@ -109,13 +111,13 @@ export const MainLayout = () => {
                     isOpen={isGuideOpen}
                     onClose={() => setIsGuideOpen(false)}
                     onRequestOpen={() => setIsGuideOpen(true)}
-                    isBlocked={isPlansModalOpen || Boolean(showOnboarding) || isBacktestFullscreen}
+                    isBlocked={isPlansModalOpen || Boolean(showOnboarding) || isFullscreenMode}
                     onEnsureSidebarExpanded={() => setIsDesktopCollapsed(false)}
                 />
                 <AccountManagerModal />
 
                 {/* Backdrop for drawer (mobile or when collapsed on /backtest) */}
-                {!isBacktestFullscreen && isSidebarOpen && (
+                {!isFullscreenMode && isSidebarOpen && (
                     <div
                         className={`${isBacktestPage ? '' : 'md:hidden '}fixed inset-0 bg-canvas/75 backdrop-blur-sm z-[70]`}
                         onClick={() => setIsSidebarOpen(false)}
@@ -123,7 +125,7 @@ export const MainLayout = () => {
                 )}
 
                 {/* Sidebar Wrapper: completely hidden when in fullscreen or collapsed on /backtest */}
-                {!isBacktestFullscreen && (
+                {!isFullscreenMode && (
                     <div
                         className={
                             isBacktestPage
@@ -141,7 +143,7 @@ export const MainLayout = () => {
 
                 <main className="flex-1 flex flex-col min-h-0 overflow-hidden relative">
                     {/* Desktop: Header hidden on /backtesting/replay; Mobile: keep Header accessible */}
-                    {!isBacktestFullscreen && (
+                    {!isFullscreenMode && (
                         <div className={isBacktestPage ? 'md:hidden' : ''}>
                             <Header
                                 onOpenSidebar={() => setIsSidebarOpen(prev => !prev)}
@@ -149,11 +151,11 @@ export const MainLayout = () => {
                             />
                         </div>
                     )}
-                    {!isBacktestFullscreen && <OfflinePlanBanner />}
+                    {!isFullscreenMode && <OfflinePlanBanner />}
 
                     <div
                         className={`flex-1 min-h-0 scroll-smooth ${
-                            isBacktestFullscreen || isBacktestPage || isTorexAiPage
+                            isFullscreenMode || isBacktestPage || isTorexAiPage
                                 ? 'p-0 overflow-hidden'
                                 : isJournalPage
                                 ? 'p-3 sm:p-4 lg:px-5 lg:py-4 pb-24 md:pb-4 overflow-y-auto lg:overflow-hidden'
@@ -162,7 +164,7 @@ export const MainLayout = () => {
                     >
                         <div
                             className={`w-full mx-auto ${
-                                isBacktestFullscreen || isBacktestPage || isTorexAiPage
+                                isFullscreenMode || isBacktestPage || isTorexAiPage
                                     ? 'max-w-full h-full'
                                     : isJournalPage
                                     ? 'max-w-[1680px] space-y-3 lg:space-y-0 lg:h-full lg:min-h-0 lg:flex lg:flex-col'
@@ -179,7 +181,7 @@ export const MainLayout = () => {
                         </div>
                     </div>
 
-                    {!isBacktestFullscreen && <MobileBottomDock />}
+                    {!isFullscreenMode && <MobileBottomDock />}
                 </main>
             </div>
         </DashboardFilterProvider>

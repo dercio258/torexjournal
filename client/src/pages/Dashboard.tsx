@@ -38,6 +38,7 @@ import { IdleAccountWarningBanner } from '../components/dashboard/IdleAccountWar
 import { DashboardAppInstallCard } from '../components/pwa/DashboardAppInstallCard';
 import { PlanRenewalBannerCard } from '../components/subscription/PlanRenewalBannerCard';
 import { InviteFriendBanner } from '../components/dashboard/InviteFriendBanner';
+import { TradingWrappedBanner } from '../components/wrapped/TradingWrappedBanner';
 import { TrialCelebrationModal } from '../components/subscription/TrialCelebrationModal';
 import { Skeleton } from '../components/ui/Skeleton';
 import { DashboardEn } from './DashboardEn';
@@ -267,6 +268,8 @@ const DashboardPt = () => {
                     locale="pt"
                 />
             )}
+
+            <TradingWrappedBanner locale="pt" />
 
             <InviteFriendBanner locale="pt" />
 

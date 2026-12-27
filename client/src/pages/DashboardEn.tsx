@@ -36,6 +36,7 @@ import { Skeleton } from '../components/ui/Skeleton';
 import { DashboardAppInstallCard } from '../components/pwa/DashboardAppInstallCard';
 import { PlanRenewalBannerCard } from '../components/subscription/PlanRenewalBannerCard';
 import { InviteFriendBanner } from '../components/dashboard/InviteFriendBanner';
+import { TradingWrappedBanner } from '../components/wrapped/TradingWrappedBanner';
 import api from '../api';
 
 /**
@@ -225,6 +226,8 @@ export const DashboardEn = () => {
                     locale="en"
                 />
             )}
+
+            <TradingWrappedBanner locale="en" />
 
             <InviteFriendBanner locale="en" />
 
