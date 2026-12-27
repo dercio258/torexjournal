@@ -79,6 +79,14 @@ export class AdminVerifyChallengeDto {
     otp: string;
 }
 
+export class AdminGoogleExchangeDto {
+    @Transform(trimString)
+    @IsString()
+    @MinLength(16)
+    @MaxLength(256)
+    code: string;
+}
+
 export class ToggleTrialCampaignDto {
     @IsBoolean()
     enabled: boolean;

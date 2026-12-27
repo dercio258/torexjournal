@@ -361,7 +361,7 @@ describe('Admin Authentication Flow', () => {
         ).rejects.toThrow(ForbiddenException);
     });
 
-    it('completes Google-only admin login + OTP challenge, rejects unauthorized Google accounts, prevents replay, and routes adm.* state in GoogleOauthGuard', async () => {
+    it('completes Google-only admin login directly without OTP via single-use exchange code, rejects unauthorized Google accounts, prevents replay, and routes adm.* state in GoogleOauthGuard', async () => {
         const configService = makeConfig({
             NODE_ENV: 'test',
             JWT_SECRET: 'user_jwt_secret_for_admin_google_32_chars',
@@ -440,7 +440,7 @@ describe('Admin Authentication Flow', () => {
         expect(allowed).toBe(true);
         expect(callbackReq.isAdminOAuthCallback).toBe(true);
 
-        // 3. Authorized Google profile -> OTP issued and 302 to /admin/login?challenge=...
+        // 3. Authorized Google profile -> NO OTP sent, 302 to /admin/login?oauthCode=...
         jest.spyOn(service, 'exchangeCodeForGoogleProfile').mockResolvedValueOnce({
             email: 'torxjournal@gmail.com',
             emailVerified: true,
@@ -449,11 +449,14 @@ describe('Admin Authentication Flow', () => {
         });
         const cbReply = makeReply();
         await service.handleGoogleCallback(callbackReq, cbReply);
+        expect(emailProducer.enqueue).not.toHaveBeenCalled();
         expect(cbReply.statusCode).toBe(302);
         const cbLocation = new URL(cbReply.headers['location']);
         expect(cbLocation.pathname).toBe('/admin/login');
-        const challengeId = cbLocation.searchParams.get('challenge') || '';
-        expect(challengeId.length).toBeGreaterThanOrEqual(16);
+        expect(cbLocation.searchParams.get('challenge')).toBeNull();
+        expect(cbLocation.searchParams.get('token')).toBeNull();
+        const oauthCode = cbLocation.searchParams.get('oauthCode') || '';
+        expect(oauthCode.length).toBeGreaterThanOrEqual(16);
 
         // Replay of the same adm.* state must fail with invalid_state
         const replayReply = makeReply();
@@ -489,23 +492,16 @@ describe('Admin Authentication Flow', () => {
             'not_authorized',
         );
 
-        // 5. Challenge info exposes masked email and role without leaking secrets
-        const info = await service.getChallengeInfo(challengeId);
-        expect(info.valid).toBe(true);
-        expect(info.adminType).toBe('SUPER_ADMIN');
-        expect(info.maskedEmail).toContain('***');
-
-        // 6. Verify OTP issues valid admin JWT passing AdminAuthGuard; replay fails
-        const sentOtp = emailProducer.enqueue.mock.calls[0][2].otp;
+        // 5. Exchange single-use oauthCode -> sets cookie and issues valid admin JWT passing AdminAuthGuard
         const verifyReply = makeReply();
-        const verifyRes = await service.verifyChallengeOtp(
-            challengeId,
-            sentOtp,
+        const verifyRes = await service.exchangeGoogleSession(
+            oauthCode,
             { ip: '127.0.0.1', protocol: 'https', headers: {} },
             verifyReply,
         );
         expect(verifyRes.success).toBe(true);
         expect(verifyRes.user.adminType).toBe('SUPER_ADMIN');
+        expect(verifyReply.headers['set-cookie']).toBeDefined();
 
         const guard = new AdminAuthGuard(jwtService, configService, redisSecurity);
         const adminReq: any = {
@@ -518,11 +514,12 @@ describe('Admin Authentication Flow', () => {
             guard.canActivate({ switchToHttp: () => ({ getRequest: () => adminReq }) } as any),
         ).resolves.toBe(true);
         expect(adminReq.admin?.adminType).toBe('SUPER_ADMIN');
+        expect(adminReq.admin?.authMethod).toBe('google');
 
+        // Replaying the same oauthCode must fail
         await expect(
-            service.verifyChallengeOtp(
-                challengeId,
-                sentOtp,
+            service.exchangeGoogleSession(
+                oauthCode,
                 { ip: '127.0.0.1', protocol: 'https', headers: {} },
                 makeReply(),
             ),

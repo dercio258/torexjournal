@@ -308,11 +308,14 @@ export class Mt5WorkerService implements OnModuleInit, OnModuleDestroy {
             return `HFMarkets${reg}-${kind}${rawNum > 1 ? rawNum : ''}`;
         }
 
-        const icmMatch = lower.match(/^icmarkets(sc|eu|au)[\s_-]*(mt5|demo)(?:[\s_-]*(\d+))?$/);
+        const icmMatch = lower.match(/^ic[\s_-]*markets(?:[\s_-]*(sc|eu|au|international))?[\s_-]*(mt5|demo|live)(?:[\s_-]*(\d+))?$/);
         if (icmMatch) {
-            const reg = icmMatch[1].toUpperCase();
-            if (icmMatch[2] === 'demo') return `ICMarkets${reg}-Demo`;
+            const regRaw = icmMatch[1] || '';
+            const reg = regRaw === 'international' ? 'International' : regRaw.toUpperCase();
+            const kind = icmMatch[2];
             const rawNum = icmMatch[3] ? parseInt(icmMatch[3], 10) : 0;
+            if (kind === 'demo') return `ICMarkets${reg}-Demo`;
+            if (kind === 'live') return rawNum > 1 ? `ICMarkets${reg}-Live-${rawNum}` : `ICMarkets${reg}-Live`;
             return rawNum > 1 ? `ICMarkets${reg}-MT5-${rawNum}` : `ICMarkets${reg}-MT5`;
         }
 

@@ -983,5 +983,46 @@ class TestProductionLogBugFixes(unittest.TestCase):
                 settings.data_dir = orig_data_dir
 
 
+class TestICMarketsBrokerDiscovery(unittest.TestCase):
+    def test_ic_markets_search_queries_prioritize_legal_entities(self):
+        from core.broker_discovery import build_broker_search_queries, DEFAULT_PREWARM_BROKERS
+
+        sc_queries = build_broker_search_queries("ICMarketsSC-MT5-8")
+        self.assertEqual(sc_queries[0], "Raw Trading Ltd")
+        self.assertIn("Raw Trading", sc_queries)
+        self.assertIn("IC Markets", sc_queries)
+
+        au_queries = build_broker_search_queries("ICMarketsAU-MT5-2")
+        self.assertEqual(au_queries[0], "International Capital Markets")
+
+        eu_queries = build_broker_search_queries("ICMarketsEU-MT5-3")
+        self.assertEqual(eu_queries[0], "IC Markets (EU)")
+
+        intl_queries = build_broker_search_queries("ICMarketsInternational-MT5-2")
+        self.assertEqual(intl_queries[0], "Raw Trading Ltd")
+        self.assertIn("IC Markets International", intl_queries)
+        self.assertIn("IC Markets", intl_queries)
+
+        legacy_queries = build_broker_search_queries("ICMarkets-MT5")
+        self.assertEqual(
+            legacy_queries,
+            ["Raw Trading Ltd", "IC Markets", "International Capital Markets", "IC Markets (EU)"],
+        )
+
+        raw_queries = build_broker_search_queries("RawTrading-MT5")
+        self.assertEqual(raw_queries[0], "Raw Trading Ltd")
+        self.assertIn("Raw Trading", raw_queries)
+        self.assertIn("IC Markets", raw_queries)
+
+        general_queries = build_broker_search_queries("IC Markets")
+        self.assertEqual(
+            general_queries,
+            ["Raw Trading Ltd", "IC Markets", "International Capital Markets", "IC Markets (EU)"],
+        )
+
+        for entity in ("Raw Trading Ltd", "IC Markets", "IC Markets (EU)", "International Capital Markets"):
+            self.assertIn(entity, DEFAULT_PREWARM_BROKERS)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

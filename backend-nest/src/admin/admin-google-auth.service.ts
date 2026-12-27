@@ -1,5 +1,4 @@
 import {
-    ForbiddenException,
     Injectable,
     Logger,
     Optional,
@@ -7,24 +6,17 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { JwtService } from '@nestjs/jwt';
-import { createHmac, randomBytes, randomInt, randomUUID } from 'crypto';
+import { createHmac, randomBytes, randomUUID } from 'crypto';
 import type { FastifyReply } from 'fastify';
 import {
     extractTrustedClientIp,
     getAdminJwtSecret,
     getAdminOAuthStateSecret,
-    getAdminOtpSecret,
     isRequestHttps,
     timingSafeEqualStr,
 } from '../common/security/security.config';
 import { setAdminSessionCookie } from '../common/security/cookie-security.util';
 import { RedisSecurityService } from '../common/security/redis-security.service';
-import {
-    buildAdminOtpKey,
-    hashDomainOtp,
-    verifyDomainOtp,
-} from '../common/security/otp-security.util';
-import { maskEmailAddress } from '../common/security/payload-envelope.util';
 import { extractCookieValue } from '../auth/oauth-state.util';
 import { EmailProducerService } from '../email/email-producer.service';
 import { EmailService } from '../email/email.service';
@@ -34,11 +26,10 @@ import {
     readConfiguredEnvAdminAccounts,
     ResolvedAdminIdentity,
 } from './admin-accounts.service';
-import type { AdminRoleType } from './entities/admin-account.entity';
 
 export const ADMIN_OAUTH_STATE_COOKIE_NAME = 'torex_admin_oauth_state';
 const ADMIN_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
-const ADMIN_OTP_TTL_MS = 5 * 60 * 1000;
+const ADMIN_OAUTH_EXCHANGE_TTL_MS = 60 * 1000;
 
 const PLACEHOLDER_VALUES = new Set([
     'dummy_google_client_id',
@@ -138,15 +129,6 @@ export class AdminGoogleAuthService {
         if (configured) return configured;
         const isProd = this.readEnv(['NODE_ENV']).toLowerCase() === 'production';
         return isProd ? 'https://torexjournal.com' : 'http://localhost:5173';
-    }
-
-    private resolveAdminOtpRecipient(): string {
-        const raw = this.readEnv(['ADMIN_OTP_EMAIL'])
-            .replace(/\r/g, '')
-            .replace(/^["']|["']$/g, '')
-            .toLowerCase();
-        if (raw && raw.includes('@')) return raw;
-        return 'torxjournal@gmail.com';
     }
 
     isAdminGoogleOAuthConfigured(): boolean {
@@ -368,43 +350,9 @@ export class AdminGoogleAuthService {
             return this.redirectToAdminLogin(res, { oauthError: 'not_authorized' });
         }
 
-        const otp = randomInt(100000, 1000000).toString();
-        const adminOtpKey = buildAdminOtpKey('ADMIN_LOGIN', identity.email);
-        const adminOtpHash = hashDomainOtp({
-            domain: 'admin',
-            purpose: 'ADMIN_LOGIN',
-            subject: identity.email,
-            otp,
-            secret: getAdminOtpSecret(this.configService),
-        });
-        await this.redisSecurity.setValue(adminOtpKey, adminOtpHash, ADMIN_OTP_TTL_MS);
-        await this.redisSecurity.deleteKey(`admin:otp:fail:${identity.email}`);
-
-        const otpRecipient = this.resolveAdminOtpRecipient();
-        const otpPayload = {
-            otp,
-            expiresInMinutes: 5,
-            purpose: 'ADMIN_LOGIN' as const,
-            adminType: identity.adminType,
-            userName: `${identity.name} (${identity.email} · ${identity.adminType})`,
-        };
-        const enqueued = await this.emailProducer
-            .enqueue(otpRecipient, 'OTP_CODE', otpPayload)
-            .catch(() => false);
-        if (!enqueued && this.emailService) {
-            const sentDirect = await this.emailService
-                .sendTemplatedEmail(otpRecipient, 'OTP_CODE', otpPayload, { throwOnError: false })
-                .catch(() => false);
-            if (!sentDirect) {
-                this.logger.error(
-                    '[AdminGoogleAuth] Falha ao enviar OTP administrativo após login Google.',
-                );
-            }
-        }
-
-        const challengeId = randomBytes(24).toString('base64url');
+        const exchangeCode = randomBytes(24).toString('base64url');
         await this.redisSecurity.setValue(
-            `admin:oauth:otp_challenge:${challengeId}`,
+            `admin:oauth:exchange:${exchangeCode}`,
             JSON.stringify({
                 id: identity.id,
                 email: identity.email,
@@ -412,119 +360,45 @@ export class AdminGoogleAuthService {
                 adminType: identity.adminType,
                 source: identity.source,
             }),
-            ADMIN_OTP_TTL_MS,
+            ADMIN_OAUTH_EXCHANGE_TTL_MS,
         );
 
         void this.adminAuditService?.record({
             adminEmail: identity.email,
-            action: 'ADMIN_GOOGLE_OTP_ISSUED',
+            action: 'ADMIN_GOOGLE_EXCHANGE_ISSUED',
             targetType: 'auth',
             ip: clientIp,
             details: { adminType: identity.adminType, source: identity.source },
         });
 
-        return this.redirectToAdminLogin(res, { challenge: challengeId });
+        return this.redirectToAdminLogin(res, { oauthCode: exchangeCode });
     }
 
-    async getChallengeInfo(challengeId: string) {
-        const cleanId = String(challengeId || '').trim();
-        if (!cleanId || cleanId.length < 16) {
-            throw new UnauthorizedException('Desafio de verificação inválido.');
-        }
-
-        const raw = await this.redisSecurity.getValue(`admin:oauth:otp_challenge:${cleanId}`);
-        if (!raw) {
-            throw new UnauthorizedException(
-                'Sessão de verificação expirada. Inicie o login com Google novamente.',
-            );
-        }
-
-        let data: { email: string; name: string; adminType: AdminRoleType };
-        try {
-            data = JSON.parse(raw);
-        } catch {
-            throw new UnauthorizedException('Desafio de verificação inválido.');
-        }
-
-        return {
-            valid: true,
-            maskedEmail: maskEmailAddress(data.email),
-            name: data.name,
-            adminType: data.adminType,
-        };
-    }
-
-    async verifyChallengeOtp(
-        challengeId: string,
-        otp: string,
+    async exchangeGoogleSession(
+        code: string,
         req: any,
         res: FastifyReply,
     ) {
-        const cleanId = String(challengeId || '').trim();
-        const challengeKey = `admin:oauth:otp_challenge:${cleanId}`;
-        const raw = await this.redisSecurity.getValue(challengeKey);
-        if (!raw) {
+        const cleanCode = String(code || '').trim();
+        if (!cleanCode || cleanCode.length < 16) {
+            throw new UnauthorizedException('Código de autenticação inválido ou expirado.');
+        }
+
+        const consumedRaw = await this.redisSecurity.consumeOnce(
+            `admin:oauth:exchange:${cleanCode}`,
+        );
+        if (!consumedRaw) {
             throw new UnauthorizedException(
-                'Sessão de verificação expirada. Faça login com Google novamente.',
+                'Sessão Google expirada ou já utilizada. Faça login com Google novamente.',
             );
         }
 
         let identity: ResolvedAdminIdentity;
         try {
-            identity = JSON.parse(raw);
+            identity = JSON.parse(consumedRaw);
         } catch {
-            throw new UnauthorizedException('Desafio de verificação inválido.');
+            throw new UnauthorizedException('Código de autenticação inválido ou expirado.');
         }
-
-        const adminOtpKey = buildAdminOtpKey('ADMIN_LOGIN', identity.email);
-        const otpFailKey = `admin:otp:fail:${identity.email}`;
-        const currentFails = Number((await this.redisSecurity.getValue(otpFailKey)) || '0');
-        if (currentFails >= 5) {
-            await this.redisSecurity.deleteKey(adminOtpKey);
-            await this.redisSecurity.deleteKey(challengeKey);
-            throw new ForbiddenException(
-                'Código invalidado por excesso de tentativas. Faça login com Google novamente.',
-            );
-        }
-
-        const adminOtpSecret = getAdminOtpSecret(this.configService);
-        const storedOtp = await this.redisSecurity.getValue(adminOtpKey);
-        const submittedOtp = String(otp || '').trim();
-        const isValid = verifyDomainOtp({
-            storedValue: storedOtp,
-            domain: 'admin',
-            purpose: 'ADMIN_LOGIN',
-            subject: identity.email,
-            candidateOtp: submittedOtp,
-            secret: adminOtpSecret,
-        });
-
-        if (!isValid) {
-            const { count } = await this.redisSecurity.incrementWithWindow(otpFailKey, ADMIN_OTP_TTL_MS);
-            if (count >= 5) {
-                await this.redisSecurity.deleteKey(adminOtpKey);
-                await this.redisSecurity.deleteKey(challengeKey);
-            }
-            throw new UnauthorizedException('Código de verificação inválido ou expirado.');
-        }
-
-        const consumedOtp = await this.redisSecurity.consumeOnce(adminOtpKey);
-        const consumedChallenge = await this.redisSecurity.consumeOnce(challengeKey);
-        if (
-            !consumedOtp ||
-            !consumedChallenge ||
-            !verifyDomainOtp({
-                storedValue: consumedOtp,
-                domain: 'admin',
-                purpose: 'ADMIN_LOGIN',
-                subject: identity.email,
-                candidateOtp: submittedOtp,
-                secret: adminOtpSecret,
-            })
-        ) {
-            throw new UnauthorizedException('Código já utilizado ou expirado.');
-        }
-        await this.redisSecurity.deleteKey(otpFailKey);
 
         if (identity.id) {
             void this.adminAccountsService?.markLastLogin(identity.id);
@@ -539,8 +413,7 @@ export class AdminGoogleAuthService {
                 role: 'admin',
                 isAdmin: true,
                 adminType: identity.adminType,
-                otpVerified: true,
-                authMethod: 'google_otp',
+                authMethod: 'google',
                 tokenDomain: 'admin',
                 aud: 'torex:admin',
                 jti,
@@ -558,7 +431,7 @@ export class AdminGoogleAuthService {
             details: {
                 adminType: identity.adminType,
                 source: identity.source,
-                authMethod: 'google_otp',
+                authMethod: 'google',
             },
         });
 

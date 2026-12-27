@@ -83,7 +83,7 @@ export class MailGateway implements OnGatewayConnection, OnGatewayDisconnect {
                 !email ||
                 payload.role !== 'admin' ||
                 !payload.isAdmin ||
-                payload.otpVerified !== true ||
+                (payload.otpVerified !== true && payload.authMethod !== 'google') ||
                 payload.isTwoFactorPending === true ||
                 (payload.tokenDomain && payload.tokenDomain !== 'admin') ||
                 (payload.aud && payload.aud !== 'torex:admin')

@@ -66,7 +66,7 @@ import { RedisSecurityService } from '../common/security/redis-security.service'
 import { TurnstileService } from '../common/security/turnstile.service';
 import {
     AdminLoginDto,
-    AdminVerifyChallengeDto,
+    AdminGoogleExchangeDto,
     AdminVerifyOtpDto,
     ToggleTrialCampaignDto,
     AdjustUserSubscriptionDto,
@@ -214,25 +214,16 @@ export class AdminController {
     }
 
     @Throttle({ default: { limit: 15, ttl: 60000 } })
-    @Get('auth/google/challenge/:challengeId')
-    async adminGoogleChallengeInfo(@Param('challengeId') challengeId: string) {
-        if (!this.adminGoogleAuthService) {
-            throw new BadRequestException('Autenticação Google administrativa indisponível.');
-        }
-        return this.adminGoogleAuthService.getChallengeInfo(challengeId);
-    }
-
-    @Throttle({ default: { limit: 5, ttl: 60000 } })
-    @Post('auth/verify-challenge')
-    async adminVerifyChallenge(
-        @Body() body: AdminVerifyChallengeDto,
+    @Post('auth/google/exchange')
+    async adminGoogleExchange(
+        @Body() body: AdminGoogleExchangeDto,
         @Req() req: any,
         @Res({ passthrough: true }) res: FastifyReply,
     ) {
         if (!this.adminGoogleAuthService) {
             throw new BadRequestException('Autenticação Google administrativa indisponível.');
         }
-        return this.adminGoogleAuthService.verifyChallengeOtp(body.challengeId, body.otp, req, res);
+        return this.adminGoogleAuthService.exchangeGoogleSession(body.code, req, res);
     }
 
     @Throttle({ default: { limit: 5, ttl: 60000 } })

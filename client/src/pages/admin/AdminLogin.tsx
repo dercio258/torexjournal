@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
-import { ArrowLeft, Key, Loader2, Mail, Moon, ShieldCheck, Sun, Eye } from 'lucide-react';
+import { ArrowLeft, Loader2, Moon, ShieldCheck, Sun } from 'lucide-react';
 import { Card } from '../../components/ui/Card';
-import { Button } from '../../components/ui/Button';
 import { useTheme } from '../../context/ThemeContext';
 import api from '../../api';
 import { AdminRoleType, isValidAdminToken } from '../../lib/adminAuth';
@@ -37,22 +36,12 @@ const OAUTH_ERROR_MESSAGES: Record<string, string> = {
     google_failed: 'Não foi possível concluir a autenticação com Google. Tente novamente.',
 };
 
-interface ChallengeMeta {
-    maskedEmail: string;
-    name: string;
-    adminType: AdminRoleType;
-}
-
 export const AdminLogin = () => {
     const navigate = useNavigate();
     const [searchParams] = useSearchParams();
     const { theme, toggleTheme } = useTheme();
 
-    const [challengeId, setChallengeId] = useState<string | null>(null);
-    const [challengeMeta, setChallengeMeta] = useState<ChallengeMeta | null>(null);
-    const [loadingChallenge, setLoadingChallenge] = useState(false);
-    const [otp, setOtp] = useState('');
-    const [isVerifying, setIsVerifying] = useState(false);
+    const [isExchanging, setIsExchanging] = useState(false);
     const [error, setError] = useState('');
 
     useEffect(() => {
@@ -63,9 +52,9 @@ export const AdminLogin = () => {
 
     useEffect(() => {
         const oauthError = searchParams.get('oauthError');
-        const incomingChallenge = searchParams.get('challenge');
+        const incomingCode = searchParams.get('oauthCode');
 
-        if (!oauthError && !incomingChallenge) return;
+        if (!oauthError && !incomingCode) return;
 
         window.history.replaceState({}, document.title, window.location.pathname);
 
@@ -74,91 +63,33 @@ export const AdminLogin = () => {
             return;
         }
 
-        if (incomingChallenge) {
-            setChallengeId(incomingChallenge);
-            setLoadingChallenge(true);
+        if (incomingCode) {
+            setIsExchanging(true);
             setError('');
-            api.get(`/admin/auth/google/challenge/${encodeURIComponent(incomingChallenge)}`)
+            api.post('/admin/auth/google/exchange', { code: incomingCode })
                 .then((res) => {
-                    if (res.data?.valid) {
-                        setChallengeMeta({
-                            maskedEmail: String(res.data.maskedEmail || ''),
-                            name: String(res.data.name || ''),
-                            adminType: res.data.adminType || 'AUDITOR',
+                    if (res.data?.success && res.data?.token) {
+                        localStorage.setItem('adminToken', res.data.token);
+                        const resolvedType: AdminRoleType =
+                            res.data?.user?.adminType || 'SUPER_ADMIN';
+                        navigate(resolvedType === 'AGENT' ? '/admin/mail' : '/admin/dashboard', {
+                            replace: true,
                         });
                     } else {
-                        setChallengeId(null);
-                        setError('Sessão de verificação expirada. Autentique novamente com Google.');
+                        setError('Não foi possível concluir a autenticação com Google.');
                     }
                 })
                 .catch((err: any) => {
-                    setChallengeId(null);
                     setError(
                         err?.response?.data?.message ||
-                            'Sessão de verificação expirada. Autentique novamente com Google.',
+                            'Sessão Google expirada. Autentique novamente com Google.',
                     );
                 })
                 .finally(() => {
-                    setLoadingChallenge(false);
+                    setIsExchanging(false);
                 });
         }
-    }, [searchParams]);
-
-    const handleVerifyOtp = async (e: React.FormEvent) => {
-        e.preventDefault();
-        if (!challengeId || otp.length !== 6) return;
-        setError('');
-        setIsVerifying(true);
-
-        try {
-            const res = await api.post('/admin/auth/verify-challenge', {
-                challengeId,
-                otp,
-            });
-
-            if (res.data?.success && res.data?.token) {
-                localStorage.setItem('adminToken', res.data.token);
-                const resolvedType: AdminRoleType =
-                    res.data?.user?.adminType || challengeMeta?.adminType || 'SUPER_ADMIN';
-                navigate(resolvedType === 'AGENT' ? '/admin/mail' : '/admin/dashboard', {
-                    replace: true,
-                });
-            } else {
-                setError('Verificação falhou. Token não recebido.');
-            }
-        } catch (err: any) {
-            setError(err?.response?.data?.message || 'Código de verificação inválido ou expirado.');
-        } finally {
-            setIsVerifying(false);
-        }
-    };
-
-    const renderRoleBadge = (role: AdminRoleType) => {
-        if (role === 'AUDITOR') {
-            return (
-                <>
-                    <Eye className="h-3.5 w-3.5 text-amber-500" />
-                    <span>Auditor · Somente Leitura</span>
-                </>
-            );
-        }
-        if (role === 'AGENT') {
-            return (
-                <>
-                    <Mail className="h-3.5 w-3.5 text-emerald-500" />
-                    <span>Atendente · Central de E-mails</span>
-                </>
-            );
-        }
-        return (
-            <>
-                <ShieldCheck className="h-3.5 w-3.5 text-accent-fg" />
-                <span>Super Admin · Acesso Total</span>
-            </>
-        );
-    };
-
-    const showOtpStep = Boolean(challengeId);
+    }, [searchParams, navigate]);
 
     return (
         <div className="min-h-screen bg-canvas text-fg flex flex-col justify-between p-4 sm:p-6">
@@ -186,7 +117,12 @@ export const AdminLogin = () => {
                         className="pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-accent/60 to-transparent"
                     />
 
-                    {!showOtpStep ? (
+                    {isExchanging ? (
+                        <div className="py-10 flex flex-col items-center gap-3 text-fg-muted text-sm">
+                            <Loader2 className="h-6 w-6 animate-spin text-accent-fg" />
+                            <span>A validar sessão Google...</span>
+                        </div>
+                    ) : (
                         <>
                             <div className="text-center mb-7">
                                 <div className="inline-flex h-12 w-12 items-center justify-center bg-accent/15 border border-accent/25 text-accent-fg rounded-2xl mb-4">
@@ -196,7 +132,7 @@ export const AdminLogin = () => {
                                     Torex Command Center
                                 </h1>
                                 <p className="text-fg-muted text-sm mt-1.5">
-                                    Acesso restrito a contas Google autorizadas com confirmação OTP
+                                    Acesso restrito a contas Google autorizadas
                                 </p>
                             </div>
 
@@ -217,93 +153,13 @@ export const AdminLogin = () => {
 
                                 <div className="rounded-xl border border-line bg-canvas/60 p-3.5 text-xs text-fg-muted leading-relaxed">
                                     <p className="font-semibold text-fg mb-1">
-                                        Autenticação exclusiva em 2 etapas
+                                        Autenticação direta via Google
                                     </p>
                                     <p>
-                                        Após validar a sua conta Google autorizada, enviamos um código OTP de 6 dígitos para o e-mail administrativo de segurança.
+                                        Faça login com a sua conta Google administrativa autorizada para aceder diretamente ao painel.
                                     </p>
                                 </div>
                             </div>
-                        </>
-                    ) : loadingChallenge ? (
-                        <div className="py-10 flex flex-col items-center gap-3 text-fg-muted text-sm">
-                            <Loader2 className="h-6 w-6 animate-spin text-accent-fg" />
-                            <span>A validar sessão Google...</span>
-                        </div>
-                    ) : (
-                        <>
-                            <div className="text-center mb-6">
-                                <div className="inline-flex h-12 w-12 items-center justify-center bg-accent/15 border border-accent/25 text-accent-fg rounded-2xl mb-4">
-                                    <Key className="w-6 h-6" />
-                                </div>
-                                <h1 className="text-2xl font-bold tracking-tight text-fg">
-                                    Confirmação OTP
-                                </h1>
-                                <p className="text-fg-muted text-sm mt-1">
-                                    Digite o código de 6 dígitos enviado para o e-mail administrativo.
-                                </p>
-                                {challengeMeta && (
-                                    <div className="mt-3 flex flex-col items-center gap-1.5">
-                                        <span className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface-2 px-3 py-1 text-[11px] font-semibold text-fg">
-                                            {renderRoleBadge(challengeMeta.adminType)}
-                                        </span>
-                                        {challengeMeta.maskedEmail && (
-                                            <span className="text-[11px] text-fg-subtle">
-                                                Conta Google: {challengeMeta.maskedEmail}
-                                            </span>
-                                        )}
-                                    </div>
-                                )}
-                            </div>
-
-                            {error && (
-                                <div className="bg-rose-500/10 border border-rose-500/25 text-danger-fg p-3 rounded-xl mb-5 text-xs sm:text-sm text-center">
-                                    {error}
-                                </div>
-                            )}
-
-                            <form onSubmit={handleVerifyOtp} className="space-y-4">
-                                <div>
-                                    <label className="block text-xs font-semibold uppercase tracking-wider text-fg-muted mb-1.5 text-center">
-                                        Código de Verificação
-                                    </label>
-                                    <input
-                                        type="text"
-                                        inputMode="numeric"
-                                        maxLength={6}
-                                        autoFocus
-                                        value={otp}
-                                        onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                                        className="w-full bg-canvas border border-line rounded-xl px-4 py-3 text-center text-2xl tracking-[0.35em] font-bold text-fg focus:outline-none focus:border-accent transition-colors"
-                                        placeholder="000000"
-                                        required
-                                    />
-                                </div>
-
-                                <Button
-                                    variant="brand"
-                                    size="lg"
-                                    fullWidth
-                                    isLoading={isVerifying}
-                                    disabled={otp.length !== 6}
-                                    type="submit"
-                                >
-                                    Validar & Acessar Painel
-                                </Button>
-
-                                <button
-                                    type="button"
-                                    onClick={() => {
-                                        setChallengeId(null);
-                                        setChallengeMeta(null);
-                                        setOtp('');
-                                        setError('');
-                                    }}
-                                    className="w-full flex items-center justify-center gap-2 text-fg-muted hover:text-fg transition-colors text-xs sm:text-sm pt-2"
-                                >
-                                    <ArrowLeft className="w-4 h-4" /> Voltar e escolher outra conta Google
-                                </button>
-                            </form>
                         </>
                     )}
                 </Card>

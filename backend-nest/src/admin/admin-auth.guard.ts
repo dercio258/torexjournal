@@ -153,7 +153,8 @@ export class AdminAuthGuard implements CanActivate {
                 throw new UnauthorizedException('Acesso não autorizado para administradores');
             }
 
-            if (payload.otpVerified !== true) {
+            const isGoogleDirectAuth = payload.authMethod === 'google';
+            if (payload.otpVerified !== true && !isGoogleDirectAuth) {
                 throw new UnauthorizedException('Sessão administrativa sem verificação OTP válida.');
             }
 
