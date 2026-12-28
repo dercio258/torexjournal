@@ -128,9 +128,9 @@ export const WrappedCardCanvas = forwardRef<HTMLDivElement, WrappedCardCanvasPro
         const height = isStory ? 640 : 500;
 
         // Strict Instagram / WhatsApp Stories safe zones (scaled 1/3 from 1080×1920)
-        // Top ~76px (~228px @1920), Bottom ~88px (~264px @1920)
-        const padTop = isStory ? 76 : 26;
-        const padBottom = isStory ? 88 : 24;
+        // Top ~72px (~216px @1920), Bottom ~82px (~246px @1920)
+        const padTop = isStory ? 72 : 24;
+        const padBottom = isStory ? 82 : 22;
         const padX = isStory ? 26 : 28;
 
         const pfDisplay = formatPf(report.overview.profitFactor, report.overview.grossLoss);
@@ -201,9 +201,9 @@ export const WrappedCardCanvas = forwardRef<HTMLDivElement, WrappedCardCanvasPro
                     >
                         <div
                             style={{
-                                width: isStory ? 114 : 94,
-                                height: isStory ? 114 : 94,
-                                borderRadius: 28,
+                                width: isStory ? 100 : 84,
+                                height: isStory ? 100 : 84,
+                                borderRadius: 26,
                                 overflow: 'hidden',
                                 border: '1.5px solid rgba(122,232,78,0.45)',
                                 boxShadow: '0 14px 36px rgba(92,224,56,0.26)',
@@ -224,7 +224,7 @@ export const WrappedCardCanvas = forwardRef<HTMLDivElement, WrappedCardCanvasPro
 
                         <div
                             style={{
-                                fontSize: isStory ? 76 : 64,
+                                fontSize: isStory ? 68 : 58,
                                 fontWeight: 900,
                                 letterSpacing: '-0.05em',
                                 lineHeight: 0.92,
@@ -1004,7 +1004,7 @@ export const WrappedCardCanvas = forwardRef<HTMLDivElement, WrappedCardCanvasPro
                             <FullBleedEquityCurve
                                 points={report.monthlyCurve}
                                 accent="#5CE038"
-                                height={isStory ? 160 : 126}
+                                height={isStory ? 148 : 114}
                                 peakLabel={peakLabel}
                             />
                         </div>
@@ -1074,7 +1074,7 @@ export const WrappedCardCanvas = forwardRef<HTMLDivElement, WrappedCardCanvasPro
                                 <FullBleedEquityCurve
                                     points={report.monthlyCurve}
                                     accent="#5CE038"
-                                    height={isStory ? 96 : 74}
+                                    height={isStory ? 86 : 68}
                                 />
                             </div>
                         )}
@@ -1146,14 +1146,14 @@ export const WrappedCardCanvas = forwardRef<HTMLDivElement, WrappedCardCanvasPro
                         flexDirection: 'column',
                         alignItems: 'center',
                         textAlign: 'center',
-                        gap: isStory ? 20 : 14,
+                        gap: isStory ? 14 : 11,
                     }}
                 >
                     <div
                         style={{
-                            width: isStory ? 102 : 84,
-                            height: isStory ? 102 : 84,
-                            borderRadius: 26,
+                            width: isStory ? 92 : 76,
+                            height: isStory ? 92 : 76,
+                            borderRadius: 24,
                             overflow: 'hidden',
                             border: '1.5px solid rgba(122,232,78,0.45)',
                             boxShadow: '0 14px 34px rgba(92,224,56,0.22)',
@@ -1259,7 +1259,7 @@ export const WrappedCardCanvas = forwardRef<HTMLDivElement, WrappedCardCanvasPro
                                 top: 0,
                                 left: 0,
                                 right: 0,
-                                height: 70,
+                                height: 66,
                                 background: 'rgba(244,63,94,0.18)',
                                 borderBottom: '1px dashed rgba(244,63,94,0.75)',
                                 display: 'flex',
@@ -1281,7 +1281,7 @@ export const WrappedCardCanvas = forwardRef<HTMLDivElement, WrappedCardCanvasPro
                                 bottom: 0,
                                 left: 0,
                                 right: 0,
-                                height: 82,
+                                height: 76,
                                 background: 'rgba(244,63,94,0.18)',
                                 borderTop: '1px dashed rgba(244,63,94,0.75)',
                                 display: 'flex',
@@ -1300,7 +1300,7 @@ export const WrappedCardCanvas = forwardRef<HTMLDivElement, WrappedCardCanvasPro
                 )}
 
                 {/* Top brand inside safe zone */}
-                <div style={{ position: 'relative', zIndex: 2 }}>
+                <div style={{ position: 'relative', zIndex: 2, flexShrink: 0 }}>
                     <TorexWrappedBrandMark
                         year={report.year}
                         accentColor={accent}
@@ -1309,12 +1309,33 @@ export const WrappedCardCanvas = forwardRef<HTMLDivElement, WrappedCardCanvasPro
                 </div>
 
                 {/* Main story content */}
-                <div style={{ position: 'relative', zIndex: 2, margin: 'auto 0', padding: '10px 0' }}>
+                <div
+                    style={{
+                        position: 'relative',
+                        zIndex: 2,
+                        flex: '1 1 auto',
+                        minHeight: 0,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        justifyContent: 'center',
+                        padding: '6px 0',
+                    }}
+                >
                     {renderBody()}
                 </div>
 
                 {/* Bottom identity strip inside safe zone (no broker/account name) */}
-                <div style={{ position: 'relative', zIndex: 2, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div
+                    style={{
+                        position: 'relative',
+                        zIndex: 2,
+                        flexShrink: 0,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 7,
+                        marginTop: 4,
+                    }}
+                >
                     <TraderIdentitySeal
                         firstName={report.trader.firstName}
                         handle={report.trader.handle}
@@ -1327,6 +1348,7 @@ export const WrappedCardCanvas = forwardRef<HTMLDivElement, WrappedCardCanvasPro
                             alignItems: 'center',
                             justifyContent: 'space-between',
                             fontSize: 11,
+                            lineHeight: 1.3,
                             fontWeight: 600,
                             letterSpacing: '0.06em',
                             color: isReveal ? 'rgba(255,255,255,0.78)' : 'rgba(148,163,184,0.72)',

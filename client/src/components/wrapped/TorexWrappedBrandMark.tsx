@@ -103,18 +103,25 @@ export const TraderIdentitySeal: React.FC<TraderSealProps> = ({
                 alignItems: 'center',
                 justifyContent: 'space-between',
                 gap: 10,
-                paddingTop: 12,
+                paddingTop: 11,
+                paddingBottom: 2,
+                minHeight: 24,
+                flexShrink: 0,
+                boxSizing: 'border-box',
                 borderTop: inverted
                     ? '1px solid rgba(255,255,255,0.26)'
                     : '1px solid rgba(255,255,255,0.12)',
                 width: '100%',
             }}
         >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: '1 1 auto' }}>
                 <span
                     style={{
+                        display: 'block',
                         fontSize: 13,
                         fontWeight: 700,
+                        lineHeight: 1.35,
+                        padding: '1px 0',
                         color: '#FFFFFF',
                         letterSpacing: '-0.01em',
                         whiteSpace: 'nowrap',
@@ -129,7 +136,7 @@ export const TraderIdentitySeal: React.FC<TraderSealProps> = ({
                     height={15}
                     viewBox="0 0 24 24"
                     fill="none"
-                    style={{ flexShrink: 0 }}
+                    style={{ display: 'block', flexShrink: 0 }}
                     aria-label="Verificado"
                 >
                     <path
@@ -150,6 +157,7 @@ export const TraderIdentitySeal: React.FC<TraderSealProps> = ({
                 style={{
                     fontSize: 11,
                     fontWeight: 500,
+                    lineHeight: 1.35,
                     color: inverted ? 'rgba(255,255,255,0.88)' : 'rgba(203,213,225,0.78)',
                     fontFamily: 'ui-monospace, "JetBrains Mono", SFMono-Regular, monospace',
                     whiteSpace: 'nowrap',
