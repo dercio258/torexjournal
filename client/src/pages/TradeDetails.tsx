@@ -69,6 +69,10 @@ import {
     TradeBehaviorMlInfo,
 } from '../components/trades/BehaviorMlBadge';
 import { TradeLifecycleCard } from '../components/trading/TradeLifecycleCard';
+import {
+    AutoStrategyCard,
+    extractTradeAutoStrategy,
+} from '../components/trades/AutoStrategyBadge';
 import { DocumentFormat, exportTradingDocument } from '../utils/documentExporter';
 import { formatTradeDateTime, getUserUtcOffsetLabel, parseTradeTimestamp } from '../utils/timezone';
 import { sanitizeRichHtml } from '../utils/sanitizeHtml';
@@ -1017,6 +1021,11 @@ export const TradeDetails = () => {
                     isEn={isEn}
                     onEditMetadata={() => setIsEditing(true)}
                     onQuickReplay={handleQuickReplayTrade}
+                />
+
+                <AutoStrategyCard
+                    strategy={extractTradeAutoStrategy(trade)}
+                    isEn={isEn}
                 />
 
                 {isEditing && (

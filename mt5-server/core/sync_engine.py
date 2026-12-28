@@ -1791,17 +1791,192 @@ class SyncEngine:
             ema.append(v * k + ema[-1] * (1.0 - k))
         return ema
 
-    def _classify_tf_trend(self, symbol: str, timeframe: int, ref_dt: datetime.datetime) -> Tuple[Optional[str], Optional[float], Optional[float], Optional[float]]:
-        """Classifica tendência (BULLISH/BEARISH/RANGING), ATR14, ATR50 e EMA50 antes de ref_dt."""
+    @staticmethod
+    def _extract_candle_row(rate: Any) -> Optional[Dict[str, float]]:
+        try:
+            if isinstance(rate, dict):
+                o = float(rate.get("open", 0.0) or 0.0)
+                h = float(rate.get("high", 0.0) or 0.0)
+                l = float(rate.get("low", 0.0) or 0.0)
+                c = float(rate.get("close", 0.0) or 0.0)
+                t = float(rate.get("time", 0.0) or 0.0)
+            else:
+                o = float(rate["open"])
+                h = float(rate["high"])
+                l = float(rate["low"])
+                c = float(rate["close"])
+                try:
+                    t = float(rate["time"])
+                except Exception:
+                    t = 0.0
+            if h <= 0 or l <= 0:
+                return None
+            return {"time": t, "open": o, "high": h, "low": l, "close": c}
+        except Exception:
+            return None
+
+    @staticmethod
+    def _detect_ohlcv_structure(
+        m15_rates: Optional[List[Dict[str, float]]],
+        h1_rates: Optional[List[Dict[str, float]]],
+        is_buy: bool,
+        open_price: float,
+        trend_alignment: Optional[str],
+        trend_m15: Optional[str],
+        atr_h1: Optional[float],
+        ema20_h1: Optional[float],
+        ema50_h1: Optional[float],
+        extension_atr: Optional[float],
+        open_time: Optional[datetime.datetime] = None,
+    ) -> Tuple[Optional[str], Optional[bool]]:
+        """
+        Extrai de forma determinística e 100% factual o padrão estrutural OHLCV no momento da entrada
+        (sem extra IPC, reaproveitando candles M15/H1 já buscados). Retorna (structurePattern, asianRangeBreak).
+        """
+        m15_rows: List[Dict[str, float]] = []
+        if m15_rates:
+            for r in m15_rates:
+                parsed = SyncEngine._extract_candle_row(r)
+                if parsed is not None:
+                    m15_rows.append(parsed)
+
+        h1_rows: List[Dict[str, float]] = []
+        if h1_rates:
+            for r in h1_rates:
+                parsed = SyncEngine._extract_candle_row(r)
+                if parsed is not None:
+                    h1_rows.append(parsed)
+
+        asian_range_break: Optional[bool] = None
+        if open_time is not None and open_price > 0 and m15_rows:
+            ref_utc = open_time
+            if ref_utc.tzinfo is not None:
+                ref_utc = ref_utc.astimezone(datetime.timezone.utc)
+            if ref_utc.hour >= 7:
+                day_date = ref_utc.date()
+                asian_bars = []
+                for bar in m15_rows:
+                    ts = bar.get("time", 0.0)
+                    if ts <= 0:
+                        continue
+                    try:
+                        b_dt = datetime.datetime.fromtimestamp(ts, tz=datetime.timezone.utc)
+                        if b_dt.date() == day_date and 0 <= b_dt.hour <= 6:
+                            asian_bars.append(bar)
+                    except Exception:
+                        continue
+                if len(asian_bars) >= 4:
+                    asia_high = max(b["high"] for b in asian_bars)
+                    asia_low = min(b["low"] for b in asian_bars)
+                    if asia_high > asia_low:
+                        asian_range_break = (open_price > asia_high) if is_buy else (open_price < asia_low)
+
+        # Prior 20-bar M15 high/low reference
+        prev20_high = None
+        prev20_low = None
+        if len(m15_rows) >= 6:
+            ref_slice = m15_rows[-21:-1] if len(m15_rows) >= 21 else m15_rows[:-1]
+            if ref_slice:
+                prev20_high = max(b["high"] for b in ref_slice)
+                prev20_low = min(b["low"] for b in ref_slice)
+
+        # 1. LIQUIDITY_SWEEP: last 3 M15 candles wicked beyond prior 20-bar extreme and rejected back inside
+        if prev20_high is not None and prev20_low is not None and len(m15_rows) >= 6:
+            recent_bars = m15_rows[-3:]
+            # Compute sweep reference excluding the 3 recent candles so sweep itself doesn't pollute extreme
+            sweep_ref = m15_rows[-23:-3] if len(m15_rows) >= 23 else m15_rows[:-3]
+            if sweep_ref:
+                s_high = max(b["high"] for b in sweep_ref)
+                s_low = min(b["low"] for b in sweep_ref)
+                for b in recent_bars:
+                    rng = b["high"] - b["low"]
+                    if rng <= 0:
+                        continue
+                    if is_buy:
+                        lower_wick = min(b["open"], b["close"]) - b["low"]
+                        if b["low"] < s_low and b["close"] > s_low and (lower_wick / rng) >= 0.40:
+                            return ("LIQUIDITY_SWEEP", asian_range_break)
+                    else:
+                        upper_wick = b["high"] - max(b["open"], b["close"])
+                        if b["high"] > s_high and b["close"] < s_high and (upper_wick / rng) >= 0.40:
+                            return ("LIQUIDITY_SWEEP", asian_range_break)
+
+        # 2. MEAN_REVERSION: stretched counter-trend entry
+        if trend_alignment == "COUNTER_TREND" and extension_atr is not None:
+            if (is_buy and extension_atr <= -1.6) or (not is_buy and extension_atr >= 1.6):
+                return ("MEAN_REVERSION", asian_range_break)
+
+        # 3. BREAKOUT: entry price breaks prior 20-bar M15 range or Asian range
+        if open_price > 0:
+            if asian_range_break is True:
+                return ("BREAKOUT", asian_range_break)
+            if prev20_high is not None and prev20_low is not None:
+                if (is_buy and open_price > prev20_high) or (not is_buy and open_price < prev20_low):
+                    return ("BREAKOUT", asian_range_break)
+
+        # 4. PULLBACK: with-trend entry near H1 EMA20/EMA50 or during M15 counter/ranging pause
+        if trend_alignment == "WITH_TREND":
+            near_ema20 = (
+                atr_h1 is not None
+                and atr_h1 > 0
+                and ema20_h1 is not None
+                and open_price > 0
+                and abs(open_price - ema20_h1) <= 0.65 * atr_h1
+            )
+            near_ema50 = (
+                atr_h1 is not None
+                and atr_h1 > 0
+                and ema50_h1 is not None
+                and open_price > 0
+                and abs(open_price - ema50_h1) <= 0.65 * atr_h1
+            )
+            m15_pause = trend_m15 in ("RANGING", "BEARISH" if is_buy else "BULLISH")
+            if near_ema20 or near_ema50 or m15_pause:
+                return ("PULLBACK", asian_range_break)
+
+        # 5. RANGE_BOUNCE: range market entry near bottom 28% (BUY) or top 28% (SELL) of prior 20-bar H1 range
+        if trend_alignment == "RANGE_MARKET" and open_price > 0 and len(h1_rows) >= 6:
+            h1_ref = h1_rows[-21:-1] if len(h1_rows) >= 21 else h1_rows[:-1]
+            if h1_ref:
+                r_high = max(b["high"] for b in h1_ref)
+                r_low = min(b["low"] for b in h1_ref)
+                r_span = r_high - r_low
+                if r_span > 0:
+                    pos_in_range = (open_price - r_low) / r_span
+                    if (is_buy and pos_in_range <= 0.28) or (not is_buy and pos_in_range >= 0.72):
+                        return ("RANGE_BOUNCE", asian_range_break)
+
+        # 6. IMPULSE: with-trend momentum continuation
+        if trend_alignment == "WITH_TREND" and extension_atr is not None:
+            if (is_buy and extension_atr >= 1.1) or (not is_buy and extension_atr <= -1.1):
+                return ("IMPULSE", asian_range_break)
+
+        return (None, asian_range_break)
+
+    def _analyze_tf_rates(
+        self,
+        symbol: str,
+        timeframe: int,
+        ref_dt: datetime.datetime,
+    ) -> Tuple[Optional[str], Optional[float], Optional[float], Optional[float], Optional[float], Optional[List[Dict[str, float]]]]:
+        """Classifica tendência (BULLISH/BEARISH/RANGING), ATR14, ATR50, EMA20, EMA50 e candles compactos."""
         try:
             naive_dt = ref_dt.replace(tzinfo=None) if ref_dt.tzinfo else ref_dt
             rates = mt5.copy_rates_from(symbol, timeframe, naive_dt, 70)
             if rates is None or len(rates) < 25:
-                return (None, None, None, None)
+                return (None, None, None, None, None, None)
 
-            closes = [float(r["close"]) for r in rates]
-            highs = [float(r["high"]) for r in rates]
-            lows = [float(r["low"]) for r in rates]
+            compact_rates: List[Dict[str, float]] = []
+            for r in rates:
+                row = self._extract_candle_row(r)
+                if row is not None:
+                    compact_rates.append(row)
+            if len(compact_rates) < 25:
+                return (None, None, None, None, None, None)
+
+            closes = [r["close"] for r in compact_rates]
+            highs = [r["high"] for r in compact_rates]
+            lows = [r["low"] for r in compact_rates]
 
             ema20 = self._compute_ema_series(closes, 20)
             ema50 = self._compute_ema_series(closes, min(50, len(closes)))
@@ -1829,9 +2004,14 @@ class SyncEngine:
                 trend = "BEARISH"
             else:
                 trend = "RANGING"
-            return (trend, atr14, atr50, e50)
+            return (trend, atr14, atr50, e20, e50, compact_rates)
         except Exception:
-            return (None, None, None, None)
+            return (None, None, None, None, None, None)
+
+    def _classify_tf_trend(self, symbol: str, timeframe: int, ref_dt: datetime.datetime) -> Tuple[Optional[str], Optional[float], Optional[float], Optional[float]]:
+        """Classifica tendência (BULLISH/BEARISH/RANGING), ATR14, ATR50 e EMA50 antes de ref_dt."""
+        trend, atr14, atr50, _e20, e50, _compact = self._analyze_tf_rates(symbol, timeframe, ref_dt)
+        return (trend, atr14, atr50, e50)
 
     def _compute_market_context(
         self,
@@ -1841,7 +2021,7 @@ class SyncEngine:
         open_price: float,
         initial_sl: Optional[float],
     ) -> Dict[str, Any]:
-        """Extrai tendência multi-timeframe (M15/H1/H4), alinhamento e regime de volatilidade no momento da entrada."""
+        """Extrai tendência multi-timeframe (M15/H1/H4), alinhamento, regime de volatilidade e padrão estrutural OHLCV."""
         empty: Dict[str, Any] = {}
         sym = (symbol or "").strip()
         if not sym or not open_time or not MT5_AVAILABLE:
@@ -1852,9 +2032,9 @@ class SyncEngine:
         cache_key = f"{sym}:{bucket}"
         cached = self._market_context_cache.get(cache_key)
         if cached is None:
-            t_m15, _, _, _ = self._classify_tf_trend(sym, mt5.TIMEFRAME_M15, open_time)
-            t_h1, atr14_h1, atr50_h1, ema50_h1 = self._classify_tf_trend(sym, mt5.TIMEFRAME_H1, open_time)
-            t_h4, _, _, _ = self._classify_tf_trend(sym, mt5.TIMEFRAME_H4, open_time)
+            t_m15, _, _, _, _, m15_compact = self._analyze_tf_rates(sym, mt5.TIMEFRAME_M15, open_time)
+            t_h1, atr14_h1, atr50_h1, ema20_h1, ema50_h1, h1_compact = self._analyze_tf_rates(sym, mt5.TIMEFRAME_H1, open_time)
+            t_h4, _, _, _, _, _ = self._analyze_tf_rates(sym, mt5.TIMEFRAME_H4, open_time)
 
             vol_regime = None
             if atr14_h1 and atr50_h1 and atr50_h1 > 0:
@@ -1874,7 +2054,10 @@ class SyncEngine:
                 "trendH4": t_h4,
                 "volatilityRegime": vol_regime,
                 "atrAtOpen": round(atr14_h1, 5) if atr14_h1 and atr14_h1 > 0 else None,
+                "ema20H1": ema20_h1,
                 "ema50H1": ema50_h1,
+                "m15Rates": m15_compact[-50:] if m15_compact else None,
+                "h1Rates": h1_compact[-25:] if h1_compact else None,
             }
             if len(self._market_context_cache) > 4000:
                 self._market_context_cache.clear()
@@ -1913,6 +2096,20 @@ class SyncEngine:
         if atr_open and atr_open > 0 and ema50_h1 and open_price > 0:
             ext_atr = round((open_price - ema50_h1) / atr_open, 2)
 
+        structure_pattern, asian_range_break = self._detect_ohlcv_structure(
+            m15_rates=cached.get("m15Rates"),
+            h1_rates=cached.get("h1Rates"),
+            is_buy=is_buy,
+            open_price=open_price,
+            trend_alignment=alignment,
+            trend_m15=t_m15,
+            atr_h1=atr_open,
+            ema20_h1=cached.get("ema20H1"),
+            ema50_h1=ema50_h1,
+            extension_atr=ext_atr,
+            open_time=open_time,
+        )
+
         return {
             "trendM15": t_m15,
             "trendH1": t_h1,
@@ -1922,6 +2119,8 @@ class SyncEngine:
             "atrAtOpen": atr_open,
             "slToAtrRatio": sl_to_atr,
             "extensionAtr": ext_atr,
+            "structurePattern": structure_pattern,
+            "asianRangeBreak": asian_range_break,
         }
 
     def _find_entry_deal(self, position_id: int, cached_entries: Dict[int, Any]) -> Optional[Any]:
@@ -2129,6 +2328,8 @@ class SyncEngine:
                         atrAtOpen=market_ctx.get("atrAtOpen"),
                         slToAtrRatio=market_ctx.get("slToAtrRatio"),
                         extensionAtr=market_ctx.get("extensionAtr"),
+                        structurePattern=market_ctx.get("structurePattern"),
+                        asianRangeBreak=market_ctx.get("asianRangeBreak"),
                     )
                     trades_list.append(deal_obj)
 

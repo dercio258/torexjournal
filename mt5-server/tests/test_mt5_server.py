@@ -1024,5 +1024,110 @@ class TestICMarketsBrokerDiscovery(unittest.TestCase):
             self.assertIn(entity, DEFAULT_PREWARM_BROKERS)
 
 
+class TestOhlcvStructureDetection(unittest.TestCase):
+    """Testes unitários para detecção estrutural OHLCV determinística em SyncEngine._detect_ohlcv_structure."""
+
+    def _base_m15_bars(self, count=25, base=100.0, span=1.0):
+        bars = []
+        for i in range(count):
+            bars.append({
+                "time": 1700000000 + i * 900,
+                "open": base,
+                "high": base + span,
+                "low": base - span,
+                "close": base + 0.1,
+            })
+        return bars
+
+    def test_detects_liquidity_sweep_bullish(self):
+        bars = self._base_m15_bars(25, base=100.0, span=1.0)
+        # Final candle sweeps below prior low (99.0) and rejects back inside with >= 40% lower wick
+        bars[-1] = {
+            "time": bars[-1]["time"],
+            "open": 99.6,
+            "high": 99.9,
+            "low": 98.2,
+            "close": 99.7,
+        }
+        pattern, _asia = SyncEngine._detect_ohlcv_structure(
+            m15_rates=bars,
+            h1_rates=None,
+            is_buy=True,
+            open_price=99.7,
+            trend_alignment="RANGE_MARKET",
+            trend_m15="RANGING",
+            atr_h1=1.0,
+            ema20_h1=100.0,
+            ema50_h1=100.0,
+            extension_atr=0.0,
+        )
+        self.assertEqual(pattern, "LIQUIDITY_SWEEP")
+
+    def test_detects_mean_reversion_stretched_counter_trend(self):
+        bars = self._base_m15_bars(25, base=100.0, span=1.0)
+        pattern, _ = SyncEngine._detect_ohlcv_structure(
+            m15_rates=bars,
+            h1_rates=None,
+            is_buy=True,
+            open_price=99.8,
+            trend_alignment="COUNTER_TREND",
+            trend_m15="BEARISH",
+            atr_h1=1.0,
+            ema20_h1=101.0,
+            ema50_h1=102.0,
+            extension_atr=-2.1,
+        )
+        self.assertEqual(pattern, "MEAN_REVERSION")
+
+    def test_detects_breakout_above_prior_20_bar_high(self):
+        bars = self._base_m15_bars(25, base=100.0, span=1.0)
+        pattern, _ = SyncEngine._detect_ohlcv_structure(
+            m15_rates=bars,
+            h1_rates=None,
+            is_buy=True,
+            open_price=101.8,
+            trend_alignment="WITH_TREND",
+            trend_m15="BULLISH",
+            atr_h1=1.0,
+            ema20_h1=100.5,
+            ema50_h1=100.0,
+            extension_atr=0.9,
+        )
+        self.assertEqual(pattern, "BREAKOUT")
+
+    def test_detects_pullback_near_h1_ema20_with_trend(self):
+        bars = self._base_m15_bars(25, base=100.0, span=1.0)
+        pattern, _ = SyncEngine._detect_ohlcv_structure(
+            m15_rates=bars,
+            h1_rates=None,
+            is_buy=True,
+            open_price=100.2,
+            trend_alignment="WITH_TREND",
+            trend_m15="RANGING",
+            atr_h1=1.0,
+            ema20_h1=100.0,
+            ema50_h1=98.5,
+            extension_atr=0.5,
+        )
+        self.assertEqual(pattern, "PULLBACK")
+
+    def test_detects_range_bounce_near_bottom_of_h1_range(self):
+        m15_bars = self._base_m15_bars(25, base=100.0, span=2.0)
+        h1_bars = self._base_m15_bars(25, base=100.0, span=5.0)  # range 95..105
+        pattern, _ = SyncEngine._detect_ohlcv_structure(
+            m15_rates=m15_bars,
+            h1_rates=h1_bars,
+            is_buy=True,
+            open_price=96.5,  # 15% from bottom
+            trend_alignment="RANGE_MARKET",
+            trend_m15="RANGING",
+            atr_h1=2.0,
+            ema20_h1=100.0,
+            ema50_h1=100.0,
+            extension_atr=-0.4,
+        )
+        self.assertEqual(pattern, "RANGE_BOUNCE")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

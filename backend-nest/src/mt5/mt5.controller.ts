@@ -1,10 +1,11 @@
-import { Controller, Post, Get, Delete, Body, HttpCode, Param, Query, UseGuards, Req, Headers, Logger, ForbiddenException, NotFoundException, BadRequestException, ConflictException } from '@nestjs/common';
+import { Controller, Post, Get, Delete, Body, HttpCode, Param, Query, UseGuards, Req, Headers, Logger, ForbiddenException, NotFoundException, BadRequestException, ConflictException, Optional } from '@nestjs/common';
 import { InjectQueue } from '@nestjs/bullmq';
 import { Queue } from 'bullmq';
 import { randomUUID } from 'crypto';
 import { AppTokenGuard } from '../auth/app-token.guard';
 import { JwtAuthGuard } from '../auth/jwt-auth.guard';
 import { Mt5Service } from './mt5.service';
+import { TradeStrategyClassifierService } from './trade-strategy-classifier.service';
 import { Mt5DataDto } from './dto/mt5-data.dto';
 import { Mt5InstanceService } from './mt5-instance.service';
 import { ConfigService } from '@nestjs/config';
@@ -50,6 +51,8 @@ export class Mt5Controller {
         private readonly configService: ConfigService,
         @InjectRepository(AccountEntity)
         private readonly accountRepo: Repository<AccountEntity>,
+        @Optional()
+        private readonly strategyClassifier?: TradeStrategyClassifierService,
     ) { }
 
     private isValidUuid(id?: string): boolean {
@@ -581,5 +584,42 @@ export class Mt5Controller {
     @RequirePlan(PlanTier.PRO)
     async triggerCalendarSync(@Req() req) {
         return this.mt5WorkerService.triggerMt5CalendarSync(req.user.id);
+    }
+
+    /**
+     * Classifies historical closed MT5 trades with 100% factual auto-strategy signatures
+     * (never overwriting manual trade.setup).
+     */
+    @Post('auto-strategies/backfill')
+    @UseGuards(JwtAuthGuard, PlanGuard)
+    @RequirePlan(PlanTier.BASIC)
+    async backfillAutoStrategies(
+        @Req() req,
+        @Body() body?: { accountId?: string; limit?: number },
+    ) {
+        if (!this.strategyClassifier) {
+            return { classifiedCount: 0, summary: [] };
+        }
+        return this.strategyClassifier.backfillAccountStrategies(
+            req.user.id,
+            body?.accountId,
+            body?.limit,
+        );
+    }
+
+    /**
+     * Returns factual auto-strategy clusters aggregated across closed trades.
+     */
+    @Get('auto-strategies/summary')
+    @UseGuards(JwtAuthGuard, PlanGuard)
+    @RequirePlan(PlanTier.BASIC)
+    async getAutoStrategySummary(
+        @Req() req,
+        @Query('accountId') accountId?: string,
+    ) {
+        if (!this.strategyClassifier) {
+            return [];
+        }
+        return this.strategyClassifier.getAutoStrategySummary(req.user.id, accountId);
     }
 }

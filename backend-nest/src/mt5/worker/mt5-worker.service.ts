@@ -1628,6 +1628,8 @@ export class Mt5WorkerService implements OnModuleInit, OnModuleDestroy {
                     deal.extensionAtr !== undefined && deal.extensionAtr !== null && Number.isFinite(Number(deal.extensionAtr))
                         ? Number(deal.extensionAtr)
                         : null,
+                structurePattern: deal.structurePattern ? String(deal.structurePattern).toUpperCase() : null,
+                asianRangeBreak: typeof deal.asianRangeBreak === 'boolean' ? deal.asianRangeBreak : null,
                 openTime: finalOpenTime,
                 closeTime: isOut || profit !== 0 ? dealTime : null,
                 session: this.computeCanonicalUtcSession(finalOpenTime),

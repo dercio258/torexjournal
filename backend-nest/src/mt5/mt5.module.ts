@@ -43,6 +43,8 @@ import { DailyNoteEntity, TradeNoteEntity } from '../dashboard/journal-notes.ent
 import { TechnicalJournal } from '../dashboard/technical-journal.entity';
 import { MentalLog } from '../dashboard/mental-log.entity';
 import { AlertEntity } from '../alerts/alert.entity';
+import { EconomicEvent } from '../economic-calendar/entities/economic-event.entity';
+import { TradeStrategyClassifierService } from './trade-strategy-classifier.service';
 
 @Module({
     imports: [
@@ -61,6 +63,7 @@ import { AlertEntity } from '../alerts/alert.entity';
             MentalLog,
             AlertEntity,
             NotificationEntity,
+            EconomicEvent,
         ]),
         NotificationsModule,
         NormalizationModule,
@@ -108,6 +111,7 @@ import { AlertEntity } from '../alerts/alert.entity';
         Mt5WorkerService,
         Mt5ClusterBalancerService,
         WorkerAuthGuard,
+        TradeStrategyClassifierService,
     ],
     exports: [
         Mt5Service,
@@ -116,6 +120,7 @@ import { AlertEntity } from '../alerts/alert.entity';
         Mt5WorkerService,
         Mt5ClusterBalancerService,
         BehaviorRetrainScheduler,
+        TradeStrategyClassifierService,
     ],
 })
 export class Mt5Module {}

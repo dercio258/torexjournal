@@ -117,6 +117,8 @@ class DealData(BaseModel):
     atrAtOpen: Optional[float] = None
     slToAtrRatio: Optional[float] = None
     extensionAtr: Optional[float] = None
+    structurePattern: Optional[str] = None
+    asianRangeBreak: Optional[bool] = None
 
 
 class OrderData(BaseModel):

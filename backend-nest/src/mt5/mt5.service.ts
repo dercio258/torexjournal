@@ -28,6 +28,7 @@ import {
     updateAccountDayAnchorsAndPeak,
 } from './trade-lifecycle-tracker.service';
 import { inferTradeExecutionMetadata } from './manual-trade-enrichment.util';
+import { TradeStrategyClassifierService } from './trade-strategy-classifier.service';
 import { DashboardService } from '../dashboard/dashboard.service';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { EmailProducerService } from '../email/email-producer.service';
@@ -66,6 +67,7 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
         @Optional() private telemetry?: TelemetryService,
         @Optional() private lifecycleTracker?: TradeLifecycleTrackerService,
         @Optional() private riskGuardrails?: RiskGuardrailsService,
+        @Optional() private strategyClassifier?: TradeStrategyClassifierService,
     ) { }
 
     onModuleInit() {
@@ -708,12 +710,28 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
                       })
                     : null;
 
+                const rawStructurePattern = (t.structurePattern || t.structure_pattern)
+                    ? String(t.structurePattern || t.structure_pattern).trim().toUpperCase().substring(0, 32)
+                    : null;
+                const rawAsianRangeBreak =
+                    typeof (t.asianRangeBreak ?? t.asian_range_break) === 'boolean'
+                        ? Boolean(t.asianRangeBreak ?? t.asian_range_break)
+                        : null;
+                const hasMarketContext = Boolean(
+                    t.trendM15 ||
+                        t.trendH1 ||
+                        t.trendH4 ||
+                        t.extensionAtr !== undefined ||
+                        rawStructurePattern ||
+                        rawAsianRangeBreak !== null,
+                );
+
                 const mergedQualityFlags: Record<string, any> | undefined =
-                    inferredExec || t.trendM15 || t.trendH1 || t.trendH4 || t.extensionAtr !== undefined
+                    inferredExec || hasMarketContext
                         ? {
                               ...(t.qualityFlags && typeof t.qualityFlags === 'object' ? t.qualityFlags : {}),
                               ...(inferredExec ? inferredExec.qualityFlags : {}),
-                              ...(t.trendM15 || t.trendH1 || t.trendH4 || t.extensionAtr !== undefined
+                              ...(hasMarketContext
                                   ? {
                                         marketContext: {
                                             trendM15: t.trendM15 || null,
@@ -725,6 +743,10 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
                                                 Number.isFinite(Number(t.extensionAtr))
                                                     ? Number(t.extensionAtr)
                                                     : null,
+                                            ...(rawStructurePattern ? { structurePattern: rawStructurePattern } : {}),
+                                            ...(rawAsianRangeBreak !== null
+                                                ? { asianRangeBreak: rawAsianRangeBreak }
+                                                : {}),
                                         },
                                     }
                                   : {}),
@@ -813,6 +835,16 @@ export class Mt5Service implements OnModuleInit, OnModuleDestroy {
 
                 // Ensure entity type is correctly cast
                 tradesToSave.push(newTrade);
+            }
+
+            if (this.strategyClassifier && tradesToSave.length > 0) {
+                try {
+                    await this.strategyClassifier.classifyTradesInMemory(tradesToSave, accountId);
+                } catch (classifyErr: any) {
+                    this.logger.warn(
+                        `Auto-strategy classification skipped for account ${accountId}: ${classifyErr?.message || classifyErr}`,
+                    );
+                }
             }
 
             let finalLogId = null;

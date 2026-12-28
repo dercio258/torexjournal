@@ -18,6 +18,11 @@ import {
     TradeBehaviorFeedbackInfo,
     TradeBehaviorMlInfo,
 } from '../components/trades/BehaviorMlBadge';
+import {
+    AutoStrategyBadge,
+    extractTradeAutoStrategy,
+    TradeAutoStrategyInfo,
+} from '../components/trades/AutoStrategyBadge';
 import { BehaviorReviewQueue } from '../components/trades/BehaviorReviewQueue';
 import { ShareablePerformanceCard, ShareablePerformanceStats } from '../components/reports/ShareablePerformanceCard';
 
@@ -41,6 +46,8 @@ interface Trade {
     session?: string;
     status?: string;
     accountName?: string;
+    setup?: string | null;
+    autoStrategy?: TradeAutoStrategyInfo | null;
     behavioralMl?: TradeBehaviorMlInfo | null;
     behavioralFeedback?: TradeBehaviorFeedbackInfo | null;
 }
@@ -60,6 +67,7 @@ function mapRawTradeRow(t: any): Trade {
     const commission = Number(t.commission) || 0;
     const swap = Number(t.swap) || 0;
     const { behavioralMl, behavioralFeedback } = extractTradeBehaviorFlags(t);
+    const autoStrategy = extractTradeAutoStrategy(t);
     return {
         id: t.id,
         ticket: t.ticket,
@@ -80,6 +88,8 @@ function mapRawTradeRow(t: any): Trade {
         session: t.session || '-',
         status: t.status || 'Closed',
         accountName: t.accountName || t.account?.name || undefined,
+        setup: t.setup || null,
+        autoStrategy,
         behavioralMl,
         behavioralFeedback,
     };
@@ -501,6 +511,36 @@ export const Trades = () => {
                         );
                     }
                     return <span className="text-fg-subtle">—</span>;
+                },
+            },
+            {
+                id: 'strategy',
+                enableSorting: false,
+                header: isEn ? 'Strategy' : 'Estratégia',
+                meta: {
+                    label: isEn ? 'Strategy' : 'Estratégia',
+                    headerClassName: 'whitespace-nowrap',
+                    cellClassName: 'whitespace-nowrap',
+                },
+                cell: ({ row }) => {
+                    const trade = row.original;
+                    if (trade.setup && String(trade.setup).trim()) {
+                        return (
+                            <span
+                                title={String(trade.setup)}
+                                className="inline-flex items-center rounded-md border border-accent/25 bg-accent/10 px-1.5 py-0.5 text-[10px] font-semibold text-accent-fg max-w-[170px] truncate"
+                            >
+                                {trade.setup}
+                            </span>
+                        );
+                    }
+                    return (
+                        <AutoStrategyBadge
+                            strategy={trade.autoStrategy}
+                            isEn={isEn}
+                            compact
+                        />
+                    );
                 },
             },
             {
